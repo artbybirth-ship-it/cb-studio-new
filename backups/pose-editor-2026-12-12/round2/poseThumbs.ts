@@ -1,0 +1,184 @@
+"use client";
+
+/**
+ * Library pictures of a character's poses, drawn by the native renderer from the character's .fla (one file read for all its poses)
+ * instead of one live Animate player per card (each player reads the whole 5-10 MB export script, all on the page's one thread).
+ *
+ * A picture drawn here is sent to the library once (action.poseThumb, lib/server/poseLibrary.ts); from then on the card is a plain image.
+ * It is drawn again when the character's library colours change. The Character Pose editor uses the same drawing for its preview,
+ * its Auto thumbnail frames and its play-once-on-hover.
+ */
+import { api } from "./api";
+import type { ColourRule } from "./native/colour";
+import type { Html5CharacterLibraryAction, Html5CharacterLibraryCharacter } from "./html5CharacterCatalog";
+import { resolvePoseSource } from "./native/resolve";
+import { loadNativeDoc } from "./native/loadDoc";
+import { NativeRenderer } from "./native/render";
+
+/** The size pose pictures are drawn at (the players' 720 × 960 stage, halved). */
+export const THUMB_W = 360;
+export const THUMB_H = 480;
+/** How much of the picture the pose fills (as the players' own fit). */
+const PAD = 0.92;
+
+type Rules = Html5CharacterLibraryCharacter["colorReplacements"];
+const plainRules = (rules: Rules): ColourRule[] => (rules || []).map(({ from, to, target, scope, match }) => ({ from, to, target, scope, match }));
+const hashOf = (text: string) => { let h = 2166136261; for (let i = 0; i < text.length; i += 1) h = Math.imul(h ^ text.charCodeAt(i), 16777619); return (h >>> 0).toString(36); };
+/** Raised when pictures are drawn differently: saved ones drawn before are drawn again. */
+const DRAWN_WITH = "2";
+/** How a saved picture was drawn: this drawing code and the character's colour rules. A saved picture is used only when it matches. */
+export const colourKeyOf = (rules: Rules): string => `${DRAWN_WITH}.${rules?.length ? hashOf(JSON.stringify(plainRules(rules))) : ""}`;
+
+/**
+ * Where a drawing's ink lies (found on a scratch canvas, at half size first); null when nothing is drawn. Ink that reaches the scratch
+ * canvas's edge is looked for again at a smaller size (a large character drawn far from its registration point is not cut off).
+ */
+export function inkBox(draw: (ctx: OffscreenCanvasRenderingContext2D) => void): { x: number; y: number; w: number; h: number } | null {
+  const SIZE = 1400;
+  const scratch = new OffscreenCanvas(SIZE, SIZE), ctx = scratch.getContext("2d", { willReadFrequently: true })!;
+  for (let S = 0.5; ; S /= 2) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, SIZE, SIZE);
+    ctx.setTransform(S, 0, 0, S, SIZE / 2, SIZE / 2);
+    draw(ctx);
+    const data = ctx.getImageData(0, 0, SIZE, SIZE).data;
+    let x0 = SIZE, y0 = SIZE, x1 = -1, y1 = -1;
+    for (let y = 0; y < SIZE; y += 1) for (let x = 0; x < SIZE; x += 1) if (data[(y * SIZE + x) * 4 + 3] > 8) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    if (x1 < 0) return null;
+    const cut = x0 === 0 || y0 === 0 || x1 === SIZE - 1 || y1 === SIZE - 1;
+    if (!cut || S <= 0.5 / 16) return { x: (x0 - SIZE / 2) / S, y: (y0 - SIZE / 2) / S, w: (x1 - x0 + 1) / S, h: (y1 - y0 + 1) / S };
+  }
+}
+
+// ---------- the pose, drawn natively
+const renderers = new Map<string, Promise<NativeRenderer>>();
+/** One renderer per character file and colours (over the page's one read of the file). */
+function rendererFor(flaUrl: string, rules: Rules): Promise<NativeRenderer> {
+  const key = `${flaUrl}|${colourKeyOf(rules)}`;
+  let found = renderers.get(key);
+  if (!found) {
+    found = (async () => {
+      const shared = await loadNativeDoc(flaUrl);
+      const renderer = new NativeRenderer(shared.doc, shared.renderer.assets);
+      await renderer.loadBrushes();
+      renderer.setColourRules(plainRules(rules));
+      return renderer;
+    })();
+    found.catch(() => renderers.delete(key));
+    renderers.set(key, found);
+  }
+  return found;
+}
+
+export type PoseBox = { x: number; y: number; w: number; h: number };
+/** A pose ready to draw: its library item, its length in frames, and where frame 0's ink lies (its pictures are fitted to that). */
+export type PoseDrawing = { renderer: NativeRenderer; item: string; length: number; fps: number; box: PoseBox };
+
+/** The pose of `action` drawn natively, or null (no .fla, or nothing drawn). */
+export async function poseDrawing(action: Html5CharacterLibraryAction, rules: Rules): Promise<PoseDrawing | null> {
+  const source = await resolvePoseSource(action.assetUrl);
+  if (!source) return null;
+  const renderer = await rendererFor(source.flaUrl, rules);
+  // The index's name, else without spaces at its ends ("Eating " in Rudra's index), else the item the export's class belongs to.
+  const has = (name: string | null | undefined): name is string => Boolean(name && renderer.doc.symbols.has(name));
+  const item = [source.item, source.item.trim(), renderer.itemOfClass(source.js)].find(has);
+  if (!item) return null;
+  const symbol = renderer.doc.symbols.get(item)!;
+  const box = inkBox((ctx) => renderer.drawSymbol(ctx as unknown as CanvasRenderingContext2D, item, 0));
+  if (!box || box.w <= 0 || box.h <= 0) return null;
+  return { renderer, item, length: Math.max(1, symbol.timeline.length), fps: source.fps || 30, box };
+}
+
+/**
+ * Draws one frame of the pose into `canvas`, centred. `box`: what to fit (default: frame 0's ink, so every frame of a playing pose keeps
+ * one size; "own" = this frame's own ink, for a picked frame).
+ */
+export function drawPoseFrame(drawing: PoseDrawing, frame: number, canvas: HTMLCanvasElement, box: PoseBox | "own" = drawing.box) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const at = Math.max(0, Math.min(drawing.length - 1, Math.round(frame)));
+  const fit = box === "own" ? inkBox((scratch) => drawing.renderer.drawSymbol(scratch as unknown as CanvasRenderingContext2D, drawing.item, at)) || drawing.box : box;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const s = Math.min(canvas.width / fit.w, canvas.height / fit.h) * PAD;
+  ctx.setTransform(s, 0, 0, s, canvas.width / 2 - (fit.x + fit.w / 2) * s, canvas.height / 2 - (fit.y + fit.h / 2) * s);
+  drawing.renderer.drawSymbol(ctx, drawing.item, at);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+}
+
+/** A frame of the pose as a PNG data: address (the picture size). */
+export function poseFrameImage(drawing: PoseDrawing, frame: number, box: PoseBox | "own" = drawing.box): string {
+  const canvas = document.createElement("canvas");
+  canvas.width = THUMB_W;
+  canvas.height = THUMB_H;
+  drawPoseFrame(drawing, frame, canvas, box);
+  return canvas.toDataURL("image/png");
+}
+
+/** Plays the pose once in `canvas` from frame 0, then calls `onEnd`. Returns a stop function. */
+export function playPoseOnce(drawing: PoseDrawing, canvas: HTMLCanvasElement, onEnd: () => void): () => void {
+  let stopped = false, raf = 0;
+  const started = performance.now();
+  const tick = (now: number) => {
+    if (stopped) return;
+    const frame = Math.floor(((now - started) / 1000) * drawing.fps);
+    if (frame >= drawing.length) { stopped = true; onEnd(); return; }
+    drawPoseFrame(drawing, frame, canvas);
+    raf = requestAnimationFrame(tick);
+  };
+  raf = requestAnimationFrame(tick);
+  return () => { stopped = true; cancelAnimationFrame(raf); };
+}
+
+// ---------- library cards
+/** The saved picture to show for `action`, or null when it has to be drawn (none, or drawn with other colours). */
+export function savedThumbOf(action: Html5CharacterLibraryAction, rules: Rules): string | null {
+  const saved = action.poseThumb;
+  if (!saved?.url) return null;
+  return saved.kind === "custom" || (saved.colors || "") === colourKeyOf(rules) ? saved.url : null;
+}
+
+/** For checks (tools): what became of each pose's picture this page. */
+const note = (id: string, what: string) => { ((globalThis as unknown as { __CBS_POSE_THUMBS__?: Record<string, string> }).__CBS_POSE_THUMBS__ ||= {})[id] = what; };
+
+/** Drawn pictures of this page (by pose and colours), so a card shown again does not draw again. */
+const drawn = new Map<string, Promise<string | null>>();
+let line: Promise<unknown> = Promise.resolve();
+/** One picture at a time: the page stays responsive and the first cards come first. */
+const inLine = <T,>(job: () => Promise<T>): Promise<T> => {
+  const next = line.then(() => new Promise<void>((resolve) => setTimeout(resolve, 0))).then(job);
+  line = next.catch(() => undefined);
+  return next;
+};
+
+/** After a character's drawing changed (Auto rig "Move up"): its pictures are drawn again. */
+export function forgetPoseDrawings() {
+  drawn.clear();
+  renderers.clear();
+}
+
+/**
+ * The picture of `action` drawn natively (an address for an <img>), or null when it cannot be drawn (the card falls back to the player).
+ * The first time, it is also sent to the library so the next visit shows it straight away.
+ */
+export function drawnThumbOf(action: Html5CharacterLibraryAction, character: Html5CharacterLibraryCharacter | null | undefined): Promise<string | null> {
+  const rules = character?.colorReplacements;
+  const key = `${action.id}|${action.assetUrl}|${colourKeyOf(rules)}`;
+  let found = drawn.get(key);
+  if (!found) {
+    found = inLine(async () => {
+      const drawing = await poseDrawing(action, rules);
+      if (!drawing) { note(action.id, "not drawn"); return null; }
+      const picked = action.poseThumb?.kind === "frame" ? action.poseThumb.frame ?? 0 : null;
+      const image = poseFrameImage(drawing, picked ?? 0, picked == null ? drawing.box : "own");
+      if (character?.libraryPackageId) {
+        void api.setPoseThumb(character.libraryPackageId, character.id, action.id, {
+          image, kind: picked == null ? "auto" : "frame", ...(picked == null ? {} : { frame: picked }), colors: colourKeyOf(rules),
+        }).then(() => note(action.id, "saved"), (error: unknown) => note(action.id, `not saved: ${error instanceof Error ? error.message : error}`)); // drawn again next time
+      } else note(action.id, "drawn");
+      return image;
+    }).catch((error: unknown) => { note(action.id, `failed: ${error instanceof Error ? error.message : error}`); return null; });
+    drawn.set(key, found);
+  }
+  return found;
+}
