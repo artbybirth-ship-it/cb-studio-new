@@ -1,0 +1,642 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>CB Studio Render Harness</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:ital,wght@0,100;0,200;0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,100;1,200;1,300;1,400;1,500;1,600;1,700;1,800;1,900&family=Mukta:wght@200;300;400;500;600;700;800&family=Noto+Sans+Devanagari:wght@100;200;300;400;500;600;700;800;900&family=Hind:wght@300;400;500;600;700&family=Baloo+2:wght@400;500;600;700;800&family=Montserrat:ital,wght@0,100;0,200;0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,100;1,200;1,300;1,400;1,500;1,600;1,700;1,800;1,900&family=Roboto:ital,wght@0,100;0,200;0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,100;1,200;1,300;1,400;1,500;1,600;1,700;1,800;1,900&family=Open+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,300;1,400;1,500;1,600;1,700;1,800&family=Lato:ital,wght@0,100;0,300;0,400;0,700;0,900;1,100;1,300;1,400;1,700;1,900&family=Playfair+Display:ital,wght@0,400;0,500;0,600;0,700;0,800;0,900;1,400;1,500;1,600;1,700;1,800;1,900&display=swap" />
+  <style>
+    html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#fff}
+    *{box-sizing:border-box}
+    #stage{position:absolute;left:0;top:0;overflow:hidden;background:#fff;font-family:Arial,sans-serif;transform-origin:0 0}
+    .bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;image-rendering:auto;filter:none}
+    .char-layer{position:absolute;transform-origin:50% 50%;pointer-events:none}
+    .char-layer iframe{display:block;width:100%;height:100%;border:0;background:transparent;pointer-events:none}
+    .text-layer{position:absolute;transform-origin:center;color:#fff;font:800 52px/1.2 Arial,sans-serif;text-shadow:0 2px 8px #000;white-space:pre}
+    .prop-layer{position:absolute;width:130px;height:130px;border-radius:22px;border:4px solid #49c9c7;background:#17343a;color:#dffafa;display:grid;place-items:center;text-align:center;transform-origin:center}
+    .image-layer{position:absolute;transform-origin:50% 50%;pointer-events:none}.image-layer img{display:block;width:100%;height:100%;object-fit:contain}
+    .prop-layer span{font-size:48px}.prop-layer small{position:absolute;top:136px;font-size:18px;white-space:nowrap;color:#dffafa}
+    #fatal{position:absolute;inset:0;display:none;place-items:center;padding:30px;background:#fff;color:#b91c1c;font:700 18px/1.4 Arial,sans-serif;text-align:center;z-index:999999}
+  </style>
+</head>
+<body>
+  <div id="stage"></div>
+  <div id="fatal"></div>
+<script src="/vendor/cb-native.js"></script>
+<script>
+(function(){
+  'use strict';
+  window.__CBS_RENDER_READY__ = false;
+  window.__CBS_RENDER_ERROR__ = '';
+  window.__CBS_RENDER_BOOTED__ = true;
+
+  var params = new URLSearchParams(location.search);
+  var sceneId = params.get('scene') || '';
+  var sceneFps = 30; // the project's frame rate, once it is loaded
+  var requestedWidth = Math.max(2, Number(params.get('width') || 0));
+  var requestedHeight = Math.max(2, Number(params.get('height') || 0));
+  var captureScale = Math.max(1, Math.min(4, Number(params.get('scale') || 1)));
+  var stage = document.getElementById('stage');
+  var fatal = document.getElementById('fatal');
+  var characterFrames = [];
+  var timedLayers = [];
+  var readySources = new Set();
+  var pendingImages = 0;
+  var nativeEntries = []; // characters drawn natively with no player behind them (their placement was saved with the edits)
+  var nativePending = 0; // characters edited in the native editor that are still loading their Animate file
+  var pendingSeek = null;
+  var seekCounter = 0;
+  var stageZoomed = false;
+  var currentTimeSeconds = 0;
+
+  function fail(message){
+    var text = String(message || 'Unknown render error');
+    window.__CBS_RENDER_ERROR__ = text;
+    fatal.textContent = text;
+    fatal.style.display = 'grid';
+    if(pendingSeek){ clearTimeout(pendingSeek.timer); pendingSeek.resolve(); pendingSeek = null; }
+    console.error('[CBS render harness]', text);
+  }
+
+  function supportsStandardZoom(){
+    var host = document.createElement('div');
+    host.style.cssText = 'position:absolute;left:-9999px;top:0;width:100px;height:100px;visibility:hidden';
+    host.innerHTML = '<div style="position:absolute;left:10px;top:0;zoom:2"><div style="width:10px;height:10px"></div></div>';
+    document.body.appendChild(host);
+    var child = host.firstElementChild.firstElementChild, hostRect = host.getBoundingClientRect(), childRect = child.getBoundingClientRect();
+    var ok = Math.abs(childRect.width - 20) < 0.5 && child.offsetWidth === 10 && Math.abs(childRect.left - hostRect.left - 20) < 0.5;
+    host.remove();
+    return ok;
+  }
+
+  function resolveUrl(url){
+    try { return new URL(url, location.origin).toString(); }
+    catch(_e){ return url; }
+  }
+
+  async function fetchJson(url){
+    var response = await fetch(url, {cache:'no-store'});
+    if(!response.ok) throw new Error(url + ' -> HTTP ' + response.status);
+    return response.json();
+  }
+
+  function addBackground(url, opacity, z){
+    if(!url) return;
+    var img = document.createElement('img');
+    img.className = 'bg';
+    pendingImages += 1;
+    img.src = resolveUrl(url);
+    img.style.opacity = String(opacity == null ? 1 : opacity);
+    img.style.zIndex = String(z);
+    img.onload = function(){ pendingImages = Math.max(0, pendingImages - 1); markReadyWhenPossible(); };
+    img.onerror = function(){ pendingImages = Math.max(0, pendingImages - 1); fail('Background image failed to load: ' + url); };
+    stage.appendChild(img);
+  }
+
+  // Text layer fonts: keep in sync with lib/fonts.ts (FONT_OPTIONS).
+  var FONT_CSS = {"Arial":"Arial, Helvetica, sans-serif","Poppins":"'Poppins', sans-serif","Mukta":"'Mukta', sans-serif","Noto Sans Devanagari":"'Noto Sans Devanagari', sans-serif","Hind":"'Hind', sans-serif","Baloo 2":"'Baloo 2', cursive","Montserrat":"'Montserrat', sans-serif","Roboto":"'Roboto', sans-serif","Open Sans":"'Open Sans', sans-serif","Lato":"'Lato', sans-serif","Playfair Display":"'Playfair Display', serif","Georgia":"Georgia, serif","Times New Roman":"'Times New Roman', Times, serif","Verdana":"Verdana, Geneva, sans-serif","Trebuchet MS":"'Trebuchet MS', sans-serif","Courier New":"'Courier New', Courier, monospace","Impact":"Impact, 'Arial Black', sans-serif"};
+  function fontCss(name){ var key = name || 'Arial'; return FONT_CSS[key] || ("'" + key + "', Arial, sans-serif"); }
+
+  // Same look as the editor (lib/textStyle.ts textCss): older text layers stay weight 800, centred,
+  // with the drop shadow. A font uploaded from someone's computer is loaded before capture.
+  function addText(object, z){
+    var el = document.createElement('div');
+    el.className = 'text-layer';
+    el.textContent = object.text != null ? object.text : (object.name || '');
+    el.style.color = object.fillColor || '#fff';
+    el.style.fontFamily = fontCss(object.fontFamily);
+    el.style.fontSize = Number(object.fontSize || 52) + 'px';
+    el.style.fontWeight = String(object.fontWeight == null ? 800 : object.fontWeight);
+    el.style.fontStyle = object.fontStyle || 'normal';
+    el.style.lineHeight = object.lineHeight ? Number(object.lineHeight) + 'px' : '1.2';
+    el.style.letterSpacing = (Number(object.letterSpacing || 0) / 1000) + 'em';
+    el.style.textAlign = object.textAlign || 'center';
+    el.style.textShadow = object.textShadowColor ? '0 2px 8px ' + object.textShadowColor : (object.textShadow === false ? 'none' : '0 2px 8px #000');
+    if (object.textStrokeColor) {
+      el.style.webkitTextStroke = (2 * Math.max(0, Number(object.textStrokeWidth == null ? 2 : object.textStrokeWidth))) + 'px ' + object.textStrokeColor;
+      el.style.paintOrder = 'stroke fill';
+    }
+    if (object.fontUrl && object.fontFamily && window.FontFace) {
+      pendingImages += 1;
+      var face = new FontFace(object.fontFamily, 'url(' + JSON.stringify(resolveUrl(object.fontUrl)) + ')', { weight: String(object.fontWeight == null ? 400 : object.fontWeight), style: object.fontStyle || 'normal' });
+      document.fonts.add(face);
+      face.load().catch(function(){ console.error('Font failed to load: ' + object.fontUrl); })
+        .then(function(){ pendingImages = Math.max(0, pendingImages - 1); markReadyWhenPossible(); });
+    }
+    el.style.left = Number(object.x || 0) + 'px';
+    el.style.top = Number(object.y || 0) + 'px';
+    el.style.opacity = String(object.opacity == null ? 1 : object.opacity);
+    el.style.zIndex = String(z);
+    el.style.transform = layerTransform(object);
+    stage.appendChild(el);
+    timedLayers.push({el:el,object:object});
+  }
+
+  // Drawing layers (Draw tools): the same Bezier paths the editor draws (lib/drawing.ts pathsBounds), painted by
+  // the editor's own lib/drawStroke.ts drawingShapes (in cb-native.js): fill, line shape, Round edge, dashes, arrowheads.
+  function drawingHandles(a){ return a.inX !== a.x || a.inY !== a.y || a.outX !== a.x || a.outY !== a.y; }
+  function drawingBounds(paths){
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    function take(x, y){ minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); }
+    function bez(p0, p1, p2, p3, t){ var u = 1 - t; return u*u*u*p0 + 3*u*u*t*p1 + 3*u*t*t*p2 + t*t*t*p3; }
+    paths.forEach(function(path){
+      var list = path.anchors || [];
+      list.forEach(function(a){ take(a.x, a.y); });
+      var count = path.closed ? list.length : list.length - 1;
+      for(var i = 0; i < count; i++){
+        var a = list[i], b = list[(i + 1) % list.length];
+        if(drawingHandles(a) || drawingHandles(b)) for(var k = 1; k < 24; k++){ var t = k / 24; take(bez(a.x, a.outX, b.inX, b.x, t), bez(a.y, a.outY, b.inY, b.y, t)); }
+      }
+    });
+    return isFinite(minX) ? {minX:minX, minY:minY, width:maxX - minX, height:maxY - minY} : {minX:0, minY:0, width:0, height:0};
+  }
+  function addDrawing(object, z){
+    var paths = Array.isArray(object.paths) ? object.paths : [];
+    var box = drawingBounds(paths);
+    var drawn = window.CBNative.drawingShapes(object, paths);
+    var pad = drawn.pad;
+    var w = Math.max(1, box.width + pad * 2), h = Math.max(1, box.height + pad * 2);
+    var el = document.createElement('div');
+    el.style.position = 'absolute';
+    el.style.width = w + 'px';
+    el.style.height = h + 'px';
+    var ns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('width', w); svg.setAttribute('height', h);
+    svg.setAttribute('viewBox', (box.minX - pad) + ' ' + (box.minY - pad) + ' ' + w + ' ' + h);
+    svg.style.overflow = 'visible'; svg.style.display = 'block';
+    drawn.shapes.forEach(function(shape){
+      var node = document.createElementNS(ns, 'path');
+      node.setAttribute('d', shape.d);
+      node.setAttribute('fill', shape.fill);
+      if (shape.opacity != null) node.setAttribute('opacity', shape.opacity);
+      if (shape.stroke) {
+        node.setAttribute('stroke', shape.stroke);
+        node.setAttribute('stroke-width', shape.strokeWidth);
+        if (shape.dash) node.setAttribute('stroke-dasharray', shape.dash);
+        node.setAttribute('stroke-linecap', shape.cap || 'butt');
+      }
+      node.setAttribute('stroke-linejoin', shape.join || 'round');
+      node.setAttribute('stroke-miterlimit', '10'); // lib/drawStroke.ts MITER_LIMIT
+      svg.appendChild(node);
+    });
+    el.appendChild(svg);
+    el.style.left = Number(object.x || 0) + 'px';
+    el.style.top = Number(object.y || 0) + 'px';
+    el.style.opacity = String(object.opacity == null ? 1 : object.opacity);
+    el.style.zIndex = String(z);
+    el.style.transform = layerTransform(object);
+    stage.appendChild(el);
+    timedLayers.push({el:el,object:object});
+  }
+
+  // Layers draw only inside their time span, on the timeline's frame grid (the project's fps): from the start
+  // frame to the frame before start + length (lib/layerRows.ts inLayerSpan, the same rule).
+  function inTimeSpan(object, seconds){
+    var start = Math.max(0, Number(object.startTime || 0));
+    var frame = Math.floor(seconds * sceneFps + 1e-4), startFrame = Math.round(start * sceneFps);
+    if (frame < startFrame) return false;
+    if (!object.actionDurationMs) return true;
+    return frame < Math.max(startFrame + 1, Math.round((start + object.actionDurationMs / 1000) * sceneFps));
+  }
+  function updateVisibility(seconds){
+    timedLayers.forEach(function(entry){
+      entry.el.style.visibility = inTimeSpan(entry.object, seconds) ? 'visible' : 'hidden';
+      // Text and pictures in a ⌘G group with motion move with it every frame (characters: placeCharacter).
+      if(entry.object.type !== 'character' && entry.object.group && entry.object.groupMotion) placeFlat(entry, seconds);
+    });
+  }
+  function placeFlat(entry, seconds){
+    var object = entry.object;
+    var t = groupPlace(object, {x:Number(object.x||0),y:Number(object.y||0),scale:Number(object.scale||1),rotation:Number(object.rotation||0)}, seconds);
+    entry.el.style.left = t.x + 'px';
+    entry.el.style.top = t.y + 'px';
+    entry.el.style.transform = layerTransform(object, t.rotation, t.scale);
+  }
+
+  // ---- ⌘G group motion: the group's move, turn and size about its registration point, on top of
+  // each member's own transform. Keep in sync with lib/groupMotion.ts.
+  function groupPose(motion, seconds){
+    var frames = byTime(motion && motion.keyframes), rest = {x:0,y:0,rotation:0,scale:1};
+    var pose = function(f){ return {x:Number(f.x||0),y:Number(f.y||0),rotation:Number(f.rotation||0),scale:Math.max(0.02,Number(f.scale==null?1:f.scale))}; };
+    if(!frames.length) return rest;
+    var t = Math.max(0, Number(seconds||0)), first = frames[0], last = frames[frames.length-1];
+    if(t <= Number(first.time||0) + KEY_EPSILON) return pose(first);
+    if(t >= Number(last.time||0) - KEY_EPSILON) return pose(last);
+    for(var i=0;i<frames.length-1;i++){
+      var l = frames[i], r = frames[i+1], lt = Number(l.time||0), rt = Number(r.time||0);
+      if(t < lt - KEY_EPSILON || t > rt + KEY_EPSILON) continue;
+      if(l.tween === false) return pose(l);
+      var linear = Math.max(0, Math.min(1, (t - lt) / Math.max(KEY_EPSILON, rt - lt)));
+      var k = l.tween ? easeProgress(linear, l.tween.easeIn, l.tween.easeOut) : linear;
+      var a = pose(l), b = pose(r);
+      return {x:a.x+(b.x-a.x)*k, y:a.y+(b.y-a.y)*k, rotation:a.rotation+(b.rotation-a.rotation)*k, scale:a.scale+(b.scale-a.scale)*k};
+    }
+    return rest;
+  }
+  function groupPlace(object, own, seconds){
+    if(!object.group || !object.groupMotion) return own;
+    var motion = object.groupMotion, p = groupPose(motion, seconds);
+    if(!p.x && !p.y && !p.rotation && p.scale === 1) return own;
+    var px = Number(motion.pivotX||0), py = Number(motion.pivotY||0), r = p.rotation * Math.PI / 180;
+    var vx = own.x - px, vy = own.y - py;
+    return {x:px + p.x + p.scale * (vx * Math.cos(r) - vy * Math.sin(r)), y:py + p.y + p.scale * (vx * Math.sin(r) + vy * Math.cos(r)), rotation:own.rotation + p.rotation, scale:own.scale * p.scale};
+  }
+
+  // Same transform as the editor canvas (StageCanvas layerTransformCss): rotation, skew, scale with
+  // stretch, and the mirror flip (Reflect).
+  function layerTransform(object, rotation, size){
+    var clamp = function(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); };
+    var scale = size == null ? Number(object.scale || 1) : size;
+    var turn = rotation == null ? Number(object.rotation || 0) : rotation;
+    var sx = clamp(Number(object.stretchX == null ? 1 : object.stretchX) || 1, 0.02, 50);
+    var sy = clamp(Number(object.stretchY == null ? 1 : object.stretchY) || 1, 0.02, 50);
+    var kx = clamp(Number(object.skewX || 0), -80, 80), ky = clamp(Number(object.skewY || 0), -80, 80);
+    return 'translate(-50%,-50%) rotate(' + turn + 'deg) skew(' + kx + 'deg,' + ky + 'deg) scale(' + (scale * sx) + ',' + (scale * sy) + ')' + (object.flipX ? ' scaleX(-1)' : '');
+  }
+
+  // Picture layers (Import to Stage, library FX): the real image at its own pixel size, with the
+  // layer transform, exactly as the editor draws them (StageCanvas cb-stage-prop-image).
+  function addImageLayer(object, z){
+    var el = document.createElement('div');
+    el.className = 'image-layer';
+    el.style.left = Number(object.x || 0) + 'px';
+    el.style.top = Number(object.y || 0) + 'px';
+    el.style.width = Number(object.sourceWidth || 300) + 'px';
+    el.style.height = Number(object.sourceHeight || 300) + 'px';
+    el.style.opacity = String(object.opacity == null ? 1 : object.opacity);
+    el.style.zIndex = String(z);
+    el.style.transform = layerTransform(object);
+    var img = document.createElement('img');
+    pendingImages += 1;
+    img.onload = function(){ pendingImages = Math.max(0, pendingImages - 1); markReadyWhenPossible(); };
+    // A missing picture must not stop the whole export: it is left out and reported.
+    img.onerror = function(){ pendingImages = Math.max(0, pendingImages - 1); console.error('Picture layer failed to load: ' + object.assetUrl); markReadyWhenPossible(); };
+    img.src = resolveUrl(object.assetUrl);
+    el.appendChild(img);
+    stage.appendChild(el);
+    timedLayers.push({el:el,object:object});
+  }
+
+  function addProp(object, z){
+    var el = document.createElement('div');
+    el.className = 'prop-layer';
+    el.innerHTML = '<span>◇</span><small></small>';
+    el.querySelector('small').textContent = object.name || 'Prop';
+    el.style.left = Number(object.x || 0) + 'px';
+    el.style.top = Number(object.y || 0) + 'px';
+    el.style.opacity = String(object.opacity == null ? 1 : object.opacity);
+    el.style.zIndex = String(z);
+    if (object.fillColor) el.style.background = object.fillColor;
+    el.style.transform = layerTransform(object);
+    stage.appendChild(el);
+    timedLayers.push({el:el,object:object});
+  }
+
+  // ---- Characters are laid out exactly like the editor (StageCanvas): a box centred on the
+  // character's position, sourceWidth × sourceHeight × scale × stretch, rotated / skewed / flipped
+  // about its centre, with the player filling it. Keep in sync with lib/keyframes.ts and
+  // lib/partKeyframes.ts.
+  var KEY_EPSILON = 1 / 120;
+  function byTime(frames){ return (Array.isArray(frames) ? frames.slice() : []).sort(function(a,b){return Number(a.time||0)-Number(b.time||0);}); }
+  function easeProgress(t, easeIn, easeOut){
+    var i = Math.max(0, Math.min(1, Number(easeIn || 0) / 100)), o = Math.max(0, Math.min(1, Number(easeOut || 0) / 100));
+    var y1 = (1 - i) / 3, y2 = 1 - (1 - o) / 3, u = 1 - t;
+    return 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t;
+  }
+  function resolveCharacterTransform(object, seconds){
+    var base={x:Number(object.x||0),y:Number(object.y||0),scale:Number(object.scale||1),rotation:Number(object.rotation||0)};
+    var frames=byTime(object.keyframes);
+    if(!frames.length)return base;
+    var t=Math.max(0,Number(seconds||0)),first=frames[0],last=frames[frames.length-1];
+    var at=function(f){return{x:Number(f.x||0),y:Number(f.y||0),scale:base.scale,rotation:base.rotation};};
+    if(t<=Number(first.time||0)+KEY_EPSILON)return at(first);
+    if(t>=Number(last.time||0)-KEY_EPSILON)return at(last);
+    for(var i=0;i<frames.length-1;i++){
+      var left=frames[i],right=frames[i+1],lt=Number(left.time||0),rt=Number(right.time||0);
+      if(t<lt-KEY_EPSILON||t>rt+KEY_EPSILON)continue;
+      // No tween: the position holds until the next keyframe (Animate).
+      if(left.tween===false)return at(left);
+      var linear=Math.max(0,Math.min(1,(t-lt)/Math.max(KEY_EPSILON,rt-lt)));
+      var r=left.tween?easeProgress(linear,left.tween.easeIn,left.tween.easeOut):linear;
+      return{x:Number(left.x||0)+(Number(right.x||0)-Number(left.x||0))*r,y:Number(left.y||0)+(Number(right.y||0)-Number(left.y||0))*r,scale:base.scale,rotation:base.rotation};
+    }
+    return base;
+  }
+
+  // Part edits with their part keyframes at a time (lib/partKeyframes.ts resolvePartOverridesAtTime).
+  function partEase(value, mode){
+    var t = Math.max(0, Math.min(1, value));
+    if(mode === 'linear') return t;
+    if(mode === 'easeIn') return t * t;
+    if(mode === 'easeOut') return 1 - (1 - t) * (1 - t);
+    return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+  }
+  function atLeast(value){ return Math.max(0.02, Number(value == null ? 1 : value) || 1); }
+  function resolvePartTransform(object, key, seconds){
+    var o = (object.partOverrides && object.partOverrides[key]) || {};
+    var base = {offsetX:Number(o.offsetX||0), offsetY:Number(o.offsetY||0), rotation:Number(o.rotation||0), scale:Math.max(0.02, Number(o.scale == null ? 1 : o.scale)), flipX:!!o.flipX, skewX:Number(o.skewX||0), skewY:Number(o.skewY||0), stretchX:atLeast(o.stretchX), stretchY:atLeast(o.stretchY)};
+    var frames = byTime(object.partKeyframes && object.partKeyframes[key]);
+    if(!frames.length) return base;
+    var t = Math.max(0, Number(seconds || 0));
+    if(t < frames[0].time - KEY_EPSILON) return base;
+    var num = function(v){ return Number(v || 0); };
+    var last = frames[frames.length - 1];
+    if(t >= last.time - KEY_EPSILON){
+      return {offsetX:base.offsetX + num(last.offsetX), offsetY:base.offsetY + num(last.offsetY), rotation:base.rotation + num(last.rotation), scale:base.scale * Math.max(0.02, Number(last.scale == null ? 1 : last.scale)),
+        flipX:typeof last.flipX === 'boolean' ? last.flipX : base.flipX, skewX:base.skewX + num(last.skewX), skewY:base.skewY + num(last.skewY),
+        stretchX:base.stretchX * Math.max(0.02, Number(last.stretchX == null ? 1 : last.stretchX)), stretchY:base.stretchY * Math.max(0.02, Number(last.stretchY == null ? 1 : last.stretchY))};
+    }
+    for(var i = 0; i < frames.length - 1; i++){
+      var l = frames[i], r = frames[i + 1];
+      if(t < l.time - KEY_EPSILON || t > r.time + KEY_EPSILON) continue;
+      var k = partEase((t - l.time) / Math.max(KEY_EPSILON, r.time - l.time), r.easing || l.easing);
+      var lerp = function(a, b){ return a + (b - a) * k; };
+      var fs = function(f){ return Math.max(0.02, Number(f.scale == null ? 1 : f.scale)); };
+      var fst = function(f, axis){ return Math.max(0.02, Number(f[axis] == null ? 1 : f[axis])); };
+      var leftFlip = typeof l.flipX === 'boolean' ? l.flipX : base.flipX;
+      return {offsetX:base.offsetX + lerp(num(l.offsetX), num(r.offsetX)), offsetY:base.offsetY + lerp(num(l.offsetY), num(r.offsetY)), rotation:base.rotation + lerp(num(l.rotation), num(r.rotation)),
+        scale:base.scale * lerp(fs(l), fs(r)), skewX:base.skewX + lerp(num(l.skewX), num(r.skewX)), skewY:base.skewY + lerp(num(l.skewY), num(r.skewY)),
+        stretchX:base.stretchX * lerp(fst(l, 'stretchX'), fst(r, 'stretchX')), stretchY:base.stretchY * lerp(fst(l, 'stretchY'), fst(r, 'stretchY')),
+        // Flip is discrete: the new state starts exactly on the right-hand keyframe.
+        flipX:t >= r.time - KEY_EPSILON ? (typeof r.flipX === 'boolean' ? r.flipX : leftFlip) : leftFlip};
+    }
+    return base;
+  }
+  function resolvePartOverrides(object, seconds){
+    var keys = {}, result = {};
+    Object.keys(object.partOverrides || {}).concat(Object.keys(object.partKeyframes || {})).forEach(function(key){ keys[key] = true; });
+    Object.keys(keys).forEach(function(key){ result[key] = Object.assign({}, (object.partOverrides && object.partOverrides[key]) || {}, resolvePartTransform(object, key, seconds)); });
+    return result;
+  }
+
+  // The source animation's time for a layer (lib/partKeyframes.ts resolveSourceSeekMs).
+  function resolveSourceSeekMs(object, seconds){
+    var localTime = Math.max(0, seconds - Math.max(0, Number(object.startTime || 0)));
+    var clips = byTime((object.sourceAnimationClips || []).map(function(c){ return Object.assign({}, c, {time:c.start}); }));
+    if(!clips.length) return localTime * 1000 + Math.max(0, Number(object.sourceOffsetMs || 0));
+    var active = clips.find(function(c){ return localTime >= c.start && localTime < c.start + c.duration; });
+    return active ? Math.max(0, (localTime - active.start) * 1000) : 0;
+  }
+
+  function placeCharacter(entry, seconds){
+    var object = entry.object, transform = groupPlace(object, resolveCharacterTransform(object, seconds), seconds);
+    var clamp = function(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); };
+    var sx = clamp(Number(object.stretchX == null ? 1 : object.stretchX) || 1, 0.02, 50);
+    var sy = clamp(Number(object.stretchY == null ? 1 : object.stretchY) || 1, 0.02, 50);
+    var kx = clamp(Number(object.skewX || 0), -80, 80), ky = clamp(Number(object.skewY || 0), -80, 80);
+    var scale = transform.scale || 0.28, s = entry.layer.style;
+    var w = Number(object.sourceWidth || 1920) * scale * sx, h = Number(object.sourceHeight || 1920) * scale * sy;
+    // Centred with margins, not translate(-50%,-50%): no transform at all for an upright character,
+    // so its bitmap is never resampled (StageCanvas characterBoxCss / characterTransformCss).
+    s.left = transform.x + 'px'; s.top = transform.y + 'px';
+    s.width = w + 'px'; s.height = h + 'px';
+    s.marginLeft = (-w / 2) + 'px'; s.marginTop = (-h / 2) + 'px';
+    var rotation = transform.rotation || 0;
+    s.transform = rotation || kx || ky || object.flipX ? 'rotate(' + rotation + 'deg) skew(' + kx + 'deg,' + ky + 'deg) scaleX(' + (object.flipX ? -1 : 1) + ')' : 'none';
+    return transform;
+  }
+
+  // Draws a natively drawn character at the layer's own source time, at the captured resolution.
+  function drawNative(entry, seconds){
+    var native = entry.native;
+    if(!native || !native.ready) return;
+    var boxWidth = parseFloat(entry.layer.style.width) || 720;
+    var resolution = Math.min(4, Math.max(1, boxWidth * captureScale * Math.max(1, Number(window.devicePixelRatio || 1)) / 720));
+    // Placed exactly where the player placed the pose (its exportRoot), so edits never move the character.
+    var root = null;
+    try{ root = entry.frame && entry.frame.contentWindow && entry.frame.contentWindow.exportRoot; }catch(e){}
+    var fit = native.fit || (root && isFinite(root.scaleX) && root.scaleX > 0 ? {s:root.scaleX, tx:root.x, ty:root.y} : null);
+    // The part tools' edits (move / rotate / scale / flip / hide of a rig part) at this time, drawn over the pose.
+    if(native.handle.setOnlyParts) native.handle.setOnlyParts(entry.object.onlyParts || null);
+    if(entry.object.partOverrides || entry.object.partKeyframes) native.handle.setPartEdits(resolvePartOverrides(entry.object, seconds == null ? currentTimeSeconds : seconds)); else native.handle.setPartEdits(null);
+    var seekMs = resolveSourceSeekMs(entry.object, seconds == null ? currentTimeSeconds : seconds);
+    // Art drawn inside the character past its box (the drawing tools): the canvas covers that art too, as on the stage.
+    var ink = native.handle.extent ? native.handle.extent(seekMs, fit) : null;
+    if(ink && (ink.x0 < -0.001 || ink.y0 < -0.001 || ink.x1 > 1.001 || ink.y1 > 1.001)){
+      var x0 = Math.min(0, ink.x0 - 0.01), y0 = Math.min(0, ink.y0 - 0.01), x1 = Math.max(1, ink.x1 + 0.01), y1 = Math.max(1, ink.y1 + 0.01);
+      var view = {x:x0, y:y0, width:x1 - x0, height:y1 - y0};
+      native.canvas.style.left = (view.x * 100) + '%'; native.canvas.style.top = (view.y * 100) + '%';
+      native.canvas.style.width = (view.width * 100) + '%'; native.canvas.style.height = (view.height * 100) + '%';
+      native.handle.draw(native.canvas, seekMs, resolution, fit, view);
+      return;
+    }
+    native.canvas.style.left = '0'; native.canvas.style.top = '0'; native.canvas.style.width = '100%'; native.canvas.style.height = '100%';
+    native.handle.draw(native.canvas, seekMs, resolution, fit);
+  }
+
+  function sendEdits(entry, seconds){
+    if(!entry.frame.contentWindow) return;
+    var object = entry.object, time = seconds == null ? currentTimeSeconds : seconds;
+    var transform = placeCharacter(entry, time);
+    entry.frame.contentWindow.postMessage({
+      source:'characterbazaarstudio-editor',
+      type:'CHARACTER_EDITS',
+      partOverrides:resolvePartOverrides(object, time),
+      colorOverrides:object.colorOverrides || {},
+      colorReplacements:object.colorReplacements || [],
+      symbolEases:object.symbolEases || {},
+      symbolKeys:object.symbolKeys || {},
+      symbolValues:object.symbolValues || {},
+      symbolLayers:Object.keys(object.symbolLayers || {}).reduce(function(all,name){ all[name] = (object.symbolLayers[name] && object.symbolLayers[name].spec) || {}; return all; }, {}),
+      strokeScale:object.strokeScale == null ? 1 : object.strokeScale,
+      selectedPart:'',
+      focusPart:'',
+      onlyParts:object.onlyParts || [],
+      viewport:{width:requestedWidth || innerWidth,height:requestedHeight || innerHeight},
+      characterTransform:{
+        x:transform.x,
+        y:transform.y,
+        scale:transform.scale,
+        rotation:transform.rotation,
+        flipX:!!object.flipX
+      }
+    }, '*');
+    // Sharp vectors: draw the whole player at the captured resolution (stage scale × device pixels).
+    // Outlines at least 1.5 px of the final (Full HD) video frame, Animate's weight, and seamless joins
+    // between touching pieces; the frame is captured at captureScale and scaled down afterwards.
+    entry.frame.contentWindow.postMessage({source:'characterbazaarstudio-editor', type:'SET_VIEW', pixelScale:captureScale * Math.max(0.25, Number(window.devicePixelRatio || 1)), x:0, y:0, width:1, height:1, exact:stageZoomed, minStroke:1.5 * captureScale, seal:0.5 * captureScale}, '*');
+  }
+
+  function addCharacter(object, z){
+    var layer = document.createElement('div');
+    layer.className = 'char-layer';
+    layer.style.zIndex = String(z);
+    layer.style.opacity = String(object.opacity == null ? 1 : object.opacity);
+    var savedFit = object.nativePoseFit && isFinite(object.nativePoseFit.s) && object.nativePoseFit.s > 0 ? object.nativePoseFit : null;
+    if(window.CBNative && savedFit && object.nativePose && Object.keys(object.nativePose).length){
+      // No player at all: it would only compete for the page's one thread. If the native drawing cannot load, the render fails with that reason.
+      var only = document.createElement('canvas');
+      only.width = 720; only.height = 960;
+      only.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;filter:hue-rotate(' + Number(object.characterHue == null ? 0 : object.characterHue) + 'deg) saturate(' + Number(object.characterSaturation == null ? 100 : object.characterSaturation) + '%) brightness(' + Number(object.characterBrightness == null ? 100 : object.characterBrightness) + '%)';
+      layer.appendChild(only);
+      var solo = {frame:null,layer:layer,object:object,native:{canvas:only,handle:window.CBNative.createNativeCharacter(object),ready:false,fit:savedFit}};
+      nativePending++;
+      solo.native.handle.load().then(function(ok){
+        if(!ok) throw new Error('the character ' + (object.name || '') + ' could not load its Animate file');
+        solo.native.ready = true;
+        drawNative(solo, currentTimeSeconds);
+      }).catch(function(error){ fail('Native character: ' + (error && error.message ? error.message : error)); }).then(function(){ nativePending--; markReadyWhenPossible(); });
+      stage.appendChild(layer);
+      placeCharacter(solo, 0);
+      nativeEntries.push(solo);
+      timedLayers.push({el:layer,object:object});
+      return;
+    }
+    var frame = document.createElement('iframe');
+    var assetUrl = object.assetUrl || '/characters/talking/men/player.html';
+    var src = new URL(resolveUrl(assetUrl));
+    src.searchParams.set('autoplay','0');
+    src.searchParams.set('muted','1');
+    src.searchParams.set('interactive','0');
+    src.searchParams.set('embeddedMode','1');
+    src.searchParams.set('viewportWidth', String(object.sourceWidth || 1920));
+    src.searchParams.set('viewportHeight', String(object.sourceHeight || 1920));
+    src.searchParams.set('bridge','render-v30');
+    frame.src = src.toString();
+    var hue = Number(object.characterHue == null ? 0 : object.characterHue);
+    var sat = Number(object.characterSaturation == null ? 100 : object.characterSaturation);
+    var bright = Number(object.characterBrightness == null ? 100 : object.characterBrightness);
+    frame.style.filter = 'hue-rotate(' + hue + 'deg) saturate(' + sat + '%) brightness(' + bright + '%)';
+    layer.appendChild(frame);
+    var entry = {frame:frame,layer:layer,object:object,native:null};
+    // A character with edits from the native editor (lib/native, built into /vendor/cb-native.js) is drawn
+    // natively over its player: its edited timelines, pasted symbols and all. So is any other character whose Animate file is
+    // available and that has nothing only the player draws (CBNative.drawsNatively, and covers() once loaded). The player stays
+    // underneath (it still takes its seeks and gives the exact placement) and is hidden once the native drawing is ready; if that
+    // cannot load, or does not cover the character, the player's drawing stays.
+    var ownPose = !!(object.nativePose && Object.keys(object.nativePose).length);
+    if(window.CBNative && (ownPose || (window.CBNative.drawsNatively && window.CBNative.drawsNatively(object)))){
+      var canvas = document.createElement('canvas');
+      canvas.width = 720; canvas.height = 960;
+      canvas.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;visibility:hidden;filter:' + frame.style.filter;
+      layer.appendChild(canvas);
+      var handle = window.CBNative.createNativeCharacter(object);
+      entry.native = {canvas:canvas,handle:handle,ready:false};
+      nativePending++;
+      handle.load().then(function(ok){
+        entry.native.ready = !!ok && (!handle.covers || handle.covers(object));
+        if(entry.native.ready){ frame.style.visibility = 'hidden'; canvas.style.visibility = 'visible'; drawNative(entry, currentTimeSeconds); }
+      }, function(error){ console.error('[native character] ' + (error && error.message ? error.message : error)); }).then(function(){ nativePending--; markReadyWhenPossible(); });
+    }
+    stage.appendChild(layer);
+    placeCharacter(entry, 0);
+    characterFrames.push(entry);
+    timedLayers.push({el:layer,object:object});
+  }
+
+  function markReadyWhenPossible(){
+    if(window.__CBS_RENDER_ERROR__) return;
+    if(pendingImages > 0) return;
+    if(nativePending > 0) return;
+    if(readySources.size < characterFrames.length) return;
+    // Text fonts must be loaded before capture (Google fonts arrive asynchronously).
+    if(document.fonts && document.fonts.status !== 'loaded' && !markReadyWhenPossible.fontsWaited){ markReadyWhenPossible.fontsWaited = true; document.fonts.ready.then(markReadyWhenPossible, markReadyWhenPossible); return; }
+    characterFrames.forEach(function(entry){sendEdits(entry,currentTimeSeconds); drawNative(entry,currentTimeSeconds);});
+    nativeEntries.forEach(function(entry){ placeCharacter(entry,currentTimeSeconds); drawNative(entry,currentTimeSeconds); });
+    requestAnimationFrame(function(){requestAnimationFrame(function(){window.__CBS_RENDER_READY__ = true;});});
+  }
+
+  window.addEventListener('message', function(event){
+    var data = event.data;
+    if(!data || data.source !== 'characterbazaarstudio-animate') return;
+    if(data.type === 'ERROR') { fail(data.message || 'Talking player runtime error'); return; }
+    if(data.type === 'READY') {
+      if(event.source) readySources.add(event.source);
+      var entry = characterFrames.find(function(item){ return item.frame.contentWindow === event.source; });
+      if(entry) sendEdits(entry,currentTimeSeconds);
+      markReadyWhenPossible();
+      return;
+    }
+    if(data.type === 'SEEK_DONE' && pendingSeek){
+      if(data.token !== pendingSeek.token) return;
+      if(event.source) pendingSeek.sources.add(event.source);
+      if(pendingSeek.sources.size >= characterFrames.length){
+        var done = pendingSeek;
+        pendingSeek = null;
+        clearTimeout(done.timer);
+        requestAnimationFrame(function(){requestAnimationFrame(done.resolve);});
+      }
+    }
+  });
+
+  window.__CBS_SET_TIME__ = function(seconds){
+    return new Promise(function(resolve){
+      if(window.__CBS_RENDER_ERROR__) { resolve(); return; }
+      var safeSeconds = Math.max(0, Number(seconds) || 0);
+      currentTimeSeconds = safeSeconds;
+      var targetMs = safeSeconds * 1000;
+      var token = 'seek-' + (++seekCounter);
+      if(pendingSeek){ clearTimeout(pendingSeek.timer); pendingSeek.resolve(); pendingSeek = null; }
+      updateVisibility(safeSeconds);
+      // The layer's own movement over time (position, scale, rotation keyframes), then its native drawing.
+      nativeEntries.forEach(function(entry){ placeCharacter(entry, safeSeconds); drawNative(entry, safeSeconds); });
+      if(characterFrames.length === 0){ requestAnimationFrame(function(){requestAnimationFrame(resolve);}); return; }
+      var timer = setTimeout(function(){
+        if(pendingSeek && pendingSeek.token === token){
+          pendingSeek = null;
+          fail('Timed out seeking source animation to ' + targetMs.toFixed(0) + ' ms');
+          resolve();
+        }
+      }, 5000);
+      pendingSeek = {token:token,targetMs:targetMs,sources:new Set(),resolve:resolve,timer:timer};
+      characterFrames.forEach(function(entry){
+        if(entry.frame.contentWindow){
+          sendEdits(entry,safeSeconds);
+          // Each layer plays its own source time (start time, clips) and loop mode, as in the editor.
+          entry.frame.contentWindow.postMessage({source:'characterbazaarstudio-editor',type:'SEEK',seekMs:resolveSourceSeekMs(entry.object, safeSeconds),loop:entry.object.loopMode === 'loop',token:token}, '*');
+        }
+        drawNative(entry, safeSeconds);
+      });
+    });
+  };
+
+  async function boot(){
+    try{
+      if(!sceneId) throw new Error('Missing scene id');
+      var scene = await fetchJson('/api/scenes/' + encodeURIComponent(sceneId));
+      var project = await fetchJson('/api/projects/' + encodeURIComponent(scene.project));
+      sceneFps = Math.max(1, Math.min(60, Math.round(Number(project.fps)) || 30));
+      var width = requestedWidth || Number(project.width || 1920);
+      var height = requestedHeight || Number(project.height || 1080);
+      stage.style.width = width + 'px';
+      stage.style.height = height + 'px';
+      // CSS zoom, not a scale transform: characters are then drawn straight onto the captured
+      // pixels instead of being resampled (same as the editor stage, StageCanvas supportsStandardZoom).
+      stageZoomed = supportsStandardZoom();
+      if (stageZoomed) stage.style.zoom = String(captureScale);
+      else stage.style.transform = 'scale(' + captureScale + ')';
+      stage.style.background = (scene.editor_data && scene.editor_data.background) || '#ffffff';
+      var data = scene.editor_data || {objects:[]};
+      if(data.backgroundImage) addBackground(data.backgroundImage,1,1);
+      var objects = Array.isArray(data.objects) ? data.objects : [];
+      // Pictures stack by their layer like everything else (Animate): a background on a higher layer is drawn over a character under it.
+      objects.forEach(function(object,index){
+        var z = 100 + index;
+        if(object.type === 'background' && object.assetKind === 'image' && object.assetUrl) addBackground(object.assetUrl,object.opacity,z);
+      });
+      objects.forEach(function(object,index){
+        var z = 100 + index;
+        if(object.type === 'background' || object.type === 'audio') return;
+        if(object.type === 'character' && object.assetKind === 'animate-createjs' && object.assetUrl) addCharacter(object,z);
+        else if(object.type === 'text') addText(object,z);
+        else if(object.type === 'drawing') addDrawing(object,z);
+        else if(object.type === 'prop' && object.assetKind === 'image' && object.assetUrl) addImageLayer(object,z);
+        else addProp(object,z);
+      });
+      updateVisibility(0);
+      if(characterFrames.length === 0){
+        markReadyWhenPossible();
+        if(nativeEntries.length) setTimeout(function(){ if(!window.__CBS_RENDER_READY__ && !window.__CBS_RENDER_ERROR__) fail('The native characters did not finish loading'); }, 50000);
+      } else {
+        setTimeout(function(){
+          if(!window.__CBS_RENDER_READY__ && !window.__CBS_RENDER_ERROR__) fail('Only ' + readySources.size + '/' + characterFrames.length + ' character runtimes became ready');
+        }, (nativeEntries.length || characterFrames.some(function(entry){ return entry.native; })) ? 50000 : 20000);
+      }
+    }catch(error){ fail(error && error.message ? error.message : String(error)); }
+  }
+  boot();
+})();
+</script>
+</body>
+</html>
