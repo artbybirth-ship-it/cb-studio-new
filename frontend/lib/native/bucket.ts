@@ -1,9 +1,9 @@
 /**
- * The Paint Bucket (K) and the Scissors (C) on an Animate shape (lib/fla/xfl ShapeElement), in the shape's own units:
+ * The Paint Bucket (K) on an Animate shape (lib/fla/xfl ShapeElement), in the shape's own units:
  *   fillRegion: the one area clicked (an outline and the holes in it) gets its own fill colour, the rest of its fill stays;
  *   lineColour: the one line clicked gets its own colour;
  *   addFill: a new fill (the outline of an empty area its lines close in, lib/fillRegion);
- *   cutLine: the line clicked is cut there: an open line becomes two, a closed one opens there.
+ * Also what the Scissors (C) reads a line with (lib/native/cutShape).
  * Each answers a new shape (the input is never changed), or null when nothing was there.
  */
 import type { Cmd, Fill, Path, ShapeElement, Stroke } from "../fla/xfl";
@@ -84,13 +84,13 @@ export function addFill(shape: ShapeElement, outline: P[], hex: string): ShapeEl
 // ---- lines: where a point is on them, and cutting one there.
 const lerp = (a: P, b: P, t: number): P => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
 /** Point at t of command `c` starting from `from`. */
-function pointOn(c: Cmd, from: P, t: number): P {
+export function pointOn(c: Cmd, from: P, t: number): P {
   if (c[0] === "L") return lerp(from, { x: c[1], y: c[2] }, t);
   if (c[0] === "Q") { const q = { x: c[1], y: c[2] }, e = { x: c[3], y: c[4] }; return lerp(lerp(from, q, t), lerp(q, e, t), t); }
   if (c[0] === "C") { const a = { x: c[1], y: c[2] }, b = { x: c[3], y: c[4] }, e = { x: c[5], y: c[6] }; const ab = lerp(lerp(from, a, t), lerp(a, b, t), t), bc = lerp(lerp(a, b, t), lerp(b, e, t), t); return lerp(ab, bc, t); }
   return { x: c[1], y: c[2] };
 }
-const endOf = (c: Cmd): P => (c[0] === "Q" ? { x: c[3], y: c[4] } : c[0] === "C" ? { x: c[5], y: c[6] } : { x: c[1], y: c[2] });
+export const endOf = (c: Cmd): P => (c[0] === "Q" ? { x: c[3], y: c[4] } : c[0] === "C" ? { x: c[5], y: c[6] } : { x: c[1], y: c[2] });
 
 /** The nearest spot on a line (outline of commands) to `at`: which command, where on it (t) and how far. */
 export function nearestOnLine(cmds: Cmd[], at: P): { index: number; t: number; d: number } | null {
@@ -121,8 +121,11 @@ export function nearestOnLine(cmds: Cmd[], at: P): { index: number; t: number; d
   return best;
 }
 
+/** The spot a nearestOnLine answer stands for. */
+export const spotOf = (cmds: Cmd[], hit: { index: number; t: number }): P => pointOn(cmds[hit.index], hit.index ? endOf(cmds[hit.index - 1]) : { x: 0, y: 0 }, hit.t);
+
 /** Command `c` (from `from`) split at t: the two halves. */
-function splitCmd(c: Cmd, from: P, t: number): [Cmd, Cmd] {
+export function splitCmd(c: Cmd, from: P, t: number): [Cmd, Cmd] {
   if (c[0] === "L") { const m = lerp(from, { x: c[1], y: c[2] }, t); return [["L", m.x, m.y], c]; }
   if (c[0] === "Q") {
     const q = { x: c[1], y: c[2] }, e = { x: c[3], y: c[4] }, a = lerp(from, q, t), b = lerp(q, e, t), m = lerp(a, b, t);
@@ -134,26 +137,6 @@ function splitCmd(c: Cmd, from: P, t: number): [Cmd, Cmd] {
     return [["C", a.x, a.y, ab.x, ab.y, m.x, m.y], ["C", bc.x, bc.y, cc.x, cc.y, e.x, e.y]];
   }
   return [c, c];
-}
-
-/** Cut line `path` of stroke `stroke` at the spot nearest `at`: two lines (an open one), or the same line opened there (a closed one). */
-export function cutLine(shape: ShapeElement, stroke: number, path: number, at: P): ShapeElement | null {
-  const cmds = shape.strokes[stroke]?.paths[path];
-  const spot = cmds && nearestOnLine(cmds, at);
-  if (!cmds || !spot) return null;
-  let from: P = { x: 0, y: 0 };
-  for (let i = 0; i < spot.index; i += 1) from = cmds[i][0] === "M" ? { x: cmds[i][1] as number, y: cmds[i][2] as number } : endOf(cmds[i]);
-  const [head, tail] = splitCmd(cmds[spot.index], from, spot.t);
-  const cut = endOf(head);
-  const before: Path = [...cmds.slice(0, spot.index), head], after: Path = [["M", cut.x, cut.y], tail, ...cmds.slice(spot.index + 1)];
-  const start = cmds[0][0] === "M" ? { x: cmds[0][1], y: cmds[0][2] } : null, last = endOf(cmds[cmds.length - 1]);
-  const closed = Boolean(start && Math.hypot(start.x - last.x, start.y - last.y) < 1e-3) && cmds.filter((c) => c[0] === "M").length === 1;
-  // Too near an end of an open line: nothing to cut.
-  const ends = (p: P) => start && (Math.hypot(p.x - start.x, p.y - start.y) < 0.5 || Math.hypot(p.x - last.x, p.y - last.y) < 0.5);
-  if (!closed && ends(cut)) return null;
-  const pieces: Path[] = closed ? [[...after, ...before.slice(1)]] : [before, after];
-  const strokes = shape.strokes.map((s, i) => (i === stroke ? { ...s, paths: [...s.paths.slice(0, path), ...pieces, ...s.paths.slice(path + 1)] } : s));
-  return { ...shape, strokes };
 }
 
 /** Which line (stroke, outline) is within `reach` of `at`, nearest first. */

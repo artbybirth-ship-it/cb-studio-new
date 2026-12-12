@@ -22,6 +22,7 @@ import { isTypingTarget } from "@/lib/typingTarget";
 import { hitSegment, pathD, pathsBounds, rectCornerRadii, worldToDrawing } from "@/lib/drawing";
 import { SCRUB_END, SCRUB_START } from "@/lib/scrub";
 import { drawingShapes, MITER_LIMIT } from "@/lib/drawStroke";
+import { CURSORS } from "@/lib/drawCursors";
 import PenOverlay, { type PenMode, type ShapeBox, type ShapeDrag } from "@/components/PenOverlay";
 import DirectOverlay from "@/components/DirectOverlay";
 import TextBaselines from "@/components/TextBaselines";
@@ -187,7 +188,11 @@ type Props = {
   /** Option+click with Rotate, Scale or Reflect: the point is set there and the tool's dialog opens. */
   onTransformPointDialog?: () => void;
   /** Scissors (C): a click on a drawn line cuts it there (Illustrator); told the drawing, which of its paths, the segment and where on it. */
-  onCutPath?: ((objectId: string, pathIndex: number, segment: number, t: number) => void) | null;
+  onCutPath?: ((objectId: string, pathIndex: number, segment: number, t: number, at: { x: number; y: number }) => void) | null;
+  /** The Scissors clicked where no path is. */
+  onCutMiss?: (clientX: number, clientY: number) => void;
+  /** Eraser (E): every press on the stage starts an erasing drag; nothing is picked or moved. */
+  onErase?: ((event: PointerEvent) => void) | null;
   /** For the Scale and Rotate dialogs: the point the selection scales and turns about (stage), and several parts' own edits for one change. */
   transformAccessRef?: MutableRefObject<{ pivot: () => { x: number; y: number } | null; partPatches: (object: EditorObject, key: string, change: { rotation?: number; scale?: number }) => Record<string, Partial<{ offsetX: number; offsetY: number; rotation: number; scale: number }>> } | null>;
   /** Filled by the canvas: a layer's artwork box (Transform panel, Align). */
@@ -212,7 +217,7 @@ type Props = {
 };
 
 /** The canvas view, moved from outside (a native pose open in place): zoom by a factor about a screen point; move by screen pixels. */
-export type StageViewApi = { /** Zoom tool drag: this screen rectangle fills the window. */ zoomRect?: (x0: number, y0: number, x1: number, y1: number) => void; /** Zoom tool click: next zoom level in or out, centred on that point. */ zoomStep?: (out: boolean, clientX: number, clientY: number) => void; zoomAt: (factor: number, clientX: number, clientY: number) => void; panBy: (dx: number, dy: number) => void; /** A screen point on the stage (a drop from the Library panel). */ toWorld?: (clientX: number, clientY: number) => { x: number; y: number }; /** How far the middle of a character's artwork at the playhead is from the middle of its box, in the box's own px; null until it has loaded. */ artworkOffset?: (objectId: string) => { x: number; y: number } | null; /** Every colour picker's eyedropper: the whole scene at the playhead as the scene engine paints it (native characters, drawings' real lines, text, pictures, the pose open in place), `scale` × the project size, on the stage colour; never the selection box, handles or onion skins. Undefined when the engine is off. */ renderScene?: (scale: number) => HTMLCanvasElement | undefined; /** Colour Dropper: the colour seen at a screen point as the scene engine paints it (the stage colour under see-through parts; never the selection box, handles or onion skins), the average of `size` × `size` screen pixels. Undefined when the engine is off, null outside the stage. */ colourAt?: (clientX: number, clientY: number, size: 1 | 3 | 5) => string | null | undefined; /** Colour Dropper: the id of the top-most object painted at a screen point (shown, locked or not; only its own ink, not its box, for drawings and characters), or null. Undefined when the engine is off. */ objectAt?: (clientX: number, clientY: number) => string | null | undefined };
+export type StageViewApi = { /** The view as it is (zoom and pan), to come back to with `setView`. */ getView?: () => { zoom: number; x: number; y: number }; setView?: (view: { zoom: number; x: number; y: number }) => void; /** Zoom tool drag: this screen rectangle fills the window. */ zoomRect?: (x0: number, y0: number, x1: number, y1: number) => void; /** Zoom tool click: next zoom level in or out, centred on that point. */ zoomStep?: (out: boolean, clientX: number, clientY: number) => void; zoomAt: (factor: number, clientX: number, clientY: number) => void; panBy: (dx: number, dy: number) => void; /** A screen point on the stage (a drop from the Library panel). */ toWorld?: (clientX: number, clientY: number) => { x: number; y: number }; /** How far the middle of a character's artwork at the playhead is from the middle of its box, in the box's own px; null until it has loaded. */ artworkOffset?: (objectId: string) => { x: number; y: number } | null; /** Every colour picker's eyedropper: the whole scene at the playhead as the scene engine paints it (native characters, drawings' real lines, text, pictures, the pose open in place), `scale` × the project size, on the stage colour; never the selection box, handles or onion skins. Undefined when the engine is off. */ renderScene?: (scale: number) => HTMLCanvasElement | undefined; /** Colour Dropper: the colour seen at a screen point as the scene engine paints it (the stage colour under see-through parts; never the selection box, handles or onion skins), the average of `size` × `size` screen pixels. Undefined when the engine is off, null outside the stage. */ colourAt?: (clientX: number, clientY: number, size: 1 | 3 | 5) => string | null | undefined; /** Colour Dropper: the id of the top-most object painted at a screen point (shown, locked or not; only its own ink, not its box, for drawings and characters), or null. Undefined when the engine is off. */ objectAt?: (clientX: number, clientY: number) => string | null | undefined };
 
 /** A picture that fails to load hides itself (no broken-picture box on the stage; see lib/pictureUrl for player pages given as pictures). */
 const hideBrokenPicture = (event: SyntheticEvent<HTMLImageElement>) => { event.currentTarget.style.visibility = "hidden"; };
@@ -395,7 +400,7 @@ export type CharacterPartsAccess = {
   cbPartSymbolName?: (key: string) => string;
 };
 
-export default function StageCanvas({ data, width, height, selectedObjectId, selectedObjectIds, onSelectionChange, onMoveMany, onDuplicateMoved, onCopyDrawings, toolMode = "transform", penMode = null, penStyle = { strokeColor: "#000000", strokeWidth: 1 }, penShape, onPenMode, onPenCreate, onPenEdit, onRectCorners, directSelect = false, editingText = null, onCreateText, onExpand, onDrawnRig, onEditText, onTextInput, onTextEditEnd, textSizeRef, transparencyGrid = false, clipToStage = false, isPlaying, playhead, onSelect, onMove, onTransform, onTransformMany, enteredObjectGroup = null, onEnterObjectGroup, onObjectGroupStepOut, onSetGroupPivot, activeCharacterPart = null, onMoveCharacterPart, onTransformCharacterPart: onTransformCharacterPartProp, onSetCharacterPartPivot, onActiveCharacterPart, onCharacterPartDoubleClick, characterPartEntered = false, frameAccessRef, engineFitRef, colourFrameAccessRef, partsAccessRef, rotateTool = false, transformPointTool = null, onTransformPointDialog, onCutPath = null, transformAccessRef, viewCenterRef, layerGeometryRef, blockDoubleClick = false, symbolView = null, onSymbolDoubleClick, onSymbolDragStart, onSymbolBoxSelect, canEnterSymbol, onSymbolHandleStart, onSymbolDeselect, onSymbolContext, onSymbolPivotReset, symbolBox, onEnterSymbol, characterIsolated = false, onDistributeParts, onAutoRig, onTogglePartSelection, onPartsInBox, onIsolationEmptyClick, onIsolationStepOut, onTransformCharacterParts, selectionBox: boxTool = true, colorPickActive = false, colorPickCursor = "pick", onColorPick, onCharacterPartsReady, renderMode = false, renderSeekRevision = 0, zoom = 1, onZoomChange, onFitScaleChange, viewResetRevision = 0, viewStorageKey, viewApiRef, onionSkin = null, posePainter = null, engineRedrawRef, playClock, engineCoversRef, sceneSeconds }: Props) {
+export default function StageCanvas({ data, width, height, selectedObjectId, selectedObjectIds, onSelectionChange, onMoveMany, onDuplicateMoved, onCopyDrawings, toolMode = "transform", penMode = null, penStyle = { strokeColor: "#000000", strokeWidth: 1 }, penShape, onPenMode, onPenCreate, onPenEdit, onRectCorners, directSelect = false, editingText = null, onCreateText, onExpand, onDrawnRig, onEditText, onTextInput, onTextEditEnd, textSizeRef, transparencyGrid = false, clipToStage = false, isPlaying, playhead, onSelect, onMove, onTransform, onTransformMany, enteredObjectGroup = null, onEnterObjectGroup, onObjectGroupStepOut, onSetGroupPivot, activeCharacterPart = null, onMoveCharacterPart, onTransformCharacterPart: onTransformCharacterPartProp, onSetCharacterPartPivot, onActiveCharacterPart, onCharacterPartDoubleClick, characterPartEntered = false, frameAccessRef, engineFitRef, colourFrameAccessRef, partsAccessRef, rotateTool = false, transformPointTool = null, onTransformPointDialog, onCutPath, onCutMiss, onErase = null, transformAccessRef, viewCenterRef, layerGeometryRef, blockDoubleClick = false, symbolView = null, onSymbolDoubleClick, onSymbolDragStart, onSymbolBoxSelect, canEnterSymbol, onSymbolHandleStart, onSymbolDeselect, onSymbolContext, onSymbolPivotReset, symbolBox, onEnterSymbol, characterIsolated = false, onDistributeParts, onAutoRig, onTogglePartSelection, onPartsInBox, onIsolationEmptyClick, onIsolationStepOut, onTransformCharacterParts, selectionBox: boxTool = true, colorPickActive = false, colorPickCursor = "pick", onColorPick, onCharacterPartsReady, renderMode = false, renderSeekRevision = 0, zoom = 1, onZoomChange, onFitScaleChange, viewResetRevision = 0, viewStorageKey, viewApiRef, onionSkin = null, posePainter = null, engineRedrawRef, playClock, engineCoversRef, sceneSeconds }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const frameRefs = useRef<Map<string, HTMLIFrameElement>>(new Map());
   // Characters drawn natively (those with edits from the native editor): the canvas that stands in for the player's, and whether it is showing yet.
@@ -419,7 +424,8 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     window.addEventListener("blur", blur);
     return () => { window.removeEventListener("keydown", key); window.removeEventListener("keyup", key); window.removeEventListener("blur", blur); };
   }, [drawTool]);
-  const directActive = penMode === "direct" || (drawTool && commandHeld);
+  // (The Scissors show paths and points as Direct Selection does; their clicks are taken before it, see onCutPath.)
+  const directActive = penMode === "direct" || (drawTool && commandHeld) || Boolean(onCutPath && !symbolView);
   const [editsDrawn, setEditsDrawn] = useState<ReadonlySet<string>>(new Set());
   const [nativeReady, setNativeReady] = useState<ReadonlySet<string>>(new Set());
   // The scene engine (Stage C3a/C3b, set up below): declared here because the artwork measures read it.
@@ -1955,6 +1961,14 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     zoomViewAt((target / 100) / Math.max(0.001, fit.scale), hostSize.width / 2, hostSize.height / 2, clicked);
   };
   if (viewApiRef) viewApiRef.current = {
+    getView: () => ({ zoom: editorZoom, x: pan.x, y: pan.y }),
+    setView: (view) => {
+      if (renderMode) return;
+      const next = clampZoom(view.zoom);
+      if (Math.abs(next - editorZoom) > 0.00001) wheelZoomTargetRef.current = next; // keeps the zoom effect from re-centring the view
+      setPan({ x: view.x, y: view.y });
+      onZoomChange?.(next);
+    },
     zoomRect: zoomToClientRect,
     zoomStep: zoomStepAt,
     zoomAt: (factor, clientX, clientY) => {
@@ -4380,7 +4394,8 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
   return (
     <div
       ref={hostRef}
-      className={`studio-stage-host relative h-full min-h-[360px] w-full overflow-hidden ${colorPickActive ? `color-pick-active pick-${colorPickCursor}` : ""} ${spacePanning ? "space-panning" : ""} ${directSelect && !renderMode ? "cb-direct-select" : ""} ${rotateHeld && !renderMode ? "cb-rotate-held" : ""} ${rotationToolActive ? "rotation-tool-active" : ""} ${toolMode === "scale" && !renderMode ? "scale-tool-active" : ""} ${toolMode === "zoom" && !renderMode ? `zoom-tool-active ${zoomToolOut ? "zoom-out" : ""}` : ""} ${toolMode === "text" && !renderMode ? "text-tool-active" : ""} ${symbolView && !renderMode ? "cb-symbol-viewing" : ""} ${isolating && !renderMode ? "cb-isolating" : ""} ${engineOn ? "cb-engine-paints" : ""} ${engineOn && engineOffArt ? "cb-engine-off-art" : ""}`}
+      className={`studio-stage-host relative h-full min-h-[360px] w-full overflow-hidden ${colorPickActive ? `color-pick-active pick-${colorPickCursor}` : ""} ${spacePanning ? "space-panning" : ""} ${directSelect && !renderMode ? "cb-direct-select" : ""} ${rotateHeld && !renderMode ? "cb-rotate-held" : ""} ${rotationToolActive ? "rotation-tool-active" : ""} ${toolMode === "scale" && !renderMode ? "scale-tool-active" : ""} ${toolMode === "zoom" && !renderMode ? `zoom-tool-active ${zoomToolOut ? "zoom-out" : ""}` : ""} ${toolMode === "text" && !renderMode ? "text-tool-active" : ""} ${onCutPath && !renderMode ? "cb-cut-tool" : ""} ${onErase && !renderMode ? "cb-eraser-tool" : ""} ${symbolView && !renderMode ? "cb-symbol-viewing" : ""} ${isolating && !renderMode ? "cb-isolating" : ""} ${engineOn ? "cb-engine-paints" : ""} ${engineOn && engineOffArt ? "cb-engine-off-art" : ""}`}
+      style={onCutPath && !renderMode ? { "--cb-cut-cursor": CURSORS.scissors } as import("react").CSSProperties : undefined}
       onWheel={handleWheel}
       // Scale tool (S) takes the drag before objects or the marquee see it.
       onPointerDownCapture={(event) => {
@@ -4393,7 +4408,9 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
         // add Option/Alt to step out. Plain Space stays the Hand tool.
         if (spacePanning && !renderMode && event.button === 0 && (event.metaKey || event.ctrlKey)) { beginZoomTool(event); return; }
         if (spacePanning) { beginPan(event); return; }
-        // Scissors (C): a click on a drawn line cuts it there; anywhere else does nothing (Illustrator). The top-most line within 6 px.
+        // Eraser (E): the press belongs to it, whatever is under the pointer.
+        if (onErase && !renderMode && event.button === 0) { event.preventDefault(); event.stopPropagation(); onErase(event.nativeEvent); return; }
+        // Scissors (C): a click on a drawn line or a shape's edge cuts it there, selected or not (Illustrator). The top-most one within 6 px.
         if (onCutPath && !renderMode && event.button === 0 && event.nativeEvent.isTrusted) {
           event.preventDefault();
           event.stopPropagation();
@@ -4406,8 +4423,9 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
             let best: { path: number; index: number; t: number; d: number } | null = null;
             object.paths.forEach((path, p) => { const hit = hitSegment(path, local, radius); if (hit && (!best || hit.d < best.d)) best = { path: p, index: hit.index, t: hit.t, d: hit.d }; });
             const found = best as { path: number; index: number; t: number; d: number } | null;
-            if (found) { onCutPath(object.id, found.path, found.index, found.t); return; }
+            if (found) { onCutPath(object.id, found.path, found.index, found.t, world); return; }
           }
+          onCutMiss?.(event.clientX, event.clientY);
           return;
         }
         // Rotate (R), Scale (S), Reflect (O) with something selected (Illustrator): a click puts the transformation point (the dot) there,

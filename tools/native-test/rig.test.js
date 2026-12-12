@@ -142,4 +142,67 @@ assert.equal(fixed.objects[0].assetUrl, `${B}p/sardar%20XY/01XY/player.html`);
 assert.equal(fixed.objects[0].actionName, "Sardar 01XY");
 assert.equal(fixed.objects[1], scene.objects[1]);
 assert.equal(rig.withMovedPoses(fixed, moved), fixed, "nothing to change: the same scene");
+// Scan library: one pose's names on the same parts of another pose.
+{
+  const lib = {
+    P1: { layers: [layer("Symbol_2", "Symbol 2"), layer("Symbol_9", "Symbol 9"), layer("L1", "Symbol 5"), layer("L2", "Symbol 5 copy"), layer("Symbol_7", "Symbol 7")], length: 10 },
+    P2: { layers: [layer("Symbol_9", "x/Symbol 9 copy 4"), layer("symbol_2", "Symbol 2 copy 3"), layer("L1", "Symbol 5 copy 2"), layer("Symbol_7", "Symbol 8"), layer("Other", "Symbol 7")], length: 10 },
+    "Symbol 2": { layers: [layer("Eye", "Symbol 20"), layer("Nose", "Symbol 21")], length: 1 },
+    "Symbol 2 copy 3": { layers: [layer("Nose", "Symbol 21 copy"), layer("Eye", "Symbol 22")], length: 1 },
+  };
+  const at = (item) => lib[item];
+  const from = { pose: "P1", names: { P1: { "Symbol_2|0|0": "Head", "Symbol_9|0|0": "Torso", "L1|0|0": "Left Hand", "L2|0|0": "Right Hand", "Symbol_7|0|0": "Neck" }, "Symbol 2": { "Eye|0|0": "Left Eye", "Nose|0|0": "Nose" } } };
+  // Where the parts are: all in one place, unless said otherwise.
+  const spot = (x, y, w = 0.2, h = 0.3) => ({ x, y, w, h });
+  let moved = {};
+  const spots = (symbol) => new Map((lib[symbol]?.layers || []).flatMap((l, i) => { const place = rig.placeKey(lib[symbol].layers, i, 0); return [[place, moved[`${symbol}/${place}`] || spot(0, 0)]]; }));
+  const add = (names) => rig.sameParts(at, from, { pose: "P2", names }, spots);
+  // Layer and symbol agree: named, inside the head too. One symbol on both sides, only the layer or only the symbol the same: left alone.
+  assert.deepEqual(add({}).add, [{ symbol: "P2", place: "Symbol_9|0|0", name: "Torso" }, { symbol: "P2", place: "symbol_2|0|0", name: "Head" }, { symbol: "Symbol 2 copy 3", place: "Nose|0|0", name: "Nose" }]);
+  // The same numbers on another part of the body (Sardar's side view: "Symbol 9" is a shoe there), or of another size: not given.
+  moved = { "P2/Symbol_9|0|0": spot(0.1, 0.45) };
+  assert.deepEqual(add({}).add.map((n) => n.name), ["Head", "Nose"]);
+  moved = { "P2/symbol_2|0|0": spot(0.05, 0.02, 0.4, 0.7) };
+  assert.deepEqual(add({}).add.map((n) => n.name), ["Torso"]);
+  moved = { "P2/symbol_2|0|0": spot(0.05, 0.02, 0.1, 0.32) };
+  assert.equal(add({}).add.length, 3, "a little moved and turned: still the same part");
+  moved = {};
+  // A part on two layers (one takes over from the other as it plays): the layer that shows first has the name, whichever is named.
+  {
+    const later = (name, item) => ({ ...layer(name, item), frames: [{ i: 0, d: 5, elements: [] }, { i: 5, d: 5, elements: [inst(item)] }] });
+    const two = { A: { layers: [later("Hand", "Symbol 5"), layer("Hand", "Symbol 5")], length: 10 }, B: { layers: [layer("Hand", "Symbol 5 copy"), later("Hand", "Symbol 5 copy")], length: 10 }, C: { layers: [layer("Hand", "Symbol 5 copy"), layer("Hand", "Symbol 5 copy")], length: 10 } };
+    const same = () => new Map([["Hand|0|0", spot(0, 0)], ["Hand|1|0", spot(0, 0)]]), hand = { pose: "A", names: { A: { "Hand|1|0": "Left Hand" } } };
+    assert.deepEqual(rig.sameParts((i) => two[i], hand, { pose: "B", names: {} }, same), { add: [{ symbol: "B", place: "Hand|0|0", name: "Left Hand" }], clashes: [] });
+    assert.deepEqual(rig.sameParts((i) => two[i], hand, { pose: "C", names: {} }, same).add, [], "both at once: not sure");
+  }
+  // Names already there stay; a name another part has is not given again.
+  const had = { P2: { "symbol_2|0|0": "Big Head", "Other|0|0": "Torso" } };
+  assert.deepEqual(add(had), { add: [], clashes: ["Torso"] });
+  assert.deepEqual(add({ P2: { "symbol_2|0|0": "Head" } }).add.map((n) => n.name), ["Torso", "Nose"], "into a part both poses call Head");
+  // Undo: out again, but not what was changed since.
+  const given = rig.withNames(had, [{ symbol: "P2", place: "L1|0|0", name: "Left Hand" }, { symbol: "Symbol 2 copy 3", place: "Nose|0|0", name: "Nose" }]);
+  assert.equal(given.P2["L1|0|0"], "Left Hand");
+  assert.deepEqual(rig.withoutNames(given, [{ symbol: "P2", place: "L1|0|0", name: "Left Hand" }, { symbol: "Symbol 2 copy 3", place: "Nose|0|0", name: "Nose" }]), had);
+  assert.equal(rig.withoutNames(rig.withName(given, "P2", "L1|0|0", "Left Fist"), [{ symbol: "P2", place: "L1|0|0", name: "Left Hand" }]).P2["L1|0|0"], "Left Fist");
+  assert.deepEqual(rig.partsLeft(at, "P2", had), { parts: 5, left: 3 });
+  // A symbol both poses share: the same place is the same part.
+  lib.P3 = { layers: [layer("Symbol_2", "Symbol 2")], length: 1 };
+  assert.deepEqual(rig.sameParts(at, from, { pose: "P3", names: {} }, spots).clashes, []);
+}
+// Inside a left part and its right one: which is which.
+{
+  const inner = (x, y, w, h, place, name) => ({ spot: { x, y, w, h }, place, name });
+  const one = (a, b) => Object.fromEntries([...rig.matchInner(a, b)].map(([i, m]) => [i, [m.other, m.sure]]));
+  // Rudra's sleeves: one design in each.
+  assert.deepEqual(one([inner(0.1, 0.3, 0.6, 0.2, "Layer_2|0|9", "Symbol 46")], [inner(-0.1, 0.32, 0.6, 0.2, "Layer_2|0|9", "Symbol 45")]), { 0: [0, true] });
+  // Mirrored: the outer button is the outer button; drawn the same way round (the instance is flipped): also.
+  const arm = [inner(-0.3, 0.4, 0.05, 0.05, "B|0|0", "a"), inner(0.3, 0.4, 0.05, 0.05, "B|0|1", "b")];
+  const line = inner(-0.4, -0.2, 0.05, 0.4, "L|0|0", "seam");
+  assert.deepEqual(one([...arm, line], [inner(-0.3, 0.4, 0.05, 0.05, "X|0|0", "c"), inner(0.3, 0.4, 0.05, 0.05, "Y|0|0", "d"), inner(0.4, -0.2, 0.05, 0.4, "Z|0|0", "e")]), { 0: [1, true], 1: [0, true], 2: [2, true] });
+  assert.deepEqual(one([...arm, line], [inner(-0.3, 0.4, 0.05, 0.05, "X|0|0", "c"), inner(0.3, 0.4, 0.05, 0.05, "Y|0|0", "d"), inner(-0.4, -0.2, 0.05, 0.4, "Z|0|0", "e")]), { 0: [0, true], 1: [1, true], 2: [2, true] });
+  // Two that could both be it: asked. Something else altogether: no match. Names given already decide.
+  assert.equal(one([inner(0, 0.3, 0.1, 0.1, "A|0|0", "a")], [inner(0.04, 0.3, 0.1, 0.1, "B|0|0", "b"), inner(-0.05, 0.3, 0.1, 0.1, "C|0|0", "c")])[0][1], false);
+  assert.deepEqual(one([inner(0, -0.45, 0.05, 0.05, "A|0|0", "a")], [inner(0, 0.45, 0.6, 0.6, "B|0|0", "b")]), {});
+  assert.deepEqual(one([inner(0, 0, 0.1, 0.1, "A|0|0", "Left Button")], [inner(0, 0, 0.1, 0.1, "A|0|0", "x"), inner(0.4, 0.4, 0.3, 0.3, "B|0|0", "right button")]), { 0: [1, true] });
+}
 console.log("rig ok");

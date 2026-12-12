@@ -41,7 +41,7 @@ import { AI_BLUE } from "../lib/drawCursors";
 import { BOX_BLUE, BOX_ROTATE_ZONE, BOX_SKEW_STRIP, BOX_SQUARE, PIVOT_GRAB, ROTATE_CURSOR, hairline, pivotRingStyle, resizeCursorAt, skewCursorAlong } from "../lib/boxLook";
 import PenOverlay, { type PenMode, type ShapeBox, type ShapeDrag } from "./PenOverlay";
 import { NativePreview, type NativeLibrary } from "./LibraryPanel";
-import DirectOverlay, { directCopyNow, pickAllPointsOf } from "./DirectOverlay";
+import DirectOverlay, { directCopyNow, pickAllPointsOf, pickPointAt } from "./DirectOverlay";
 import { useTimelineHead } from "./TimelineHead";
 import { CURSORS } from "../lib/drawCursors";
 import { canvasAt, ghostsAround, laySkin, type OnionGhost } from "../lib/scene/onion";
@@ -53,14 +53,18 @@ import { DROP_STEP, filesOver, pixelPicture } from "@/lib/pictureFiles";
 import type { OverlayInput } from "@/lib/drawCursors";
 import type { DrawAnchor, DrawPath, EditorObject } from "../types";
 import { cmdsOfDrawPath, drawPathOf, invertMatrix, shapeFromDrawing } from "../lib/native/drawShape";
-import { addFill, cutLine, fillAt, fillRegion, lineAt, lineColour } from "../lib/native/bucket";
+import { addFill, endOf, fillAt, fillRegion, lineAt, lineColour, nearestOnLine, spotOf as nearestSpot } from "../lib/native/bucket";
+import { cutFill, cutStroke, divideFill, sameOutline, spotsAlong, type CutShape, type PathRef } from "../lib/native/cutShape";
+import { eraseShape } from "../lib/native/eraseShape";
+import { eraserTrail, type EraseMode, type EraserTrail } from "../lib/eraser";
+import { eraserDrag } from "./EraserCursor";
 import { classOf } from "../lib/native/colour";
 import { enclosedRegion } from "../lib/fillRegion";
 import { hitSegment, deleteAnchorsSplit, pathD, shiftAnchor, hitAnchor, deleteAnchor, insertAnchor, convertAnchor as convertDrawAnchor } from "../lib/drawing";
-import RigOverlay, { type RigTag } from "./RigOverlay";
+import RigOverlay, { type RigScan, type RigTag, type RigWalk } from "./RigOverlay";
 import { applyFix, cannotMoveUp, fixDocument, fixesOf, settleFixes, unfixDocument, withoutFixes, type PartFix } from "../lib/native/fixes";
 import { forgetKeptDoc } from "../lib/native/loadDoc";
-import { autoNamePose, microCount, nameFromFile, namesOfPose, placeKey, sideless, oppositeName, pairsOf, partsAt, usedByPose, wrappedOf, withEnding, withName, withoutEnding, wrongSides, type PartBox } from "../lib/rig";
+import { autoNamePose, centredIn, matchInner, microCount, nameFromFile, namesOfPose, placeKey, sideless, oppositeName, pairsOf, partsAt, partsLeft, usedByPose, wrappedOf, withEnding, withName, withoutEnding, wrongSides, type PartBox } from "../lib/rig";
 import type { RigNames } from "../lib/html5CharacterCatalog";
 
 /** Auto rig (lib/rig): the names of the open pose's parts. */
@@ -85,6 +89,11 @@ export type NativeRig = {
   /** Change the name code. */
   onTitle: () => void;
   onExit: () => void;
+  /** The character's other poses: Previous / Next, and Scan library (RigOverlay). */
+  walk?: Omit<RigWalk, "left"> | null;
+  /** A pose reached by Previous / Next: the question about unused symbols does not come up by itself (the blue Auto rig button asks). */
+  passing?: boolean;
+  scan?: RigScan | null;
 };
 
 /** Auto rig: parts already asked about being on the wrong side (once while the app is open; the blue Auto rig button asks again). */
@@ -267,13 +276,16 @@ export type NativeTransform = {
 /**
  * A scene tool working inside the open pose. Rotate (R), Scale (S), Reflect (O) as in Illustrator: a click sets the transformation point
  * (Option+click: and opens the tool's dialog), a drag turns or scales about it. "bucket": the Paint Bucket (K). "cut": the Scissors (C).
+ * "erase": the Eraser (E).
  */
 export type NativeStageTool =
   | { kind: "rotate" | "scale" | "reflect"; onDialog?: () => void }
   | { kind: "bucket"; fill: string; stroke: string; within: "symbol" | "selection";
       /** "Fill in current selection" on a part inside the open level: the character's colour rule for that use of it (lib/native/colour). */
       onRule?: (rule: { from: string; to: string; target: "fill" | "stroke"; scope: string }) => void }
-  | { kind: "cut" };
+  | { kind: "cut" }
+  /** The Eraser (E): what it takes, and its width on the screen now. */
+  | { kind: "erase"; mode: EraseMode; size: () => number };
 export type NativeChange = { kind: "rotate"; angle: number } | { kind: "reflect"; angle: number } | { kind: "scale"; fx: number; fy: number };
 
 export default function NativePoseEditor({ doc, renderer, poses, initialEdits, onChange, flaUrl, uploadPicture, acceptPictures, pictureSize, embedded, crumbs, onStepOut, transformRef, colourPick: colourPickGiven, onColourFrame, onScope, pointTool, onPointTool, onNotice, redrawKey, note: outsideNote, sceneHistory, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool: drawToolGiven = null, onLibrary, enginePaint = null, rig = null, startAt, stageTool = null, onItemsRenamed }: {
@@ -380,7 +392,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (sceneHistory.edits) applyEdits(doc, sceneHistory.edits, map);
     // The selection stays unless the layers changed in number (then the old numbers point at other parts).
     const count = (w: Working) => (w.get(symbol) ?? doc.symbols.get(symbol)?.timeline)?.layers.length ?? 0;
-    if (count(map) !== count(hist.present)) { setElIndex(null); setOthers([]); }
+    if (count(map) !== count(hist.present) || inLayer(map) !== inLayer(hist.present)) { setElIndex(null); setOthers([]); }
+    if (cutting) dropCutPick();
     opened.current = map;
     emitted.current = map;
     setHist(history<Working>(map));
@@ -495,8 +508,18 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   /** Direct Selection: the outlines picked (ShapeRef ids) and, while a drag runs, their paths as they now are. */
   const [directIds, setDirectIds] = useState<string[]>([]);
   const [directLive, setDirectLive] = useState<Record<string, DrawPath[]> | null>(null);
+  /** The Eraser being dragged: the layers as they are without what it took so far, by symbol. */
+  const [eraseLive, setEraseLive] = useState<Map<string, Map<number, Layer>> | null>(null);
+  /** Scissors (C): what its last cut left picked is shown, as Direct Selection shows it, until another tool is taken. */
+  const cutting = stageTool?.kind === "cut" && !rigging;
+  const [cutShows, setCutShows] = useState(false);
+  useEffect(() => { if (!cutting) setCutShows(false); }, [cutting]);
+  /** How many parts the picked layer's keyframe here holds: when an undo changes that (a cut, a paste), the old numbers are other parts. */
+  const inLayer = (w: Working) => { const layer = (w.get(symbol) ?? doc.symbols.get(symbol)?.timeline)?.layers[layerIndex]; return layer ? resolveElements(layer, frame).length : 0; };
+  /** What the cut left picked is gone (deleted, or the cut undone): its place may be another shape's now. */
+  const dropCutPick = () => { setCutShows(false); setDirectIds([]); setElIndex(null); setOthers([]); };
   /** Add / Delete / Convert Anchor (+, −, ⇧C) after Direct Selection: the paths it picked stay picked, shown, and are what the tool works on (Illustrator). */
-  const keepsDirect = Boolean(anchorTool) && directIds.length > 0;
+  const keepsDirect = directIds.length > 0 && (Boolean(anchorTool) || (cutting && cutShows));
   /**
    * The layers with these outlines changed (level-space CB paths, null = gone). A point that moves takes every copy of it with it, and a
    * curve that bends bends wherever the shape has it again (the fill outline, its stroke, the next fill sharing the edge), as in Animate.
@@ -608,7 +631,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
    * out at every depth, and so are guide and mask layers inside parts and parts locked in the Library. One CB path per fill outline and
    * stroke line, in level units; `shapes` lists them top first for a click inside a fill.
    */
-  const reachesShapes = stageTool?.kind === "bucket" || stageTool?.kind === "cut";
+  const reachesShapes = stageTool?.kind === "bucket" || stageTool?.kind === "cut" || stageTool?.kind === "erase";
   const deep = useMemo((): { drawings: EditorObject[]; parts: DeepPart[]; shapes: DeepShape[] } => {
     const drawings: EditorObject[] = [], parts: DeepPart[] = [], shapes: DeepShape[] = [];
     // Direct Selection, and the Paint Bucket and Scissors, reach shapes through the parts.
@@ -670,9 +693,9 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     return { drawings, parts, shapes };
   }, [drawTool?.mode, keepsDirect, reachesShapes, base, frame, working, doc]);
   const nativeDrawings = deep.drawings;
-  const drawPreview = useMemo(() => (directLive && base ? buildChanged(directLive) : null),
+  const drawPreview = useMemo(() => eraseLive ?? (directLive && base ? buildChanged(directLive) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [directLive, base, frame, deep]);
+    [eraseLive, directLive, base, frame, deep]);
   /** Parts being edited by a Direct Selection drag: their timelines with the drag laid over them (painted in place of the saved ones). */
   const deepPreview = useMemo((): Array<[string, Timeline]> => {
     if (!drawPreview) return [];
@@ -959,7 +982,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const stepHistory = (step: (h: History<Working>) => History<Working>) => {
     const next = step(hist);
     const count = (w: Working) => (w.get(symbol) ?? doc.symbols.get(symbol)?.timeline)?.layers.length ?? 0;
-    if (count(next.present) !== count(hist.present)) { setElIndex(null); setOthers([]); }
+    if (count(next.present) !== count(hist.present) || inLayer(next.present) !== inLayer(hist.present)) { setElIndex(null); setOthers([]); }
+    if (cutting) dropCutPick();
     setHist(next);
   };
   /** Delete layer: the layers of the selected parts, or the layer picked in the timeline when no part is selected. */
@@ -1546,6 +1570,29 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const placementRef = useRef(placement);
   placementRef.current = placement;
   const placed = Boolean(placement);
+  // Rigging mode: the pose stands in the middle of the canvas, as big as fits, upright; its own place on the scene is not touched and is
+  // where it is drawn again on leaving. The box its drawing fills at the frame shown (the whole pose's, also inside a part).
+  const rigBoxRef = useRef<PartBox | null>(null);
+  const poseFrameAt = stack[1]?.at?.frame ?? frame;
+  const poseInk = (): PartBox | null => {
+    renderer.overrides.clear();
+    for (const [name, timeline] of working) renderer.overrides.set(name, timeline);
+    const draw = (scratch: OffscreenCanvasRenderingContext2D) => renderer.drawSymbol(scratch as unknown as CanvasRenderingContext2D, poseItem, poseFrameAt);
+    const rough = inkBox(draw, { x0: -6000, y0: -6000, x1: 6000, y1: 6000 });
+    const ink = rough && (inkBox(draw, { x0: rough.x, y0: rough.y, x1: rough.x + rough.w, y1: rough.y + rough.h }) || rough);
+    return ink && { x0: ink.x, y0: ink.y, x1: ink.x + ink.w, y1: ink.y + ink.h };
+  };
+  const poseInkRef = useRef(poseInk);
+  poseInkRef.current = poseInk;
+  const riggingRef = useRef(rigging);
+  riggingRef.current = rigging;
+  useLayoutEffect(() => { rigBoxRef.current = rigging ? poseInkRef.current() : null; }, [rigging]);
+  useEffect(() => {
+    // Another frame: centred again once it rests there (steady while the playhead is dragged or plays).
+    if (!rigging || playing) return;
+    const timer = window.setTimeout(() => { rigBoxRef.current = poseInkRef.current() || rigBoxRef.current; }, 150);
+    return () => window.clearTimeout(timer);
+  }, [rigging, playing, poseFrameAt]);
   useEffect(() => {
     if (!placed) return;
     let raf = 0, lastKey = "", marked: HTMLElement | null = null;
@@ -1566,7 +1613,12 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       const kx = el.width / r.width, ky = el.height / r.height;
       // The drawing's box (BOX_W x BOX_H pixels, as the scene draws the character) -> this canvas's pixels; then the pose into the box.
       const box: Matrix = [((b.left - a.left) / BOX_W) * kx, ((b.top - a.top) / BOX_W) * ky, ((c.left - a.left) / BOX_H) * kx, ((c.top - a.top) / BOX_H) * ky, (a.left - r.left) * kx, (a.top - r.top) * ky];
-      const m = mulM(box, [place.fit.s, 0, 0, place.fit.s, place.fit.tx, place.fit.ty]);
+      let m = mulM(box, [place.fit.s, 0, 0, place.fit.s, place.fit.tx, place.fit.ty]);
+      const page = rigBoxRef.current && place.box.closest(".cb-stage-world")?.getBoundingClientRect();
+      if (rigBoxRef.current && page?.width && page.height) {
+        const at = centredIn(rigBoxRef.current, { x0: (page.left - r.left) * kx, y0: (page.top - r.top) * ky, x1: (page.right - r.left) * kx, y1: (page.bottom - r.top) * ky });
+        m = [at.s, 0, 0, at.s, at.x, at.y];
+      }
       const key = m.map((v) => v.toFixed(3)).join(",");
       if (key !== lastKey) { lastKey = key; setPlaceM(m); }
     };
@@ -1767,6 +1819,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const engine = enginePaintRef.current;
     if (!enginePaints || !engine) return;
     engine.register((ctx, boxToCanvas) => {
+      // In rigging mode it stands in the middle of the canvas, painted here: not in its own place on the scene as well.
+      if (riggingRef.current) return;
       const v = engineViewRef.current(boxToCanvas);
       if (!v) return;
       paintPoseRef.current(ctx, v, ctx.canvas.width, ctx.canvas.height);
@@ -1908,7 +1962,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
 
   /** Double-click: step into the symbol under the pointer (and select what lies under it there); on empty stage, step back out. */
   const onStageDouble = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!shown || !canvas.current || (embedded && (zoomTool || spaceHeld))) return;
+    if (!shown || !canvas.current || (embedded && (zoomTool || spaceHeld)) || stageTool?.kind === "erase") return;
     // A drawing tool keeps the double-click when it uses it (Pen: finish the path); only Open Select steps into / out of symbols.
     if (drawTool && toolInput.current) { if (toolInput.current.doubleClick(e) || drawTool.mode !== "direct") return; }
     const rect = e.currentTarget.getBoundingClientRect();
@@ -2145,6 +2199,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     }
     focusRef.current = "stage";
     if (rigging) {
+      const inner = branchHit(...toCanvas(e));
+      if (inner) { setRigPick(inner); return; }
       const found = pick(...toCanvas(e)), tag = found && rigParts.find((part) => part.layer === found.layer && part.el === found.el);
       setRigPick(tag ? tag.place : null);
       if (found && !tag) say("This is a plain drawing: only symbols are named");
@@ -2154,6 +2210,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (drawTool && toolInput.current) { toolInput.current.press(e); return; }
     if (stageTool?.kind === "bucket" && e.button === 0 && !rigging) { bucketPress(e.clientX, e.clientY, e.shiftKey); return; }
     if (stageTool?.kind === "cut" && e.button === 0 && !rigging) { cutPress(e.clientX, e.clientY); return; }
+    if (stageTool?.kind === "erase" && e.button === 0 && !rigging) { e.preventDefault(); erasePress(e.nativeEvent); return; }
     if (colourPick) { colourPick(e.clientX, e.clientY, { altKey: e.altKey, shiftKey: e.shiftKey }); return; }
     // Rotate / Scale / Reflect with something picked: a click sets the transformation point, a drag turns or scales about it (Illustrator).
     if (transformTool && e.button === 0 && handleModel && !e.shiftKey) {
@@ -2665,23 +2722,174 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (!editDeepShape(holder, (shape) => addFill(shape, local, hex))) say("That layer is locked");
     else say("Filled the area the lines close in");
   };
+  /**
+   * The Scissors (C): the path under the pointer is cut there, nothing need be picked first. The path: the top line or fill edge seen within
+   * 6 px; a line and the fill it outlines are one path (lib/native/cutShape), also as two shapes. The part that comes away is a shape of its
+   * own just above what stays, and is picked: V, A, the arrows and Delete are then for it alone. One undo step.
+   */
   const cutPress = (clientX: number, clientY: number) => {
     const at = levelPoint(clientX, clientY);
     if (!at || !base) return;
-    const world = { x: at[0], y: at[1] }, unit = levelPerPixel(clientX, clientY);
+    const unit = levelPerPixel(clientX, clientY), reach = 6 * unit, world = { x: at[0], y: at[1] };
+    const growOf = (m: Matrix) => Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) || 1;
+    const pt = (m: Matrix, p: { x: number; y: number }) => { const [x, y] = applyM(m, [p.x, p.y]); return { x, y }; };
+    type Found = { entry: DeepShape; ref: PathRef; cmds: ShapeElement["fills"][number]["paths"][number]; d: number };
+    let found: Found | null = null, again: Found | null = null;
+    /** The path its first cut left picked: near it, the next cut is for it. */
+    const begun = cutShows && directIds.length === 1 ? directIds[0] : null;
     for (const entry of deep.shapes) {
-      if (entry.mask || !unmasked(entry, world)) continue;
+      if (entry.mask) continue;
       const { box } = artOf(entry);
-      if (world.x < box[0] || world.x > box[2] || world.y < box[1] || world.y > box[3]) continue;
-      const local = applyM(invertM(entry.m), at), grow = Math.sqrt(Math.abs(entry.m[0] * entry.m[3] - entry.m[1] * entry.m[2])) || 1;
-      const line = lineAt(entry.shape, { x: local[0], y: local[1] }, (5 * unit) / grow);
-      if (!line) continue;
-      let made = false;
-      const ok = editDeepShape(entry, (shape) => { const out = cutLine(shape, line.stroke, line.path, { x: local[0], y: local[1] }); made = Boolean(out); return out; });
-      say(ok ? "Cut: move the pieces with Direct Selection (A)" : made ? "That layer is locked" : "That is the end of the line: click along it to cut it");
+      if (!(world.x >= box[0] - reach && world.x <= box[2] + reach && world.y >= box[1] - reach && world.y <= box[3] + reach)) continue;
+      const local = pt(invertM(entry.m), world), grow = growOf(entry.m);
+      const look = (kind: "f" | "s", style: number, path: number, cmds: Found["cmds"], half: number) => {
+        const hit = nearestOnLine(cmds, local), d = hit ? hit.d * grow : Infinity;
+        // The top one, unless one further down is clearly nearer.
+        const id = `${entry.prefix}${kind}:${style}:${path}`;
+        if (!hit || d > Math.max(reach, half) || (id !== begun && found && d > found.d - 1.5 * unit)) return;
+        const spot = nearestSpot(cmds, hit);
+        if (covered(id, pt(entry.m, spot))) return;
+        const one: Found = { entry, ref: { kind, style, path }, cmds, d };
+        if (id === begun) again = one;
+        if (!found || d <= found.d - 1.5 * unit) found = one;
+      };
+      entry.shape.strokes.forEach((st, si) => { if (solidity(st.style.fill) > 0.02) st.paths.forEach((cmds, pi) => look("s", si, pi, cmds, (st.style.w / 2) * grow)); });
+      entry.shape.fills.forEach((f, si) => { if (solidity(f.style) > 0.02) f.paths.forEach((cmds, pi) => look("f", si, pi, cmds, 0)); });
+    }
+    const hit = (again ?? found) as Found | null;
+    if (!hit) { say("Click on a line or the edge of a shape to cut it there (locked layers are not cut)"); return; }
+    // The other half of the same path: the fill a line outlines, or the line along a fill's edge (the nearest one above or below it).
+    const from = deep.shapes.indexOf(hit.entry);
+    let mate: Found | null = null, mateFar = Infinity;
+    deep.shapes.forEach((entry, i) => {
+      if (entry.mask || entry.ctx !== hit.entry.ctx || Math.abs(i - from) >= mateFar) return;
+      const list = hit.ref.kind === "s" ? entry.shape.fills : entry.shape.strokes, tolerance = 0.25 * growOf(entry.m);
+      list.forEach((one, si) => (one.paths as Found["cmds"][]).forEach((cmds, pi) => {
+        if (Math.abs(i - from) >= mateFar) return;
+        const same = hit.ref.kind === "s" ? sameOutline(hit.cmds, hit.entry.m, cmds, entry.m, tolerance) : sameOutline(cmds, entry.m, hit.cmds, hit.entry.m, tolerance);
+        if (same) { mate = { entry, ref: { kind: hit.ref.kind === "s" ? "f" : "s", style: si, path: pi }, cmds, d: 0 }; mateFar = Math.abs(i - from); }
+      }));
+    });
+    const line = hit.ref.kind === "s" ? hit : (mate as Found | null), fill = hit.ref.kind === "f" ? hit : (mate as Found | null);
+    /** One path shown picked, its point at the cut filled: a drag with A then takes that end away. */
+    const showPath = (one: Found) => {
+      const id = `${one.entry.prefix}${one.ref.kind}:${one.ref.style}:${one.ref.path}`;
+      pickPointAt(id, world);
+      setCutShows(true); setDirectIds([id]);
+      setElIndex(null); setOthers([]);
+    };
+    const made = new Map<DeepShape, CutShape>();
+    if (line) {
+      const cut = cutStroke(line.entry.shape, line.ref, pt(invertM(line.entry.m), world));
+      if (!cut) { showPath(line); say("The line already ends there: click somewhere else along it"); return; }
+      made.set(line.entry, cut);
+      if (fill && cut.piece) {
+        const toFill = mulM(invertM(fill.entry.m), line.entry.m), own = made.get(fill.entry);
+        const p = pt(toFill, { x: cut.line[0][1] as number, y: cut.line[0][2] as number }), q = pt(toFill, endOf(cut.line[cut.line.length - 1]));
+        const divided = divideFill(own ? own.rest : fill.entry.shape, fill.ref, p, q, spotsAlong(cut.line).map((one) => pt(toFill, one)));
+        // In one shape, the line and the fill of the part cut off stay one shape as well.
+        if (divided) made.set(fill.entry, own?.piece && divided.piece ? { rest: divided.rest, piece: { ...own.piece, fills: divided.piece.fills, fillStyles: divided.piece.fillStyles } } : divided);
+      }
+    } else if (fill) {
+      const cut = cutFill(fill.entry.shape, fill.ref, pt(invertM(fill.entry.m), world));
+      if (!cut) { showPath(fill); say("It is already cut there: click somewhere else on the same edge to cut the part between out"); return; }
+      made.set(fill.entry, cut);
+    }
+    // Written back, each layer's shapes at once: the part cut off goes just above what stays.
+    const part = hit.entry.ctx >= 0 ? deep.parts[hit.entry.ctx] : null, name = part ? part.item : symbol, when = part ? part.frame : frame;
+    const timeline = name === symbol ? base : working.get(name) ?? doc.symbols.get(name)?.timeline;
+    if (!timeline || [...made.keys()].some((entry) => !timeline.layers[entry.layer] || timeline.layers[entry.layer].locked)) { say("That layer is locked"); return; }
+    const layers = timeline.layers.slice(), picked: Array<{ layer: number; el: number; piece: ShapeElement }> = [];
+    const apart = [...made.values()].some((cut) => cut.piece), stamp = `cut-${Date.now().toString(36)}`;
+    for (const index of new Set([...made.keys()].map((entry) => entry.layer))) {
+      const here = [...made].filter(([entry]) => entry.layer === index), together = here.filter(([, cut]) => cut.piece).length > 1;
+      const pieceOf = (cut: CutShape): FlaElement => ({ ...cut.piece!, ...(together ? { group: stamp } : {}) });
+      layers[index] = setKeyElements(layers[index], when, (els) => els.flatMap((el, i) => {
+        const cut = here.find(([entry]) => entry.el === i)?.[1];
+        if (!cut) return [el];
+        const rest = { ...cut.rest, ...(el.group ? { group: el.group } : {}) } as FlaElement;
+        return cut.piece ? [rest, pieceOf(cut)] : [rest];
+      }));
+      for (const [entry, cut] of here) if (cut.piece) picked.push({ layer: index, el: entry.el + 1 + here.filter(([other, c]) => c.piece && other.el < entry.el).length, piece: cut.piece });
+    }
+    const map = new Map(working);
+    map.set(name, { ...timeline, layers, length: lengthOf(layers) });
+    setHist((h) => commit(h, map));
+    const tag = (layer: number, el: number) => (hit.entry.ctx >= 0 ? `nsub:${hit.entry.ctx}:${layer}:${el}` : `nshape:${layer}:${el}`);
+    setCutShows(true);
+    if (apart) {
+      const ids = picked.flatMap(({ layer, el, piece }) => [...piece.fills.flatMap((f, si) => f.paths.map((_, pi) => `${tag(layer, el)}:f:${si}:${pi}`)), ...piece.strokes.flatMap((st, si) => st.paths.map((_, pi) => `${tag(layer, el)}:s:${si}:${pi}`))]);
+      pickAllPointsOf(ids);
+      setDirectIds(ids);
+      if (hit.entry.ctx < 0) { setLayerIndex(picked[0].layer); setElIndex(picked[0].el); setOthers(picked.slice(1).map(({ layer, el }) => ({ layer, el }))); }
+      else { setElIndex(null); setOthers([]); }
+      say(hit.entry.ctx < 0 ? "Cut out and selected: move it with V or A, or press Delete" : "Cut out and selected: move it with A or the arrow keys, or press Delete");
       return;
     }
-    say("Click a line to cut it there");
+    showPath((line || fill)!);
+    say(line ? "The line is cut open there: cut it once more to take the part between out" : "Cut there: cut the same edge once more to take the part between out");
+  };
+  /**
+   * The Eraser (E): a drag takes what is under the round pointer off the drawn shapes, through the parts they are in (a part's symbol changes
+   * everywhere it is used, Animate). With parts picked, only those. Worked out in screen pixels, so it is the circle seen however the pose is
+   * turned or stretched. Shown as it goes, one undo step when let go.
+   */
+  const erasePress = (press: PointerEvent) => {
+    const tool = stageTool?.kind === "erase" ? stageTool : null;
+    const o = levelPoint(0, 0), ox = levelPoint(100, 0), oy = levelPoint(0, 100);
+    if (!tool || !base || !o || !ox || !oy) return;
+    const onScreen = invertM([(ox[0] - o[0]) / 100, (ox[1] - o[1]) / 100, (oy[0] - o[0]) / 100, (oy[1] - o[1]) / 100, o[0], o[1]]);
+    const picked = new Set(selected().map((s) => `${s.layer}:${s.el}`));
+    const targets = deep.shapes.flatMap((entry) => {
+      if (entry.mask) return [];
+      const part = entry.ctx >= 0 ? deep.parts[entry.ctx] : null, top = part ? part.top : { layer: entry.layer, el: entry.el };
+      if (picked.size && !picked.has(`${top.layer}:${top.el}`)) return [];
+      const { box } = artOf(entry), at = ([[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]] as Pt[]).map((p) => applyM(onScreen, p));
+      return [{ entry, part, m: mulM(onScreen, entry.m), x0: Math.min(...at.map((p) => p[0])), y0: Math.min(...at.map((p) => p[1])), x1: Math.max(...at.map((p) => p[0])), y1: Math.max(...at.map((p) => p[1])) }];
+    });
+    const r = tool.size() / 2;
+    let trail: EraserTrail | null = null, gone = false;
+    const erased = (points: { x: number; y: number }[]) => {
+      trail = eraserTrail(points, r, 1, trail);
+      const { box } = trail;
+      // A shape met more than once (its symbol is used twice) is erased once for each place it is seen in.
+      const now = new Map<ShapeElement, { name: string; layer: number; el: number; when: number; next: ShapeElement }>();
+      for (const { entry, part, m, ...own } of targets) {
+        if (own.x0 > box.x1 || own.x1 < box.x0 || own.y0 > box.y1 || own.y1 < box.y0) continue;
+        // What a mask hides there is not erased: some of the circle must be where the shape shows.
+        if (entry.clips.length && !trail.points.some((p) => [[0, 0], [r, 0], [-r, 0], [0, r], [0, -r], [0.7 * r, 0.7 * r], [-0.7 * r, 0.7 * r], [0.7 * r, -0.7 * r], [-0.7 * r, -0.7 * r]].some(([dx, dy]) => { const q = levelPoint(p.x + dx, p.y + dy); return q && unmasked(entry, { x: q[0], y: q[1] }); }))) continue;
+        const had = now.get(entry.shape), next = eraseShape(had?.next ?? entry.shape, m, trail, tool.mode);
+        if (next) now.set(entry.shape, { name: part ? part.item : symbol, layer: entry.layer, el: entry.el, when: part ? part.frame : frame, next });
+      }
+      const result = new Map<string, Map<number, Layer>>();
+      gone = false;
+      const put = (name: string, index: number, change: (layer: Layer) => Layer) => {
+        const timeline = name === symbol ? base : working.get(name) ?? doc.symbols.get(name)?.timeline, layers = result.get(name) ?? new Map<number, Layer>(), layer = layers.get(index) ?? timeline?.layers[index];
+        if (!layer || layer.locked) return;
+        layers.set(index, change(layer));
+        result.set(name, layers);
+      };
+      const empty = (shape: ShapeElement) => shape.fills.every((f) => !f.paths.length) && shape.strokes.every((s) => !s.paths.length);
+      for (const one of now.values()) if (!empty(one.next)) put(one.name, one.layer, (layer) => setElement(layer, one.when, one.el, () => one.next));
+      // The ones with nothing left go last, the top one first, so the others keep their places.
+      for (const one of [...now.values()].filter((item) => empty(item.next)).sort((a, b) => b.el - a.el)) { if (one.name === symbol) gone = true; put(one.name, one.layer, (layer) => setKeyElements(layer, one.when, (els) => els.filter((_, i) => i !== one.el))); }
+      return result;
+    };
+    eraserDrag(press, (x, y) => ({ x, y }), (points) => { const result = erased(points); setEraseLive(result.size ? result : null); }, (points) => {
+      const result = points && erased(points);
+      setEraseLive(null);
+      if (!result?.size) return;
+      const map = new Map(working);
+      for (const [name, edited] of result) {
+        const timeline = name === symbol ? base : working.get(name) ?? doc.symbols.get(name)?.timeline;
+        if (!timeline) continue;
+        const layers = timeline.layers.map((l, i) => edited.get(i) ?? l);
+        map.set(name, { ...timeline, layers, length: lengthOf(layers) });
+      }
+      setHist((h) => commit(h, map));
+      setDirectIds([]);
+      if (gone) { setElIndex(null); setOthers([]); }
+    });
   };
   /** Rotate / Scale / Reflect click: the transformation point goes to `at` (a symbol keeps it, as dragging the point does). */
   const setPivotAt = (at: Pt) => {
@@ -3049,20 +3257,20 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const edge = embedded ? 0 : 1;
   const stageEl = (
         <div style={{ position: "relative", width: stageCss.w + edge * 2, height: stageCss.h + edge * 2, flex: "none" }} onPointerUpCapture={showPickedAgain}>
-        <canvas data-testid="stage" className={stageTool?.kind === "bucket" ? "cb-bucket-cursor" : undefined} data-engine-paints={engineOwns ? "on" : "off"} ref={canvas} width={canvasW} height={canvasH} style={{ border: embedded ? "none" : "1px solid #ccc", display: "block", width: stageCss.w, height: stageCss.h, touchAction: "none", cursor: panning ? "grabbing" : embedded && spaceHeld ? "grab" : embedded && zoomTool ? "zoom-in" : stageTool?.kind === "cut" ? "crosshair" : colourPick ? "crosshair" : anchorTool ? CURSORS[anchorTool === "add" ? "pen-add" : anchorTool === "delete" ? "pen-delete" : "pen-convert"] : drawTool && toolCursor ? toolCursor : transformTool === "rotate" && handleModel ? ROTATE_CURSOR : transformTool && handleModel ? "crosshair" : drag?.kind === "part" && drag.copies?.length ? "copy" : drag?.kind === "part" || drag?.kind === "point" ? "grabbing" : drag?.kind === "box" ? "crosshair" : "default" }}
+        <canvas data-testid="stage" className={stageTool?.kind === "bucket" ? "cb-bucket-cursor" : undefined} data-engine-paints={engineOwns ? "on" : "off"} ref={canvas} width={canvasW} height={canvasH} style={{ border: embedded ? "none" : "1px solid #ccc", display: "block", width: stageCss.w, height: stageCss.h, touchAction: "none", cursor: panning ? "grabbing" : embedded && spaceHeld ? "grab" : embedded && zoomTool ? "zoom-in" : stageTool?.kind === "erase" && !rigging ? "none" : stageTool?.kind === "cut" ? CURSORS.scissors : colourPick ? "crosshair" : anchorTool ? CURSORS[anchorTool === "add" ? "pen-add" : anchorTool === "delete" ? "pen-delete" : "pen-convert"] : drawTool && toolCursor ? toolCursor : transformTool === "rotate" && handleModel ? ROTATE_CURSOR : transformTool && handleModel ? "crosshair" : drag?.kind === "part" && drag.copies?.length ? "copy" : drag?.kind === "part" || drag?.kind === "point" ? "grabbing" : drag?.kind === "box" ? "crosshair" : "default" }}
           onPointerDown={onStageDown} onPointerMove={onStageMove} onPointerUp={onStageUp} onPointerCancel={onStageUp} onDoubleClick={onStageDouble} onContextMenu={onStageContext}
           onPointerLeave={() => toolInput.current?.leave()} />
         {zoomBox && typeof document !== "undefined" && createPortal(<div className="cb-selection-marquee" data-testid="zoom-box" style={{ position: "fixed", ...zoomBox }} aria-hidden="true" />, document.body)}
-        {drawTool && (!anchorTool || keepsDirect) && canvas.current && base && (() => {
+        {(drawTool ? !anchorTool || keepsDirect : keepsDirect) && canvas.current && base && (() => {
           // The scene's drawing tools over the open level: their layer is drawn in level units, placed as the canvas draws the level.
           const el = canvas.current, v = viewOf(el.width, el.height), k = stageCss.w / el.width, m = v.m;
           const toWorld = (cx: number, cy: number) => { const p = levelPoint(cx, cy) || [0, 0]; return { x: p[0], y: p[1] }; };
           return (
             <div data-testid="draw-layer" style={{ position: "absolute", left: edge, top: edge, width: stageCss.w, height: stageCss.h, overflow: "hidden", zIndex: 20, pointerEvents: "none" }}>
               <div style={{ position: "absolute", left: 0, top: 0, width: 0, height: 0, transformOrigin: "0 0", transform: `matrix(${m[0] * k},${m[1] * k},${m[2] * k},${m[3] * k},${m[4] * k},${m[5] * k})` }}>
-                {drawTool.mode === "direct" || keepsDirect
+                {!drawTool || drawTool.mode === "direct" || keepsDirect
                   ? <DirectOverlay width={1} height={1} zoom={v.s * k} clientToWorld={toWorld} drawings={nativeDrawings} selectedIds={directIds} onSelectIds={(ids) => { setDirectIds(ids); if (!ids.length) { setElIndex(null); setOthers([]); } }}
-                      onEdit={queueEdit} onLive={setDirectLive} onCopy={copyShapes} forwardClicks={false} hitShape={hitShape} covered={covered} inputRef={keepsDirect ? undefined : toolInput} onCursor={setToolCursor}
+                      onEdit={(id, paths) => { queueEdit(id, paths); if (!paths && cutting) dropCutPick(); }} onLive={setDirectLive} onCopy={copyShapes} forwardClicks={false} hitShape={hitShape} covered={covered} inputRef={keepsDirect ? undefined : toolInput} onCursor={setToolCursor}
                       onMoveMany={(moves) => moves.forEach((mv) => { const d = nativeDrawings.find((item) => item.id === mv.id); if (d) queueEdit(mv.id, (d.paths || []).map((path) => ({ ...path, anchors: path.anchors.map((a) => shiftAnchor(a, mv.x, mv.y)) }))); })} />
                   : <PenOverlay mode={drawTool.mode} width={1} height={1} zoom={v.s * k} clientToWorld={toWorld} drawings={[]} selectedId={null}
                       strokeColor={drawTool.penStyle.strokeColor} strokeWidth={drawTool.penStyle.strokeWidth} smooth={drawTool.penStyle.smooth} pencil={drawTool.penStyle.pencil}
@@ -3075,7 +3283,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
             </div>
           );
         })()}
-        {handleModel && canvas.current && !drawTool && !rigging && (() => {
+        {handleModel && canvas.current && !drawTool && !keepsDirect && !rigging && (() => {
           // The box follows a drag in progress (the preview), the handles sit on it.
           const el = canvas.current, v = viewOf(el.width, el.height), k = stageCss.w / el.width;
           const G = drag?.kind === "handle" && drag.preview ? (() => { const h = drag.held[0], now = drag.preview!.get(h.layer); const m = now && resolveElements(now, frame)[h.el]?.m; return m ? mulM(m, invertM(h.m)) : null; })() : null;
@@ -3236,14 +3444,18 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   // ---- Auto rig (lib/rig): the open level's parts, named on the stage.
   const [rigPick, setRigPick] = useState<string | null>(null);
   const [rigOver, setRigOver] = useState<string | null>(null);
+  /** The part (its place) whose inner symbols are open as a branch of tags beside it. Their tags' keys start with IN. */
+  const [rigBranch, setRigBranch] = useState<string | null>(null);
+  const IN = "in:"; // in:<0: the part itself, 1: the one on the other side>:<place>
+  const closeBranch = () => { setRigBranch(null); setRigPick((key) => (key?.startsWith(IN) ? null : key)); setRigOver((key) => (key?.startsWith(IN) ? null : key)); setRigAsk((list) => list.filter((ask) => ask.symbol === symbol)); };
   /** Parts that may be the other side of a named one: asked about one by one. */
   const [rigAsk, setRigAsk] = useState<Array<{ symbol: string; place: string; name: string; question?: string }>>([]);
-  useEffect(() => { setRigPick(null); setRigOver(null); setRigAsk([]); if (rigging) { setElIndex(null); setOthers([]); setPlaying(false); } }, [symbol, rigging]);
+  useEffect(() => { setRigPick(null); setRigOver(null); setRigBranch(null); setRigAsk([]); if (rigging) { setElIndex(null); setOthers([]); setPlaying(false); } }, [symbol, rigging]);
 
   // Step 2: the symbols the pose does not use. Asked the first time (the answer is kept with the character); the blue button asks again.
   const [rigUnusedAgain, setRigUnusedAgain] = useState(false);
   useEffect(() => { if (!rigging) setRigUnusedAgain(false); }, [rigging]);
-  const askUnused = rigging && Boolean(rig) && rigUnused.length > 0 && (rig?.removed === undefined || rigUnusedAgain);
+  const askUnused = rigging && Boolean(rig) && rigUnused.length > 0 && ((rig?.removed === undefined && !rig?.passing) || rigUnusedAgain);
   const rigHidden = useMemo(() => (rigRemoved || []).filter((id) => doc.symbols.has(id) && !poseUses.has(id)).length, [rigRemoved, doc, poseUses]);
   const answerUnused = (remove: boolean) => {
     setRigUnusedAgain(false);
@@ -3260,17 +3472,18 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   };
   useEscClose(rigging, () => rig?.onExit());
   useEscClose(rigging && stack.length > 1, () => setStack((st) => (st.length > 1 ? st.slice(0, -1) : st)));
+  useEscClose(rigging && Boolean(rigBranch), closeBranch);
   useEscClose(rigAsk.length > 0, () => setRigAsk((list) => list.slice(1)));
   useEscClose(askUnused, () => answerUnused(false));
   type RigPart = { layer: number; el: number; item: string; place: string; inside: number; box: PartBox; x: number; y: number; /** The symbol whose parts are inside (through wrappers). */ inner?: string };
   /** One part of the open level alone, on `ctx` with `m` (the level -> its pixels): the yellow outline. */
-  const drawPartAlone = (ctx: CanvasRenderingContext2D, part: { layer: number; el: number }, m: Matrix) => {
-    const layer = base?.layers[part.layer], state = layer && layerStateAt(layer, frame), element = layer && resolveElements(layer, frame)[part.el];
-    if (!base || !layer || !state || !element) return;
+  const drawPartAlone = (ctx: CanvasRenderingContext2D, part: { layer: number; el: number }, m: Matrix, of: Timeline | undefined = base, at = frame) => {
+    const layer = of?.layers[part.layer], state = layer && layerStateAt(layer, at), element = layer && resolveElements(layer, at)[part.el];
+    if (!of || !layer || !state || !element) return;
     renderer.overrides.clear();
     for (const [name, timeline] of working) renderer.overrides.set(name, timeline);
     ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
-    renderer.drawTimeline(ctx, { name: "", layers: [{ ...layer, parent: null, type: "normal", frames: [{ i: state.key.i, d: state.key.d, elements: [element as FlaElement] }] }], length: base.length }, frame);
+    renderer.drawTimeline(ctx, { name: "", layers: [{ ...layer, parent: null, type: "normal", frames: [{ i: state.key.i, d: state.key.d, elements: [element as FlaElement] }] }], length: of.length }, at);
   };
   const rigTimelineOf = (item: string) => working.get(item) ?? doc.symbols.get(item)?.timeline;
   /** Into a placed part, through its wrappers (a symbol holding only one symbol, lib/rig unwrap): each level stepped through, and the last. */
@@ -3350,9 +3563,74 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const rigParts = useMemo((): RigPart[] => (!rigging || !base || playing ? [] : rigPartsOf(symbol, base, frame)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [rigging, base, frame, playing, working, doc, renderer, symbol]);
+  /** What is inside a part, as a branch: its symbol (through wrappers), where that lies in the open level, and its parts. */
+  const branchOf = (part: RigPart | undefined) => {
+    const layer = part && base?.layers[part.layer];
+    if (!part || !layer) return null;
+    const levels = rigInto(resolveElements(layer, frame)[part.el], layerStateAt(layer, frame)?.offset ?? 0), last = levels[levels.length - 1];
+    if (!last) return null;
+    return { part, levels, symbol: last.item, timeline: last.timeline, frame: last.frame, m: levels.reduce((outer: Matrix, level) => mulM(outer, level.m), [1, 0, 0, 1, 0, 0] as Matrix), parts: rigPartsOf(last.item, last.timeline, last.frame) };
+  };
+  /** The same part on the other side of the body ("Right Shoulder" → "Left Shoulder"), when it has symbols inside too: by name, else (no
+   *  name yet) by where it is. */
+  const mateOf = (part: RigPart): RigPart | undefined => {
+    const nameOf = (one: RigPart) => poseNames?.part(symbol, one.place, one.item) ?? "";
+    const other = oppositeName(nameOf(part))?.toLowerCase();
+    let mate = other ? rigParts.find((one) => one !== part && nameOf(one).toLowerCase() === other) : undefined;
+    if (!mate && (other || !rigNames?.[symbol]?.[part.place])) {
+      const pair = pairsOf(rigParts.map((one) => one.box)).get(rigParts.indexOf(part)), near = pair?.sure ? rigParts[pair.other] : undefined;
+      if (near && !rigNames?.[symbol]?.[near.place]) mate = near;
+    }
+    return mate?.inside ? mate : undefined;
+  };
+  const branch = useMemo(() => branchOf(rigBranch ? rigParts.find((item) => item.place === rigBranch) : undefined), [rigBranch, rigParts]); // eslint-disable-line react-hooks/exhaustive-deps
+  const matePlace = branch ? mateOf(branch.part)?.place : undefined;
+  const mate = useMemo(() => branchOf(matePlace ? rigParts.find((item) => item.place === matePlace) : undefined), [matePlace, rigParts]); // eslint-disable-line react-hooks/exhaustive-deps
+  type Branch = NonNullable<typeof branch>;
+  const branches: Branch[] = branch ? (mate ? [branch, mate] : [branch]) : [];
+  /** Both sides are one symbol of the file: what is inside has one name for both. */
+  const sharedInner = Boolean(branch && mate && branch.symbol === mate.symbol);
+  const innerKey = (n: number, place: string) => `${IN}${n}:${place}`;
+  /** The tag of a branch by its key. */
+  const innerOf = (key: string | null | undefined) => {
+    if (!key?.startsWith(IN)) return null;
+    const n = Number(key[IN.length]), of = branches[n], part = of?.parts.find((one) => innerKey(n, one.place) === key);
+    return of && part ? { n, of, part } : null;
+  };
+  /** The symbol inside the other side's part that is the same one (matchInner). */
+  const innerMate = (n: number, part: RigPart): { n: number; of: Branch; part: RigPart; sure: boolean } | undefined => {
+    const [a, b] = [branches[n], branches[1 - n]];
+    if (!a || !b) return undefined;
+    if (sharedInner) return { n: 1 - n, of: b, part: b.parts.find((one) => one.place === part.place) || part, sure: true };
+    const listed = (of: Branch) => {
+      const x0 = Math.min(...of.parts.map((one) => one.box.x0)), x1 = Math.max(...of.parts.map((one) => one.box.x1)), y0 = Math.min(...of.parts.map((one) => one.box.y0)), y1 = Math.max(...of.parts.map((one) => one.box.y1));
+      const side = Math.max(1, x1 - x0, y1 - y0);
+      return of.parts.map(({ box, place, item }) => ({ place, name: poseNames?.part(of.symbol, place, item) ?? "", spot: { x: ((box.x0 + box.x1) / 2 - (x0 + x1) / 2) / side, y: ((box.y0 + box.y1) / 2 - (y0 + y1) / 2) / side, w: (box.x1 - box.x0) / side, h: (box.y1 - box.y0) / side } }));
+    };
+    const found = matchInner(listed(a), listed(b)).get(a.parts.indexOf(part));
+    return found ? { n: 1 - n, of: b, part: b.parts[found.other], sure: found.sure } : undefined;
+  };
+  /** The inner symbol of an open branch drawn at a canvas point (the top one): its tag's key. */
+  const branchHit = (cx: number, cy: number): string | undefined => {
+    if (!branches.length) return undefined;
+    const ctx = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true })! as unknown as CanvasRenderingContext2D;
+    const v = viewOf(canvasW, canvasH);
+    for (const [n, of] of branches.entries()) {
+      const m = mulM([1, 0, 0, 1, 0.5 - cx, 0.5 - cy], mulM(v.m, of.m));
+      const hit = of.parts.find((part) => {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, 1, 1);
+        drawPartAlone(ctx, part, m, of.timeline, of.frame);
+        return ctx.getImageData(0, 0, 1, 1).data[3] > 60;
+      });
+      if (hit) return innerKey(n, hit.place);
+    }
+    return undefined;
+  };
   const rigPose = rigging ? working.get(poseItem) ?? doc.symbols.get(poseItem)?.timeline : undefined;
   const rigCount = rigPose ? (stack.length > 1 ? partsAt(rigPose, stack[1].at?.frame ?? 0) : rigParts).length : 0;
   const rigMicro = useMemo(() => (rigging ? microCount(rigTimelineOf, poseItem) : 0), [rigging, working, doc, poseItem]); // eslint-disable-line react-hooks/exhaustive-deps
+  const rigLeft = useMemo(() => (rigging && rigNames ? partsLeft(rigTimelineOf, poseItem, rigNames).left : 0), [rigging, working, doc, poseItem, rigNames]); // eslint-disable-line react-hooks/exhaustive-deps
   /** Auto name's last naming, to undo it (gone once a name is typed). */
   const [rigUndo, setRigUndo] = useState<{ names: RigNames; named: number; left: number } | null>(null);
   useEffect(() => { if (!rigging) setRigUndo(null); }, [rigging]);
@@ -3530,7 +3808,9 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     setRigUndo(null);
     say("Auto name was undone");
   };
-  const tagName = (part: { place: string; item: string }) => poseNames?.part(symbol, part.place, part.item) ?? readable(part.item);
+  const tagName = (part: { place: string; item: string }, of = symbol) => poseNames?.part(of, part.place, part.item) ?? readable(part.item);
+  /** The parts whose tags show: of the open level, or of the open branch. */
+  const partsOf = (of: string): RigPart[] => (of === symbol ? rigParts : branches.find((one) => one.symbol === of)?.parts || []);
   /** A part's new name; and its opposite's ("Left Arm": the part on the other side is "Right Arm"). Answers a message when it can't be. */
   function rigName(inSymbol: string, place: string, typed: string): string | null {
     if (!rig || !poseNames) return "The character has no name code yet";
@@ -3540,32 +3820,46 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const before = rig.names[inSymbol]?.[place];
     let names = withName(rig.names, inSymbol, place, name);
     const other = oppositeName(name);
-    const index = inSymbol === symbol ? rigParts.findIndex((part) => part.place === place) : -1;
+    const here = partsOf(inSymbol), index = here.findIndex((part) => part.place === place);
     const after = namesOfPose((item) => working.get(item) ?? doc.symbols.get(item)?.timeline, poseItem, names);
     setRigAsk((list) => list.filter((ask) => !(ask.symbol === inSymbol && ask.place === place)));
-    if (other && index >= 0) {
-      const pair = pairsOf(rigParts.map((part) => part.box)).get(index), partner = pair && rigParts[pair.other];
-      if (partner && !after.taken(other, symbol, partner.place) && rig.names[symbol]?.[partner.place] !== other) {
-        const had = rig.names[symbol]?.[partner.place];
-        if (pair.sure && (!had || (before && had === oppositeName(before)))) {
-          names = withName(names, symbol, partner.place, other);
+    const n = inSymbol === symbol ? -1 : branches.findIndex((one) => one.symbol === inSymbol);
+    if (other && n >= 0 && mate) {
+      // Inside an arm or a leg: the same symbol inside the other one.
+      const twin = sharedInner ? undefined : innerMate(n, here[index]);
+      const had = twin && rig.names[twin.of.symbol]?.[twin.part.place];
+      if (sharedInner) say("Both sides use the same symbol in the Animate file: this name is for both");
+      else if (!twin) say("No match was found inside the other side: name it yourself");
+      else if (had !== other && !after.taken(other, twin.of.symbol, twin.part.place)) {
+        if (twin.sure && (!had || (before && had === oppositeName(before)))) {
+          names = withName(names, twin.of.symbol, twin.part.place, other);
           say(`The other side is now “${withEnding(other, rig.ending)}”`);
-        } else setRigAsk([{ symbol, place: partner.place, name: other }]);
-      } else if (!partner && !rigParts.some((part) => tagName(part) === other)) say("No part was found on the other side: name it yourself");
+        } else setRigAsk([{ symbol: twin.of.symbol, place: twin.part.place, name: other }]);
+      }
+    } else if (other && index >= 0) {
+      const pair = pairsOf(here.map((part) => part.box)).get(index), partner = pair && here[pair.other];
+      if (partner && !after.taken(other, inSymbol, partner.place) && rig.names[inSymbol]?.[partner.place] !== other) {
+        const had = rig.names[inSymbol]?.[partner.place];
+        if (pair.sure && (!had || (before && had === oppositeName(before)))) {
+          names = withName(names, inSymbol, partner.place, other);
+          say(`The other side is now “${withEnding(other, rig.ending)}”`);
+        } else setRigAsk([{ symbol: inSymbol, place: partner.place, name: other }]);
+      } else if (!partner && !here.some((part) => tagName(part, inSymbol) === other)) say("No part was found on the other side: name it yourself");
     }
     rig.onNames(names);
     setRigUndo(null);
     return null;
   }
   /** Step 2: pairs whose names say the same side ("Left Hand" and "Left Hand copy" on the other side): the wrong one, with the question. */
-  const rigWrongSides = (again: boolean): typeof rigAsk => {
+  const rigWrongSides = (again: boolean, of = symbol): typeof rigAsk => {
     if (!rig || !poseNames) return [];
-    const sided = rigParts.map((part) => ({ box: part.box, name: tagName(part), given: Boolean(rig.names[symbol]?.[part.place]), copy: /copy/i.test(leafOf(part.item)) }));
+    const here = partsOf(of);
+    const sided = here.map((part) => ({ box: part.box, name: tagName(part, of), given: Boolean(rig.names[of]?.[part.place]), copy: /copy/i.test(leafOf(part.item)) }));
     return wrongSides(sided).flatMap(({ index, name }) => {
-      const part = rigParts[index], key = `${flaUrl}\n${poseItem}\n${symbol}\n${part.place}`;
-      if ((!again && wrongSideAsked.has(key)) || poseNames.taken(name, symbol, part.place)) return [];
+      const part = here[index], key = `${flaUrl}\n${poseItem}\n${of}\n${part.place}`;
+      if ((!again && wrongSideAsked.has(key)) || poseNames.taken(name, of, part.place)) return [];
       wrongSideAsked.add(key);
-      return [{ symbol, place: part.place, name, question: `The yellow part “${withEnding(tagName(part), rig.ending)}” is on the other side. Rename it “${withEnding(name, rig.ending)}”?` }];
+      return [{ symbol: of, place: part.place, name, question: `The ${of === symbol ? "yellow" : "blue"} part “${withEnding(tagName(part, of), rig.ending)}” is on the other side. Rename it “${withEnding(name, rig.ending)}”?` }];
     });
   };
   // Asked when a level opens in rigging mode (after the question about unused symbols).
@@ -3586,24 +3880,50 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     // Parts inside other parts that should be parts of their own (a neck in the torso): asked about together.
     const inside = moveUpSuggestions();
     if (inside.length) setMoveAsk(inside);
-    const pairs = pairsOf(rigParts.map((part) => part.box));
-    const now = new Set(rigParts.map((part) => tagName(part).toLowerCase()));
-    // Parts on the wrong side first (they are asked about); their pairs are not named from them.
-    const ask: typeof rigAsk = rigWrongSides(true);
-    for (const wrong of ask) { const index = rigParts.findIndex((part) => part.place === wrong.place), pair = pairs.get(index); pairs.delete(index); if (pair) pairs.delete(pair.other); }
     let names = rig.names, count = 0, sided = 0;
-    rigParts.forEach((part, index) => {
-      const other = oppositeName(tagName(part)), pair = pairs.get(index), partner = pair && rigParts[pair.other];
-      if (!other) return;
+    const ask: typeof rigAsk = [];
+    // The open level, and the open branch.
+    for (const of of branch && !mate ? [symbol, branch.symbol] : [symbol]) {
+      const here = partsOf(of), pairs = pairsOf(here.map((part) => part.box));
+      const now = new Set(here.map((part) => tagName(part, of).toLowerCase()));
+      // Parts on the wrong side first (they are asked about); their pairs are not named from them.
+      const wrongs = rigWrongSides(true, of);
+      ask.push(...wrongs);
+      for (const wrong of wrongs) { const index = here.findIndex((part) => part.place === wrong.place), pair = pairs.get(index); pairs.delete(index); if (pair) pairs.delete(pair.other); }
+      here.forEach((part, index) => {
+        const other = oppositeName(tagName(part, of)), pair = pairs.get(index), partner = pair && here[pair.other];
+        if (!other) return;
+        sided += 1;
+        if (now.has(other.toLowerCase()) || !partner || oppositeName(tagName(partner, of)) || poseNames.taken(other, of, partner.place)) return;
+        now.add(other.toLowerCase());
+        if (pair.sure && !rig.names[of]?.[partner.place]) { names = withName(names, of, partner.place, other); count += 1; }
+        else ask.push({ symbol: of, place: partner.place, name: other });
+      });
+    }
+    // Two open branches: what has a side in one gives its name to the same symbol inside the other.
+    if (mate && !sharedInner) for (const [n, of] of branches.entries()) for (const part of of.parts) {
+      const other = oppositeName(tagName(part, of.symbol)), twin = other ? innerMate(n, part) : undefined;
+      if (!other) continue;
       sided += 1;
-      if (now.has(other.toLowerCase()) || !partner || oppositeName(tagName(partner)) || poseNames.taken(other, symbol, partner.place)) return;
-      now.add(other.toLowerCase());
-      if (pair.sure && !rig.names[symbol]?.[partner.place]) { names = withName(names, symbol, partner.place, other); count += 1; }
-      else ask.push({ symbol, place: partner.place, name: other });
-    });
+      if (!twin || names[twin.of.symbol]?.[twin.part.place] || tagName(twin.part, twin.of.symbol).toLowerCase() === other.toLowerCase() || poseNames.taken(other, twin.of.symbol, twin.part.place)) continue;
+      if (twin.sure) { names = withName(names, twin.of.symbol, twin.part.place, other); count += 1; }
+      else ask.push({ symbol: twin.of.symbol, place: twin.part.place, name: other });
+    }
     if (count) rig.onNames(names);
     setRigAsk(ask);
-    say(count ? `Named ${count} ${count === 1 ? "part" : "parts"} on the other side` : ask.length ? "Please check the yellow part" : rigUnused.length ? "Please answer the question at the top" : sided ? "Every left and right part here has its other side named" : "Click a part and name it first, for example “Left Hand”: its right side is then named too");
+    say(count ? `Named ${count} ${count === 1 ? "part" : "parts"} on the other side` : ask.length ? "Please check the marked part" : rigUnused.length ? "Please answer the question at the top" : sided ? "Every left and right part here has its other side named" : "Click a part and name it first, for example “Left Hand”: its right side is then named too");
+  };
+  /** The number on a tag: its inner symbols open beside it as a branch (again: closed). */
+  const toggleBranch = (place: string) => { const open = branches.some((one) => one.part.place === place); closeBranch(); if (!open) setRigBranch(place); };
+  useEffect(() => { if (sharedInner) say("Both sides use the same symbol in the Animate file: its inner parts have one name for both"); }, [sharedInner, say]);
+  /** From a branch into one of its symbols that has symbols of its own. */
+  const rigOpenInner = (branch: Branch, part: RigPart) => {
+    const layer = branch.timeline.layers[part.layer], element = layer && resolveElements(layer, branch.frame)[part.el];
+    if (!layer || !element || element.k !== "instance") return;
+    const outer = branch.levels.map((lv, n) => ({ item: lv.item, m: lv.m, at: n === 0 ? { frame, layer: branch.part.layer, el: branch.part.el } : lv.at }));
+    const inner = rigInto(element, layerStateAt(layer, branch.frame)?.offset ?? 0).map((lv, n) => ({ item: lv.item, m: lv.m, at: n === 0 ? { frame: branch.frame, layer: part.layer, el: part.el } : lv.at }));
+    arriving.current = null;
+    setStack((st) => [...st, ...outer, ...inner]);
   };
   /** Into a part: its own parts get the tags. */
   const rigOpen = (part: RigPart) => {
@@ -4004,28 +4324,38 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const named = playing ? [] : rigParts;
     const corners = named.flatMap(({ box }) => [css(box.x0, box.y0), css(box.x1, box.y0), css(box.x0, box.y1), css(box.x1, box.y1)]);
     const pose = corners.length ? { x0: Math.min(...corners.map((c) => c[0])), x1: Math.max(...corners.map((c) => c[0])) } : { x0: 0, x1: stageCss.w };
-    const tags: RigTag[] = named.map((part) => {
-      const [x, y] = css(part.x, part.y), name = tagName(part);
-      return { key: part.place, name: withEnding(name, rig.ending), base: name, inside: part.inside, x, y,
-        box: [part.box.x0, part.box.y0, part.box.x1, part.box.y1].map(Math.round).join(","), named: Boolean(rig.names[symbol]?.[part.place]), innerNamed: Boolean(part.inner && Object.keys(rig.names[part.inner] || {}).length) };
+    const tagsOf = (parts: RigPart[], of: string, m: Matrix | null, head: string): RigTag[] => parts.map((part) => {
+      const at = m ? applyM(m, [part.x, part.y]) : [part.x, part.y];
+      const [x, y] = css(at[0], at[1]), name = tagName(part, of);
+      return { key: head + part.place, name: withEnding(name, rig.ending), base: name, inside: part.inside, x, y,
+        box: [part.box.x0, part.box.y0, part.box.x1, part.box.y1].map(Math.round).join(","), named: Boolean(rig.names[of]?.[part.place]), innerNamed: Boolean(part.inner && Object.keys(rig.names[part.inner] || {}).length) };
     });
-    const asked = rigAsk[0];
-    const lit = (askUnused ? undefined : asked?.place) ?? rigPick ?? rigOver;
-    const litPart = named.find((part) => part.place === lit);
+    const tags = tagsOf(named, symbol, null, "");
+    const open = playing ? [] : branches.map((of, n) => ({ key: of.part.place, tags: tagsOf(of.parts, of.symbol, of.m, innerKey(n, "")) }));
+    const asked = rigAsk[0], askedKey = asked && (asked.symbol === symbol ? asked.place : innerKey(Math.max(0, branches.findIndex((one) => one.symbol === asked.symbol)), asked.place));
+    const lit = (askUnused ? undefined : askedKey) ?? rigPick ?? rigOver;
+    const litIn = open.length ? innerOf(lit) : null, litMate = litIn && lit !== askedKey ? innerMate(litIn.n, litIn.part) : undefined;
+    const litPart = litIn ? litIn.part : named.find((part) => part.place === lit);
     return (
       <RigOverlay width={stageCss.w} height={stageCss.h} pose={pose} tags={tags}
         title={`${rig.title} (${rigCount} ${rigCount === 1 ? "Symbol" : "Symbols"})${rigMicro ? ` + ${rigMicro} micro ${rigMicro === 1 ? "symbol" : "symbols"}` : ""}`} level={stack.length > 1 ? titleOf(symbol) : undefined}
         selected={rigPick} onSelect={setRigPick} onHover={setRigOver}
-        asking={asked && !askUnused && !moveAsk ? { key: asked.place, name: asked.name, question: asked.question, onAnswer: answerRig } : null}
+        asking={asked && !askUnused && !moveAsk ? { key: askedKey, name: asked.name, question: asked.question, blue: asked.symbol !== symbol, onAnswer: answerRig } : null}
         unused={askUnused ? { count: rigUnused.length, pose: libraryTitle, onAnswer: answerUnused } : null}
         removed={!askUnused && rigHidden ? { count: rigHidden, onPutBack: putBackUnused } : null}
-        onRename={(place, name) => rigName(symbol, place, name)}
-        onOpen={(place) => { const part = rigParts.find((item) => item.place === place); if (part) rigOpen(part); }}
-        onAuto={autoRig} onAutoName={autoName} onTitle={rig.onTitle} onExit={rig.onExit}
+        branches={open} matched={litMate ? innerKey(litMate.n, litMate.part.place) : null}
+        onRename={(key, name) => { const inner = innerOf(key); return inner ? rigName(inner.of.symbol, inner.part.place, name) : key.startsWith(IN) ? null : rigName(symbol, key, name); }}
+        onBranch={toggleBranch}
+        onOpen={(key) => {
+          if (key.startsWith(IN)) { const inner = innerOf(key); if (inner) rigOpenInner(inner.of, inner.part); return; }
+          const part = rigParts.find((item) => item.place === key); if (part) rigOpen(part);
+        }}
+        walk={rig.walk ? { ...rig.walk, left: rigLeft } : null} scan={rig.scan}
+        onAuto={autoRig} onAutoName={autoName} onTitle={rig.onTitle} onExit={() => { setStack((st) => (st.length > 1 ? st.slice(0, 1) : st)); rig.onExit(); }}
         autoNamed={rigUndo && !askUnused && !asked ? { named: rigUndo.named, left: rigUndo.left, onUndo: undoAutoName } : null}
         moveAsk={moveAsk && !askUnused ? { list: moveAsk, busy: moving, onAnswer: (yes) => { const list = moveAsk; if (!yes) { setMoveAsk(null); return; } void moveUp(list).finally(() => setMoveAsk(null)); } } : null}
         moved={movedNote && !moveAsk ? { text: movedNote.text, onPutBack: () => void putBack(movedNote.ids) } : null}
-        outlineKey={`${litPart?.place || ""}|${frame}|${v.m.map((n) => n.toFixed(2)).join()}|${canvasW}x${canvasH}`}
+        outlineKey={`${litIn ? `${litIn.n}:${litIn.of.part.place}>${litMate?.part.place}>` : ""}${litPart?.place || ""}|${frame}|${v.m.map((n) => n.toFixed(2)).join()}|${canvasW}x${canvasH}`}
         outline={(target) => {
           if (target.width !== canvasW) target.width = canvasW;
           if (target.height !== canvasH) target.height = canvasH;
@@ -4034,17 +4364,24 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
           ctx.globalCompositeOperation = "source-over";
           ctx.clearRect(0, 0, canvasW, canvasH);
           if (!litPart) return;
-          // The part alone, spread by the line's width, in yellow; then the part itself cut out of it.
-          const alone = new OffscreenCanvas(canvasW, canvasH), g = alone.getContext("2d")! as unknown as CanvasRenderingContext2D;
-          drawPartAlone(g, litPart, v.m);
-          const line = 1.6 * density;
-          for (let i = 0; i < 24; i += 1) ctx.drawImage(alone, Math.cos((i / 12) * Math.PI) * line, Math.sin((i / 12) * Math.PI) * line);
-          ctx.globalCompositeOperation = "source-in";
-          ctx.fillStyle = "#fff200";
-          ctx.fillRect(0, 0, canvasW, canvasH);
-          ctx.globalCompositeOperation = "destination-out";
-          ctx.drawImage(alone, 0, 0);
-          ctx.globalCompositeOperation = "source-over";
+          // Each part alone, spread by the line's width, in yellow (a symbol of a branch: in blue, and thinner its match on the other side);
+          // then the part itself cut out of it.
+          const outlined = (draw: (g: CanvasRenderingContext2D) => void, colour: string, line: number) => {
+            const alone = new OffscreenCanvas(canvasW, canvasH), g = alone.getContext("2d")! as unknown as CanvasRenderingContext2D;
+            draw(g);
+            const edge = new OffscreenCanvas(canvasW, canvasH), e = edge.getContext("2d")!;
+            for (let i = 0; i < 24; i += 1) e.drawImage(alone, Math.cos((i / 12) * Math.PI) * line, Math.sin((i / 12) * Math.PI) * line);
+            e.globalCompositeOperation = "source-in";
+            e.fillStyle = colour;
+            e.fillRect(0, 0, canvasW, canvasH);
+            e.globalCompositeOperation = "destination-out";
+            e.drawImage(alone, 0, 0);
+            ctx.drawImage(edge, 0, 0);
+          };
+          const inner = ({ of, part }: { of: Branch; part: RigPart }) => (g: CanvasRenderingContext2D) => drawPartAlone(g, part, mulM(v.m, of.m), of.timeline, of.frame);
+          if (!litIn) { outlined((g) => drawPartAlone(g, litPart, v.m), "#fff200", 1.6 * density); return; }
+          if (litMate) outlined(inner(litMate), "#1e7bff", 0.8 * density);
+          outlined(inner(litIn), "#1e7bff", 1.6 * density);
         }} />
     );
   })();

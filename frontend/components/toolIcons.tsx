@@ -193,6 +193,15 @@ export const PaintBucketIcon = () => (
   </svg>
 );
 
+/** Eraser (E), in its own colours (the user's design, Eraser.svg). */
+export const EraserIcon = () => (
+  <svg viewBox="18.41 10.47 31.6 31.6" aria-hidden="true">
+    <path d="M34.75,31.77l-2.25,2.25h-2.31l-3.74-3.74c-.64-.64-.64-1.67,0-2.31l2.25-2.25L34.75,31.77Z" fill="#fd7a9a" />
+    <path d="M41.96,24.56l-7.21,7.21-6.05-6.05,7.21-7.21c.64-.63,1.67-.63,2.31,0l3.74,3.74C42.6,22.89,42.6,23.93,41.96,24.56Z" fill="#3488eb" />
+    <path d="M30.2,34.02l-3.75-3.74c-.64-.64-.64-1.67,0-2.31l9.46-9.46c.64-.64,1.67-.64,2.31,0l3.74,3.75c.64.63.64,1.66,0,2.3l-9.46,9.46S30.2,34.02,30.2,34.02ZM28.71,25.72L34.76,31.77" fill="none" stroke="#fff" strokeWidth=".5" />
+  </svg>
+);
+
 /** Scissors (C): Illustrator's Scissors tool. */
 export const ScissorsIcon = () => (
   <svg viewBox="0 0 18 18" aria-hidden="true">

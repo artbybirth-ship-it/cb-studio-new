@@ -4438,8 +4438,15 @@ span.cb-eo-twist{cursor:default}
 .cb-rig-tag.asked .cb-rig-name{border-color:#e6dc3c;box-shadow:0 0 0 1px #e6dc3c}
 .cb-rig-badge{position:absolute;right:-1px;top:-8px;min-width:17px;height:17px;padding:0 3px;border:1px solid #000;border-radius:999px;background:#6b6b6b;color:#fff;font:400 10.5px/1 system-ui,sans-serif;cursor:pointer}
 .cb-rig-badge:hover{background:#327bcd}
+/* The number sits on the side away from the character; its branch (the symbols inside) opens from there. */
+.cb-rig-tag.l .cb-rig-badge{right:auto;left:-1px}
+.cb-rig-tag.twig{z-index:3}
+.cb-rig-tag.twig.on{z-index:4}
+.cb-rig-tag.twig .cb-rig-name{overflow:hidden;text-overflow:ellipsis}
+.cb-rig-tag.under{opacity:.2}
+.cb-rig-tag.twig.asked .cb-rig-name{border-color:#1e7bff;box-shadow:0 0 0 1px #1e7bff}
 .cb-rig-problem{position:absolute;left:0;top:calc(100% + 5px);padding:6px 10px;border-radius:8px;background:#262626;color:#ff9a8b;white-space:nowrap}
-.cb-rig-pills{position:absolute;left:18px;top:14px;display:flex;flex-wrap:wrap;gap:11px;pointer-events:none}
+.cb-rig-pills{position:absolute;left:18px;right:112px;top:14px;display:flex;flex-wrap:wrap;gap:11px;pointer-events:none}
 .cb-rig-pill{display:inline-flex;align-items:center;gap:8px;height:28px;padding:0 20px;border:1px solid #fff;border-radius:999px;background:#535353;color:#fff;font:inherit;font-size:12.5px;white-space:nowrap;pointer-events:auto}
 button.cb-rig-pill{cursor:pointer}
 button.cb-rig-pill:hover{background:#666}
@@ -4447,11 +4454,36 @@ button.cb-rig-pill:hover{background:#666}
 .cb-rig-pill.cb-rig-auto{background:#327bcd}
 .cb-rig-pill.cb-rig-auto:hover{background:#4590e4}
 .cb-rig-pill.cb-rig-ask{padding-right:5px}
+.cb-rig-exit svg{width:9px;height:9px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round}
 .cb-rig-pill.cb-rig-ask,.cb-rig-pill.cb-rig-removed{white-space:normal;height:auto;min-height:28px;max-width:min(640px,calc(100% - 36px));padding-top:4px;padding-bottom:4px;line-height:1.35}
 .cb-rig-pill.cb-rig-removed{padding-right:5px;background:#7a7a7a}
 .cb-rig-ask button,.cb-rig-removed button{flex:none;height:20px;padding:0 10px;border:0;border-radius:999px;background:#3a3a3a;color:#fff;font:inherit;cursor:pointer}
 .cb-rig-ask button:first-of-type,.cb-rig-removed button{background:#327bcd}
-.cb-drawn-rig-note{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);max-width:70%;padding:8px 14px;border-radius:8px;background:rgba(38,38,38,.92);color:#fff;font:400 12.5px/1.4 system-ui,sans-serif;text-align:center;pointer-events:none}
+.cb-rig-pill:disabled{opacity:.6;cursor:default}
+.cb-rig-foot{position:absolute;left:18px;right:18px;bottom:14px;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none}
+.cb-rig-row{display:flex;flex-wrap:wrap;justify-content:center;gap:8px 11px}
+.cb-rig{container-type:inline-size}
+@container (max-width:800px){.cb-rig-long{display:none}.cb-rig-row{gap:6px}.cb-rig-row>.cb-rig-auto{padding:0 11px}.cb-rig-row .cb-rig-walk{gap:5px}.cb-rig-row .cb-rig-walk button{padding:0 8px}.cb-rig-row .cb-rig-walk>span{min-width:142px}}
+button.cb-rig-pill.cb-rig-exit{position:absolute;right:18px;top:14px}
+.cb-rig-pill.cb-rig-walk{padding:0 5px;gap:10px}
+.cb-rig-walk button{height:20px;min-height:0;padding:0 11px;border:0;border-radius:999px;background:#327bcd;color:#fff;font:inherit;cursor:pointer}
+.cb-rig-walk button:hover{background:#4590e4}
+.cb-rig-walk button:disabled{opacity:.6;cursor:default}
+.cb-rig-walk>span{min-width:154px;text-align:center;font-variant-numeric:tabular-nums}
+.cb-rig-scan{position:absolute;left:18px;z-index:3;display:flex;flex-direction:column;width:min(430px,calc(100% - 36px));padding:16px 18px 14px;border:1px solid #fff;border-radius:14px;background:#383838;color:#fff;box-sizing:border-box;pointer-events:auto;font-size:12.5px;line-height:1.4}
+.cb-rig-scan p{margin:0 0 10px}
+.cb-rig-scan ul{flex:1 1 auto;min-height:0;overflow-y:auto;margin:0;padding:0;list-style:none}
+.cb-rig-scan li{display:grid;grid-template-columns:minmax(0,1fr) 62px 84px;gap:0 10px;padding:5px 0;border-top:1px solid #4d4d4d}
+.cb-rig-scan li>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cb-rig-scan li b,.cb-rig-scan li i{font-weight:400;font-style:normal;text-align:right;font-variant-numeric:tabular-nums}
+.cb-rig-scan li i{color:#9cc6f5}
+.cb-rig-scan li.none,.cb-rig-scan li.none i{color:#a8a8a8}
+.cb-rig-scan li em{grid-column:1/-1;color:#d8c98a;font-style:normal;font-size:11.5px}
+.cb-rig-scan small{margin-top:10px;color:#b4b4b4;font-size:11.5px}
+.cb-rig-scan>div{display:flex;justify-content:flex-end;gap:7px;margin-top:12px}
+.cb-rig-scan>div button{height:26px;min-height:0;padding:0 16px;border:0;border-radius:999px;background:#5a5a5a;color:#fff;font:inherit;cursor:pointer}
+.cb-rig-scan>div button.main{background:#327bcd}
+.cb-drawn-rig-note{position:absolute;left:50%;bottom:56px;transform:translateX(-50%);max-width:70%;padding:8px 14px;border-radius:8px;background:rgba(38,38,38,.92);color:#fff;font:400 12.5px/1.4 system-ui,sans-serif;text-align:center;pointer-events:none}
 .cb-td-dialog.cb-rig-code{width:340px}
 .cb-rig-code-body{display:grid;gap:16px;padding:20px 26px 4px}
 .cb-rig-code-body [role=radiogroup]{display:grid;gap:10px}
@@ -4516,6 +4548,25 @@ button.cb-rig-pill:hover{background:#666}
 .cb-bucket-radio{box-sizing:border-box;flex:none;display:grid;place-items:center;width:12.6px;height:12.6px;border:.6px solid #fff;border-radius:50%}
 .cb-bucket-row[aria-checked="true"] .cb-bucket-radio::after{content:"";width:6.4px;height:6.4px;border-radius:50%;background:#fff}
 .studio-stage-host.color-pick-active.pick-bucket,.studio-stage-host.color-pick-active.pick-bucket *,.cb-bucket-cursor{cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='24.4 49.6 17.6 17.6'%3E%3Cpath d='M33.67,65.22c-.17,0-.33-.03-.48-.09-.94-.37-1.82-.95-2.55-1.7-1.28-1.26-1.84-2.59-2.03-3.03-.16-.41-.06-.88.24-1.17l.41-.42-.21-.22c-.71-.75-.68-1.94.05-2.65l2.65-2.51c.36-.34.85-.51,1.34-.51.5.02.96.23,1.3.59l.09.09c.28-.26.7-.52,3.61,2.39,1.16,1.16,2.54,2.66,2.53,3.24,0,.13-.08.31-.18.4-.04.04-.09.07-.15.1l-1.07.51-4.56,4.57C34.39,65.07,34.03,65.22,33.67,65.22ZM30.45,58.72c.03.16-.01.33-.13.46l-.77.76c.15.46.66,1.66,1.79,2.79.64.65,1.41,1.15,2.2,1.47.14.05.3.01.41-.1l4.63-4.63s.08-.07.14-.1l.73-.35c-.31-.44-1-1.27-2.06-2.32-1.16-1.16-2.05-1.89-2.44-2.15l-.12.12c-.1.09-.23.14-.36.14-.06,0-.07,0-.1,0,.03.15-.01.32-.13.45l-3.33,3.33c-.1.09-.21.14-.36.14C30.51,58.73,30.48,58.73,30.45,58.72ZM39.63,59.31h0H39.63ZM33.07,54.77l-2.69,2.51.2.22,2.61-2.61L33.07,54.77Z' fill='%23fff'/%3E%3Cpath d='M40.01,65.16c-.95,0-1.75-.75-1.82-1.7-.04-.79,1.1-3.56,1.45-4.39.08-.19.26-.31.46-.31h.01c.21,0,.39.14.46.33,0,0,.3.83.62,1.74.56,1.69.64,2.18.65,2.41,0,0,0,.01,0,.02v.09c0,.96-.75,1.76-1.71,1.81C40.12,65.16,40.02,65.16,40.01,65.16ZM40.07,60.67c-.49,1.25-.89,2.44-.88,2.73.03.42.39.76.82.76.49-.02.83-.38.83-.81l.5-.09-.5.03c0-.12-.08-.56-.6-2.14C40.18,60.99,40.13,60.82,40.07,60.67Z' fill='%23fff'/%3E%3Cpath d='M25.86,55.33c-.06,0-.13,0-.19-.02-.4-.09-.69-.42-.71-.83l-.23-4.09c-.02-.36.17-.7.5-.86.32-.16.71-.11.98.12l3.12,2.67c.31.26.4.69.23,1.06s-.55.58-.96.51l-1.39-.23s-.02,0-.02,0l-.52,1.16C26.5,55.15,26.19,55.33,25.86,55.33ZM25.74,50.56l.19,3.45.41-.91c.29-.56.8-.47,1.04-.43l1.03.17L25.74,50.56Z' fill='%23fff'/%3E%3Cpath d='M37.74,56.34c-1.46-1.46-2.77-2.52-2.93-2.37l-.34.34-.44-.46c-.52-.55-1.39-.58-1.94-.06l-2.64,2.51c-.54.52-.56,1.39-.04,1.94l.55.58-.76.76c-.16.16-.21.41-.13.62.25.59.79,1.76,1.92,2.88.9.91,1.81,1.36,2.37,1.58.32.12.69.04.94-.21l4.63-4.63,1.12-.54.05-.02C40.26,59.11,39.2,57.8,37.74,56.34ZM30.55,58.23l-.54-.57c-.2-.21-.19-.55.02-.75l2.64-2.51c.21-.21.55-.2.76.02l.45.48L30.55,58.23Z'/%3E%3Cpath d='M41.34,63.26v.09c0,.69-.54,1.27-1.24,1.31h-.09c-.69,0-1.27-.54-1.32-1.24-.04-.73,1.41-4.16,1.41-4.16,0,0,.3.82.61,1.73C41.01,61.89,41.32,62.89,41.34,63.26Z'/%3E%3Cpath d='M28.68,53.4l-1.39-.24c-.17-.02-.41-.01-.49.14l-.59,1.32c-.19.36-.73.24-.75-.17l-.23-4.09c-.02-.35.39-.56.66-.33l3.12,2.67C29.31,52.96,29.08,53.46,28.68,53.4Z'/%3E%3C/svg%3E") 1 1,crosshair!important}
+/* Scissors (C): its pointer over everything on the canvas (lib/drawCursors.ts CURSORS.scissors); Space still shows the hand. */
+/* Eraser (E) and its options: Eraser.svg, drawn 1.333 times as large (250 px wide) */
+.cb-light-dark.cb-pencil-stroke.cb-circle-size.cb-eraser-dialog{width:250px;height:204.9px;padding-bottom:0;border-radius:22.7px;background:#606060;box-shadow:0 0 27px rgba(0,0,0,.5)}
+.cb-light-dark.cb-pencil-stroke.cb-eraser-dialog>header{height:41.8px;min-height:0;border-radius:22.7px 22.7px 0 0;background:#444343;font:500 16.8px/1 system-ui,sans-serif}
+.cb-eraser-dialog:focus{outline:none}
+.cb-eraser-row:nth-child(2){margin-top:1.3px}
+.cb-eraser-row:nth-child(3){margin-top:-1.3px}
+.cb-eraser-body{display:grid;padding:6.3px 0 0 25.4px}
+.cb-eraser-row{display:flex;align-items:center;gap:6.7px;height:26.7px;padding:0;border:0;background:transparent;color:#fff;font:300 12.2px/1 system-ui,sans-serif;text-align:left;cursor:pointer}
+.cb-eraser-radio{box-sizing:border-box;flex:none;display:grid;place-items:center;width:13px;height:13px;border:.7px solid #fff;border-radius:50%}
+.cb-eraser-row[aria-checked="true"] .cb-eraser-radio::after{content:"";width:6.4px;height:6.4px;border-radius:50%;background:#fff}
+.cb-eraser-foot{position:absolute;right:22.9px;bottom:18.3px;display:flex;gap:9.5px}
+.cb-eraser-foot button{width:83.5px;height:31.5px;padding:0;border:0;border-radius:15.8px;background:#3a3a3a;color:#fff;font:300 11.9px/1 system-ui,sans-serif;cursor:pointer}
+.cb-eraser-foot button:hover{background:#464646}
+.cb-eraser-foot button.cb-eraser-ok{background:#0567df}
+.cb-eraser-foot button.cb-eraser-ok:hover{background:#1a78ec}
+.cb-eraser-cursor{position:fixed;left:0;top:0;z-index:3900;pointer-events:none;overflow:visible}
+.studio-stage-host.cb-eraser-tool:not(.space-panning),.studio-stage-host.cb-eraser-tool:not(.space-panning) *{cursor:none!important}
+.studio-stage-host.cb-cut-tool:not(.space-panning),.studio-stage-host.cb-cut-tool:not(.space-panning) *{cursor:var(--cb-cut-cursor)!important}
 /* Blank keyframes inside a layer with content: the empty-frame colour over the layer's span (clicks go to the lane below). */
 .cb-frame-span.cb-blank-stretch{pointer-events:none;z-index:2}
 
@@ -4590,3 +4641,7 @@ button.cb-rig-pill:hover{background:#666}
 .cb-pose-edit svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
 .cb-visual-card:hover .cb-pose-edit,.cb-visual-card:focus-visible .cb-pose-edit,.cb-pose-edit:focus-visible{opacity:1}
 .cb-pose-edit:hover{background:#0069e6}
+/* Auto rig: the pose being rigged, selected in the library (AssetPanel). */
+.cb-visual-card{scroll-margin:14px}
+.cb-reference-library-panel .cb-visual-card.rigged .cb-visual-card-thumb.portrait{box-shadow:0 0 0 3px #3d8bfd}
+.cb-visual-card.rigged strong{color:#fff}

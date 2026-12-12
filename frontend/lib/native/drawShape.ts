@@ -198,6 +198,8 @@ function junctions(shape: ShapeElement): Set<string> {
     }
   }
   out = new Set([...around].filter(([, pairs]) => pairs.size > 1).map(([key]) => key));
+  // Where the Scissors cut it stays a point too.
+  shape.cuts?.forEach(([x, y]) => out!.add(spot(x, y)));
   junctionsOf.set(shape, out);
   return out;
 }
@@ -282,7 +284,7 @@ function asAnimateShows(cmds: Path, shape: ShapeElement): Path {
   let { pieces } = made;
   const { closed } = made;
   const index = shape.cubics?.length ? runsAt(shape.cubics) : null;
-  const keepAt = junctions(shape);
+  const keepAt = junctions(shape), cutAt = new Set((shape.cuts || []).map(([x, y]) => spot(x, y)));
   // 1. Animate's saved curves.
   const fits = (list: Piece[], i: number): { run: CubicRun; reversed: boolean } | null => {
     if (!index) return null;
@@ -293,7 +295,7 @@ function asAnimateShows(cmds: Path, shape: ShapeElement): Path {
       const forward = spot(run[0], run[1]) === spot(from[0], from[1]);
       const end = list[i + n - 1].to, want = forward ? [run[6], run[7]] : [run[0], run[1]];
       if (spot(end[0], end[1]) !== spot(want[0], want[1])) continue;
-      if (list.slice(i, i + n).some((p) => p.cmd[0] === "C")) continue;
+      if (list.slice(i, i + n).some((p, k) => p.cmd[0] === "C" || (k > 0 && cutAt.has(spot(p.from[0], p.from[1]))))) continue;
       return { run, reversed: !forward };
     }
     return null;

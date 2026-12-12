@@ -25,6 +25,8 @@ type Props = {
   onCompact?: () => void;
   /** Opens the Character Pose editor for a pose of one of My characters (hover pencil / right-click on a card). */
   onEditPose?: (characterId: string, actionId: string) => void;
+  /** Auto rig is on: its pose is shown selected here (opened and scrolled to), and a click on another pose of the character rigs that one. */
+  rigging?: { characterId: string; actionId: string; onPose: (actionId: string) => void } | null;
 };
 
 export type LibraryTab = "characters" | "background" | "fx" | "sfx";
@@ -205,7 +207,7 @@ const SEARCH_PLACEHOLDERS: Record<LibraryTab, string> = {
   sfx: "Search your SFX",
 };
 
-export default function AssetPanel({ onAddReferenceCharacter, selectedReferenceCharacterId, onAddProp, onAddText, onUploadBackground, onUploadVoice, onAIBackground, onAddMediaItem, onCompact, onEditPose }: Props) {
+export default function AssetPanel({ onAddReferenceCharacter, selectedReferenceCharacterId, onAddProp, onAddText, onUploadBackground, onUploadVoice, onAIBackground, onAddMediaItem, onCompact, onEditPose, rigging }: Props) {
   const [activeTab, setActiveTab] = useState<LibraryTab | null>(() => readRememberedView().activeTab);
   const [prompt, setPrompt] = useState("");
   const [working, setWorking] = useState(false);
@@ -243,6 +245,23 @@ export default function AssetPanel({ onAddReferenceCharacter, selectedReferenceC
     if (activeTab === "characters" && characterView) { setSearch(""); setCharacterView(null); return; }
     openLibrary(null);
   };
+
+  // Auto rig: the character whose pose is rigged is opened here, and the pose brought into view; again for each pose gone on to.
+  const rigCard = useRef<HTMLButtonElement | null>(null);
+  const rigToShow = useRef(false);
+  const rigCharacterId = rigging?.characterId, rigActionId = rigging?.actionId;
+  useEffect(() => {
+    rigToShow.current = Boolean(rigActionId);
+    if (!rigCharacterId || !rigActionId) return;
+    setSearch(""); setActiveTab("characters"); setCharacterView(MY_CHARACTERS); setOpenCharacterId(rigCharacterId);
+  }, [rigCharacterId, rigActionId]);
+  // (Once its card is there: the library may still be loading.)
+  useEffect(() => {
+    const card = rigCard.current;
+    if (!rigToShow.current || !card || card.dataset.poseId !== rigActionId) return;
+    rigToShow.current = false;
+    card.scrollIntoView({ block: "nearest", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  });
 
   // Several ZIPs picked at once: upload one after another, then report one summary.
   const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
@@ -360,19 +379,23 @@ export default function AssetPanel({ onAddReferenceCharacter, selectedReferenceC
   const editMenuProps = (characterId: string, actionId: string | undefined) => (actionId && canEditPoses(characterId)
     ? { onContextMenu: (event: ReactMouseEvent) => poseMenu.open(event, characterId, actionId) } : {});
 
-  const drawCards = (items: ReturnType<typeof toCards>) => items.map((card) => (
-    <button key={card.id} className={`cb-visual-card ${selectedReferenceCharacterId === card.characterId ? "active" : ""}`}
+  const drawCards = (items: ReturnType<typeof toCards>) => items.map((card) => {
+    const rigs = rigging?.characterId === card.characterId, rigged = rigs && rigging?.actionId === card.actionId;
+    return (
+    <button key={card.id} ref={rigged ? rigCard : undefined} data-pose-id={card.actionId} aria-current={rigged ? "true" : undefined}
+      className={`cb-visual-card ${rigged ? "rigged" : !rigging && selectedReferenceCharacterId === card.characterId ? "active" : ""}`}
       draggable onDragStart={(event) => {
         event.dataTransfer.effectAllowed = "copy";
         event.dataTransfer.setData("application/x-cb-reference-character", JSON.stringify({ characterId: card.characterId, actionId: card.actionId }));
       }}
-      onClick={() => onAddReferenceCharacter(card.characterId, card.actionId)}
+      onClick={() => { if (rigs) rigging?.onPose(card.actionId); else onAddReferenceCharacter(card.characterId, card.actionId); }}
       {...editMenuProps(card.characterId, card.actionId)}
-      title={`Click or drag ${card.name} (${card.characterName}) to the canvas`}>
+      title={rigged ? `${card.name} is open in Auto rig` : rigs ? `Click to rig ${card.name}` : `Click or drag ${card.name} (${card.characterName}) to the canvas`}>
       <strong className="cb-pose-label">{card.name}</strong>
       <span className="cb-visual-card-thumb portrait">{renderCharacterThumb(card.thumbUrl, card.name)}{editPencil(card.characterId, card.actionId, card.name)}</span>
     </button>
-  ));
+    );
+  });
 
   // One card per character; opening it shows all of its poses.
   const drawCharacterCards = (items: Html5CharacterLibraryCharacter[]) => items.map((character) => (

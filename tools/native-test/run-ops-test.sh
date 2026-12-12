@@ -52,6 +52,16 @@ node "$out/eyedropper/lib/eyedropper.test.js"
 cp "$here/expand.test.js" "$out/expand/expand.test.js"
 node "$out/expand/expand.test.js"
 
+# the Eraser: what is left of fills and lines, point by point (lib/eraser.ts, lib/native/eraseShape.ts)
+(cd "$here/../../frontend" && npx tsc lib/eraser.ts lib/native/eraseShape.ts --outDir "$out/eraser" --module commonjs --target es2020 --skipLibCheck --moduleResolution node >/dev/null 2>&1 || true)
+cp "$here/eraser.test.js" "$out/eraser/eraser.test.js"
+node "$out/eraser/eraser.test.js"
+
+# the Scissors: lines really open, the part between two cuts comes away (lib/native/cutShape.ts, lib/drawing.ts)
+(cd "$here/../../frontend" && npx tsc lib/native/cutShape.ts lib/drawing.ts --outDir "$out/cut" --module commonjs --target es2020 --skipLibCheck --moduleResolution node >/dev/null 2>&1 || true)
+cp "$here/cut.test.js" "$out/cut/cut.test.js"
+node "$out/cut/cut.test.js"
+
 # the renderer's browser bundle must match the sources
 node "$here/build-native-bundle.js" --check
 

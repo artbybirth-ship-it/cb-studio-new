@@ -1989,7 +1989,7 @@ defs["lib/drawing"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.deleteSegment = exports.deleteAnchorsSplit = exports.segmentEnds = exports.lineBox = exports.aspectBox = exports.linePaths = exports.gridPaths = exports.starPaths = exports.polygonPaths = exports.regularBox = exports.starAspect = exports.polygonAspect = exports.GRID_DEFAULTS = exports.STAR_DEFAULTS = exports.POLYGON_DEFAULTS = exports.rectPaths = exports.rectCornerRadii = exports.RECT_DEFAULTS = exports.dragBox = exports.ovalPaths = exports.OVAL_DEFAULTS = exports.smoothResult = exports.smoothAdd = exports.smoothStart = exports.smoothPath = exports.reshapePath = exports.continuePath = exports.isEndAnchor = exports.reversePath = exports.closeFitted = exports.fitCurve = exports.makeDrawing = exports.convertAnchor = exports.deleteAnchor = exports.insertAnchor = exports.segmentsInBox = exports.hitSegment = exports.hitHandle = exports.hitAnchor = exports.recentre = exports.plainShape = exports.SHAPE_KEYS = exports.drawingLineScale = exports.worldToDrawing = exports.drawingToWorld = exports.pathsBounds = exports.pathD = exports.dragOutHandle = exports.hasHandles = exports.cornerAnchor = void 0;
-exports.cutPath = exports.joinOpenPaths = exports.liveCornerKnobs = exports.shiftAnchor = exports.moveHandle = exports.isSmoothAnchor = exports.dragSegment = void 0;
+exports.cutOff = exports.cutPath = exports.joinOpenPaths = exports.liveCornerKnobs = exports.shiftAnchor = exports.moveHandle = exports.isSmoothAnchor = exports.dragSegment = void 0;
 exports.copiedPieces = copiedPieces;
 const cornerAnchor = (x, y) => ({ x, y, inX: x, inY: y, outX: x, outY: y });
 exports.cornerAnchor = cornerAnchor;
@@ -3515,16 +3515,38 @@ const cutPath = (path, index, t) => {
         const run = [...anchors.slice(at), ...anchors.slice(0, at + 1)];
         run[0] = startOpen(run[0]);
         run[run.length - 1] = endOpen(run[run.length - 1]);
-        return [{ ...list, anchors: run, closed: false }];
+        return [{ ...list, anchors: run, closed: false, cutStart: true, cutEnd: true }];
     }
     if (at <= 0 || at >= anchors.length - 1)
         return [path];
     const first = anchors.slice(0, at + 1), second = anchors.slice(at);
     first[first.length - 1] = endOpen(first[first.length - 1]);
     second[0] = startOpen(second[0]);
-    return [{ ...list, anchors: first, closed: false }, { ...list, anchors: second, closed: false }];
+    return [{ ...list, anchors: first, closed: false, cutEnd: true }, { ...list, anchors: second, closed: false, cutStart: true }];
 };
 exports.cutPath = cutPath;
+/** Which of the two paths a cut made (cutPath) is the part cut off: the one between two cuts when only one is, else the shorter. */
+const cutOff = ([first, second]) => {
+    const between = (path) => Boolean(path.cutStart && path.cutEnd);
+    if (between(first) !== between(second))
+        return between(first) ? 0 : 1;
+    const long = (path) => {
+        let sum = 0;
+        for (let i = 1; i < path.anchors.length; i += 1) {
+            const a = path.anchors[i - 1], b = path.anchors[i];
+            let px = a.x, py = a.y;
+            for (let k = 1; k <= 16; k += 1) {
+                const t = k / 16, u = 1 - t, x = u * u * u * a.x + 3 * u * u * t * a.outX + 3 * u * t * t * b.inX + t * t * t * b.x, y = u * u * u * a.y + 3 * u * u * t * a.outY + 3 * u * t * t * b.inY + t * t * t * b.y;
+                sum += Math.hypot(x - px, y - py);
+                px = x;
+                py = y;
+            }
+        }
+        return sum;
+    };
+    return long(first) <= long(second) ? 0 : 1;
+};
+exports.cutOff = cutOff;
 
 };
 defs["lib/drawTween"] = function (exports, require) {
@@ -9146,6 +9168,8 @@ function junctions(shape) {
         }
     }
     out = new Set([...around].filter(([, pairs]) => pairs.size > 1).map(([key]) => key));
+    // Where the Scissors cut it stays a point too.
+    shape.cuts?.forEach(([x, y]) => out.add(spot(x, y)));
     junctionsOf.set(shape, out);
     return out;
 }
@@ -9248,7 +9272,7 @@ function asAnimateShows(cmds, shape) {
     let { pieces } = made;
     const { closed } = made;
     const index = shape.cubics?.length ? runsAt(shape.cubics) : null;
-    const keepAt = junctions(shape);
+    const keepAt = junctions(shape), cutAt = new Set((shape.cuts || []).map(([x, y]) => spot(x, y)));
     // 1. Animate's saved curves.
     const fits = (list, i) => {
         if (!index)
@@ -9262,7 +9286,7 @@ function asAnimateShows(cmds, shape) {
             const end = list[i + n - 1].to, want = forward ? [run[6], run[7]] : [run[0], run[1]];
             if (spot(end[0], end[1]) !== spot(want[0], want[1]))
                 continue;
-            if (list.slice(i, i + n).some((p) => p.cmd[0] === "C"))
+            if (list.slice(i, i + n).some((p, k) => p.cmd[0] === "C" || (k > 0 && cutAt.has(spot(p.from[0], p.from[1])))))
                 continue;
             return { run, reversed: !forward };
         }

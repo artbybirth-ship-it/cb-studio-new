@@ -21,7 +21,7 @@ import { exportSourceOfPlayer, symbolPlayerUrl } from "@/lib/partVariants";
 import { partEditMatrix, resolvePartTransformAtTime, resolveSourceSeekMs, upsertPartKeyframe } from "@/lib/partKeyframes";
 import { useCharacterLibrary } from "@/lib/characterLibrary";
 import { useEditorStore } from "@/store/editor";
-import { directCopyNow, pickAllPointsOf } from "@/components/DirectOverlay";
+import { directCopyNow, pickAllPointsOf, pickPointAt } from "@/components/DirectOverlay";
 // The timeline's frames a second: the project's frame rate (a live value, set when the project is loaded).
 import { sceneFps as TIMELINE_FPS } from "@/lib/frameRate";
 import { addAnchor, clearKeyframe, fileAnchors, fileOf, insertFrames, isUnchanged, grownBlanks, grownTweens, keyframeAt, moveAnchor, removeAnchor, removeFrames, shownFrames, spanAt, type Anchor, type Tween } from "@/lib/symbolKeys";
@@ -57,7 +57,7 @@ import PanelClose from "./PanelClose";
 import DontShowAgain from "./DontShowAgain";
 import { isDontShow, type DontShowId } from "@/lib/dontShow";
 import { AddAnchorIcon, BrushToolIcon, ConvertAnchorIcon, DeleteAnchorIcon, LibraryToolIcon, PenPanelIcon, PencilToolIcon, PenToolIcon, ShapesToolIcon, ShiftGlyph, StrokeToolIcon } from "./drawIcons";
-import { aspectBox, cutPath, dragBox, drawingToWorld, pathD, pathsBounds, GRID_DEFAULTS, gridPaths, joinOpenPaths, lineBox, linePaths, makeDrawing, OVAL_DEFAULTS, ovalPaths, plainShape, POLYGON_DEFAULTS, polygonAspect, polygonPaths, RECT_DEFAULTS, rectPaths, recentre, regularBox, STAR_DEFAULTS, starAspect, starPaths, worldToDrawing, SHAPE_KEYS } from "@/lib/drawing";
+import { aspectBox, cutOff, cutPath, dragBox, drawingToWorld, pathD, pathsBounds, GRID_DEFAULTS, gridPaths, joinOpenPaths, lineBox, linePaths, makeDrawing, OVAL_DEFAULTS, ovalPaths, plainShape, POLYGON_DEFAULTS, polygonAspect, polygonPaths, RECT_DEFAULTS, rectPaths, recentre, regularBox, STAR_DEFAULTS, starAspect, starPaths, worldToDrawing, SHAPE_KEYS } from "@/lib/drawing";
 import ShapesDialog, { type ShapeTool } from "./ShapesDialog";
 import { GridPanel, PolygonPanel, ShapeNumbersDialog, StarPanel, type NumberSpec } from "./ShapePanels";
 import CirclePanel, { CircleSizeDialog } from "./CirclePanel";
@@ -90,9 +90,13 @@ import ToolGroup from "./ToolGroup";
 import {
   AlignBottomIcon, AlignHCenterIcon, AlignIcon, AlignLeftIcon, AlignRightIcon, AlignTopIcon, AlignVCenterIcon, AdjustColourIcon, ColourIcon, DrawIcon, DistributeHIcon, DistributeVIcon,
   EyedropperIcon, PaintBucketIcon, ScissorsIcon, ExportIcon, FileIcon, FindReplaceIcon, ImportIcon, LightDarkIcon, NewFileIcon, OpenFileIcon, ReflectIcon, RotateIcon, DirectSelectIcon, SaveAsIcon, SaveIcon, ScaleIcon, SelectIcon, TextIcon, TransformIcon,
+  EraserIcon,
 } from "./toolIcons";
 import TextPanel, { type TextValues } from "./TextPanel";
 import PaintBucketDialog, { type BucketWithin } from "./PaintBucketDialog";
+import EraserDialog from "./EraserDialog";
+import EraserCursor, { eraserDrag } from "./EraserCursor";
+import { eraseDrawing, eraserStep, eraserTrail, ERASER_DEFAULT, ERASER_MAX, ERASER_MIN, type EraseMode, type EraserTrail } from "@/lib/eraser";
 import { enclosedRegion } from "@/lib/fillRegion";
 import type { ColourHit } from "@/lib/native/character";
 import TextColourPalette from "./TextColourPalette";
@@ -105,7 +109,10 @@ import DrawnRig, { drawnUnits, type DrawnUnit } from "./DrawnRig";
 import RigCodeDialog from "./RigCodeDialog";
 import CharacterPoseEditor from "./CharacterPoseEditor";
 import { forgetPoseDrawings } from "@/lib/poseThumbs";
-import { endingOf, withMovedPoses, type CodeChange } from "@/lib/rig";
+import { endingOf, withMovedPoses, withNames, withoutNames, type CodeChange } from "@/lib/rig";
+import { scanPoses, type PoseGift } from "@/lib/rigScan";
+import { resolvePoseSource } from "@/lib/native/resolve";
+import type { RigScanRow } from "./RigOverlay";
 import type { PartFix } from "@/lib/native/fixes";
 import type { Html5CharacterLibraryCharacter, RigNames } from "@/lib/html5CharacterCatalog";
 import { DROP_STEP, LARGE_PICTURE_BYTES, filesOver, refusedMessage, sortPictures, watchFileDrags } from "@/lib/pictureFiles";
@@ -121,6 +128,8 @@ import type { MediaLibraryItem } from "@/lib/mediaLibrary";
 import { isTypingTarget } from "@/lib/typingTarget";
 
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
+/** The Eraser's pieces, as copies of their own (an update may run twice). */
+const clonedPieces = (left: Map<string, EditorObject[]>) => new Map([...left].map(([id, items]) => [id, clone(items)] as const));
 /** Inside a character, while its pose is opening: an empty Library (its own items come when the editor has loaded them). */
 const openingLibraryModel: LibraryModel = {
   kind: "character", title: "Opening…", entries: [], folders: [], usesOf: () => new Map(), preview: () => null, dragType: "application/x-cb-native-symbol",
@@ -524,6 +533,7 @@ const readImageDimensions = (file: File): Promise<{ width: number; height: numbe
   image.src = objectUrl;
 });
 
+const NO_IDS: string[] = [];
 // The zoomed-in view (zoom + pan) is remembered per project in this browser, so a refresh keeps it.
 const canvasViewKey = (projectId: string) => `cb-canvas-view:${projectId}`;
 const readSavedCanvasView = (projectId: string): { zoom: number; panX: number; panY: number } => {
@@ -678,7 +688,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const viewCenterRef = useRef<(() => { x: number; y: number }) | null>(null);
   const layerGeometryRef = useRef<((objectId: string) => LayerGeometry | null) | null>(null);
   // Tool rail groups (Illustrator): the Edit group's current tool, the Transform and Align panels.
-  const [lastEditTool, setLastEditTool] = useState<"select" | "direct" | "scale" | "rotate" | "reflect">("select");
+  const [lastEditTool, setLastEditTool] = useState<"select" | "direct" | "scale" | "rotate" | "reflect" | "erase">("select");
   const [transformOpen, setTransformOpen] = useState(false);
   const [transformReference, setTransformReference] = useState({ rx: 0.5, ry: 0.5 });
   const [transformLinked, setTransformLinked] = useState(true);
@@ -770,7 +780,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   useEscClose(boxPicking, () => { setBoxPicking(false); setActiveTool("select"); });
   /** A native pose is open in place (its editor takes the part shortcuts); kept for the key handlers. */
   const nativePoseOpenRef = useRef(false);
-  const [activeTool, setActiveTool] = useState<"select" | "direct" | "transform" | "scale" | "rotate" | "reflect" | "zoom" | "import" | "text" | "eyedropper" | "bucket" | "cut" | "bone" | "tone" | "pen" | "pencil" | "brush" | ShapeTool | null>("select");
+  const [activeTool, setActiveTool] = useState<"select" | "direct" | "transform" | "scale" | "rotate" | "reflect" | "zoom" | "import" | "text" | "eyedropper" | "bucket" | "cut" | "erase" | "bone" | "tone" | "pen" | "pencil" | "brush" | ShapeTool | null>("select");
   const [penMode, setPenMode] = useState<PenMode>("pen");
   // Draw fill / stroke (Illustrator): white fill, black 1 pt stroke by default; null = None.
   const [drawStyle, setDrawStyle] = useState<{ fillColor: string | null; strokeColor: string | null; strokeWidth: number }>({ fillColor: "#ffffff", strokeColor: "#000000", strokeWidth: 1 });
@@ -835,6 +845,21 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const [bucketWithin, setBucketWithin] = useState<BucketWithin>("symbol");
   useEffect(() => { try { if (localStorage.getItem("cb-bucket-within") === "selection") setBucketWithin("selection"); } catch { /* private window */ } }, []);
   const saveBucketWithin = (within: BucketWithin) => { setBucketWithin(within); try { localStorage.setItem("cb-bucket-within", within); } catch { /* private window */ } };
+  // Eraser (E): what it takes (its options: double-click the tool, or E then Return) and its width in scene pixels ([ and ]), kept for next time.
+  const [eraserOptionsOpen, setEraserOptionsOpen] = useState(false);
+  const [eraseMode, setEraseMode] = useState<EraseMode>("both");
+  const [eraserSize, setEraserSize] = useState(ERASER_DEFAULT);
+  /** The scene as it is while the eraser is being dragged (the real one changes once, when it is let go). */
+  const [erasing, setErasing] = useState<EditorData | null>(null);
+  useEffect(() => {
+    try {
+      const mode = localStorage.getItem("cb-eraser-mode"), size = Number(localStorage.getItem("cb-eraser-size"));
+      if (mode === "stroke" || mode === "fill") setEraseMode(mode);
+      if (size >= ERASER_MIN && size <= ERASER_MAX) setEraserSize(size);
+    } catch { /* private window */ }
+  }, []);
+  const saveEraseMode = (mode: EraseMode) => { setEraseMode(mode); try { localStorage.setItem("cb-eraser-mode", mode); } catch { /* private window */ } };
+  const stepEraser = (up: boolean) => setEraserSize((size) => { const next = eraserStep(size, up); try { localStorage.setItem("cb-eraser-size", String(next)); } catch { /* private window */ } return next; });
   // One panel at a time: while the Stroke panel, Pencil Options or Eyedropper Options is open the tool's own panel (Pen, Brush, the
   // shapes) gives way; opening one of the three closes the other two; choosing another tool (or Pen mode) closes the one that was open.
   const floatingOpen = strokeOpen || pencilOptionsOpen || dropperOptionsOpen;
@@ -2296,6 +2321,76 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     });
     showNotice("Filled the area the lines close in.");
   };
+  // ---- Eraser (E). A drag erases what is under the round pointer: drawings (the selected ones, if any are selected, as in Illustrator; else all),
+  //   on layers that are neither locked nor hidden. Seen as it happens, kept as one undo step when let go. Inside a pose the pose editor does it
+  //   (NativePoseEditor's stageTool "erase").
+  /** The eraser's width on the screen now. */
+  const eraserOnScreen = () => {
+    const a = stageViewRef.current?.toWorld?.(0, 0), b = stageViewRef.current?.toWorld?.(1, 0);
+    return a && b && b.x !== a.x ? eraserSize / Math.abs(b.x - a.x) : eraserSize;
+  };
+  const startErasing = (press: PointerEvent) => {
+    const data = draftRef.current, toWorld = stageViewRef.current?.toWorld;
+    if (!data || !toWorld) return;
+    if (symbolView) { showNotice("The Eraser does not work in this pose."); return; } // (a pose of the old kind; the native one has its own)
+    const a = toWorld(0, 0), b = toWorld(1, 0), unit = a && b ? Math.abs(b.x - a.x) || 1 : 1;
+    const symbols = new Set((data.library?.symbols || []).filter((item) => item.locked).map((item) => item.id));
+    const free = (item: EditorObject) => !item.locked && !(item.symbolId && symbols.has(item.symbolId));
+    const picked = new Set(selectedIdsRef.current);
+    const drawn = data.objects.filter((item) => item.type === "drawing" && !item.hidden && item.paths?.length && inLayerSpan(item, playhead) && (!enteredObjectGroup || item.group === enteredObjectGroup));
+    const chosen = drawn.some((item) => picked.has(item.id)) ? drawn.filter((item) => picked.has(item.id)) : drawn;
+    // Each with its place on the stage now and the box it takes there, so the ones out of reach cost nothing.
+    const targets = chosen.map((item) => {
+      const shown = { ...item, ...resolveObjectTransformAtTime(item, playhead) } as EditorObject, box = pathsBounds(item.paths || []), pad = Number(item.strokeWidth || 0) * (item.brushKind ? 3 : 1) + 2;
+      const at = [[box.minX - pad, box.minY - pad], [box.maxX + pad, box.minY - pad], [box.maxX + pad, box.maxY + pad], [box.minX - pad, box.maxY + pad]].map(([x, y]) => drawingToWorld(shown, { x, y }));
+      return { item, shown, x0: Math.min(...at.map((p) => p.x)), y0: Math.min(...at.map((p) => p.y)), x1: Math.max(...at.map((p) => p.x)), y1: Math.max(...at.map((p) => p.y)) };
+    });
+    const stamp = Date.now().toString(36);
+    let trail: EraserTrail | null = null;
+    let reached: EditorObject[] = []; // locked, or between two keyframes of a shape tween: under the eraser but left alone
+    const erased = (points: { x: number; y: number }[]) => {
+      trail = eraserTrail(points, eraserSize / 2, unit, trail);
+      const { box } = trail, left = new Map<string, EditorObject[]>();
+      reached = [];
+      for (const { item, shown, ...own } of targets) {
+        if (own.x0 > box.x1 || own.x1 < box.x0 || own.y0 > box.y1 || own.y1 < box.y0) continue;
+        const tweening = Boolean(item.shapeTween) && Math.floor(playhead * TIMELINE_FPS + 1e-4) > Math.round(Number(item.startTime || 0) * TIMELINE_FPS);
+        let made = 0;
+        const out = eraseDrawing(item, shown, trail, eraseMode, () => `${item.id.split("-rub-")[0]}-rub-${stamp}-${left.size}${made++}`);
+        if (!out) continue;
+        if (!free(item) || tweening) { reached.push(item); continue; }
+        if (out.length > 1) {
+          // The fill and the line of one drawing: side by side on its layer, and moved together (⌘⇧G takes them apart).
+          const layer = item.layer || `layer-${stamp}-${left.size}`, group = item.shapeGroup || (item.group ? undefined : `shapes-${stamp}-${left.size}`);
+          out.forEach((one) => { if (!item.layer) { one.layer = layer; one.layerName = item.layerName || item.name || "Drawing"; } if (group) one.shapeGroup = group; });
+        }
+        left.set(item.id, out);
+      }
+      return left;
+    };
+    const without = (current: EditorData, left: Map<string, EditorObject[]>): EditorData => ({ ...current, objects: current.objects.flatMap((item) => left.get(item.id) ?? [item]) });
+    eraserDrag(press, (x, y) => toWorld(x, y) ?? null, (points) => {
+      const left = erased(points);
+      let next = left.size ? without(data, left) : null;
+      // A symbol's other instances lose the same: as they will when it is let go.
+      if (next && data.objects.some((item) => item.symbolId && left.has(item.id))) { next = cloneScene(next); syncSymbols(next); }
+      setErasing(next);
+    }, (points) => {
+      setErasing(null);
+      const left = points && erased(points);
+      if (!left) return;
+      if (!left.size) {
+        const under = dropperSourceAt(press.clientX, press.clientY), held = reached[0];
+        if (held) showNotice(held.shapeTween && free(held) ? `${nameOf(held)} is in the middle of a shape tween: erase it on one of its keyframes.` : `${nameOf(held)} is locked.`);
+        else if (under?.type === "character") showNotice(`Open ${nameOf(under)} first (Select tool V, then double-click it) to erase inside it.`);
+        else if (under?.type === "text") showNotice("The Eraser works on drawings: turn the text into shapes first (Expand).");
+        else if (chosen !== drawn && under?.type === "drawing" && !picked.has(under.id)) showNotice("Only the selected drawings are erased: click an empty place with V to erase everything.");
+        return;
+      }
+      mutate((current) => { current.objects = without(current, clonedPieces(left)).objects; });
+      if (selectedIdsRef.current.some((id) => left.has(id))) changeSelection(selectedIdsRef.current.flatMap((id) => left.get(id)?.map((item) => item.id) ?? [id]));
+    });
+  };
   /** The colour seen at a screen point: as the scene engine paints it, else (engine off) from the scene drawn for colour pickers. */
   const sampleSeen = async (clientX: number, clientY: number) => {
     const size = dropperPrefsRef.current.sample;
@@ -3191,6 +3286,19 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         setRailHighlight("colour");
         return;
       }
+      if (plainKey && !event.shiftKey && event.key.toLowerCase() === "e") {
+        // Eraser (E, Animate).
+        event.preventDefault();
+        setActiveTool("erase");
+        setRailHighlight("edit");
+        return;
+      }
+      if (plainKey && !event.shiftKey && (event.key === "[" || event.key === "]") && activeToolRef.current === "erase") {
+        // The eraser's size: [ smaller, ] bigger (held down, it goes on).
+        event.preventDefault();
+        stepEraser(event.key === "]");
+        return;
+      }
       if (plainKey && !event.shiftKey && event.key.toLowerCase() === "c") {
         // Scissors (C, Illustrator): click a line to cut it there. Shift+C stays Convert Anchor.
         event.preventDefault();
@@ -3327,7 +3435,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         colourActionsRef.current.fillStroke();
         return;
       }
-      if (event.key === "Escape" && !activeCharacterPart) setActiveTool((tool) => (tool === "scale" || tool === "rotate" || tool === "tone" || tool === "eyedropper" || tool === "bucket" || tool === "cut" || tool === "reflect" || tool === "zoom" || tool === "text" ? "select" : tool));
+      if (event.key === "Escape" && !activeCharacterPart && !document.querySelector(MODAL_DIALOG)) setActiveTool((tool) => (tool === "scale" || tool === "rotate" || tool === "tone" || tool === "eyedropper" || tool === "bucket" || tool === "cut" || tool === "erase" || tool === "reflect" || tool === "zoom" || tool === "text" ? "select" : tool));
 
       const commandOrControl = event.metaKey || event.ctrlKey;
       // Cmd/Ctrl+S save (.cb), Shift = Save As; Cmd/Ctrl+O open a .cb — also while typing.
@@ -4315,15 +4423,21 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mutate, playhead]);
 
-  /** Scissors (C): drawing `id`'s path cut on `segment` at `t`. A closed path opens there; an open one becomes two drawings that meet
-   *  there, the second just above the first on the same layer (Illustrator), each then moved on its own. One undo step. */
-  const cutDrawingAt = useCallback((id: string, pathIndex: number, segment: number, t: number) => {
+  /**
+   * Scissors (C): drawing `id`'s path cut on `segment` at `t`, whatever is selected. A closed path opens there; an open one comes apart (Illustrator):
+   * the part cut off (between two cuts, else the shorter side) becomes a drawing of its own just above the other, on the same layer, and is
+   * selected, so V, A, the arrows and Delete are for it alone. One undo step.
+   */
+  const cutDrawingAt = useCallback((id: string, pathIndex: number, segment: number, t: number, at: { x: number; y: number }) => {
     const item = draftRef.current?.objects.find((object) => object.id === id);
     const path = item?.paths?.[pathIndex];
     if (!item || !path) return;
     const pieces = cutPath(path, segment, t);
     if (pieces.length === 1 && pieces[0] === path) { showNotice("That is the end of the line: click somewhere along it to cut it."); return; }
-    const stamp = Date.now();
+    const stamp = Date.now(), apart = pieces.length > 1, off = apart ? cutOff(pieces) : 0, pieceId = `${String(id).split("-cut-")[0]}-cut-${stamp}`;
+    /** No arrowhead on an end made by a cut. */
+    const ends = (one: DrawPath) => ({ ...(one.cutStart ? { arrowStart: undefined } : {}), ...(one.cutEnd ? { arrowEnd: undefined } : {}) });
+    const alone = (item.paths?.length ?? 0) === 1;
     mutate((data) => {
       const index = data.objects.findIndex((object) => object.id === id);
       const target = data.objects[index];
@@ -4331,15 +4445,21 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       // Its points were edited: no longer a Shapes-tool shape.
       const shared: EditorObject = { ...target, ...plainShape };
       // The two pieces share the layer row (a fresh one when the drawing had a row of its own).
-      if (pieces.length > 1 && !shared.layer) { shared.layer = `layer-${stamp.toString(36)}`; shared.layerName = target.name || "Drawing"; }
-      data.objects[index] = recentre({ ...shared, paths: target.paths.map((p, i) => (i === pathIndex ? pieces[0] : p)) });
-      if (pieces.length < 2) return;
-      const piece = recentre({ ...clone(shared), id: `${String(id).split("-cut-")[0]}-cut-${stamp}`, name: `${target.name || "Drawing"} (cut)`, paths: [pieces[1]] });
+      if (apart && !shared.layer) { shared.layer = `layer-${stamp.toString(36)}`; shared.layerName = target.name || "Drawing"; }
+      const stays = pieces[apart ? 1 - off : 0];
+      data.objects[index] = recentre({ ...shared, ...(alone ? ends(stays) : {}), paths: target.paths.map((p, i) => (i === pathIndex ? stays : p)) });
+      if (!apart) return;
+      const piece = recentre({ ...clone(shared), ...ends(pieces[off]), id: pieceId, name: `${target.name || "Drawing"} (cut)`, paths: [pieces[off]] });
+      // On its own: not in the ⌘G group the other part stays in (unless that group is open; a symbol's drawings stay the symbol's).
+      if (!piece.symbolId) { delete piece.shapeGroup; if (piece.group !== enteredObjectGroup) delete piece.group; }
       data.objects.splice(index + 1, 0, piece);
     });
-    showNotice(pieces.length > 1 ? "Cut in two: move either piece with V or A." : "Cut open: the shape is now an open path.");
+    if (apart) pickAllPointsOf([pieceId]); else pickPointAt(id, at);
+    setSelection([apart ? pieceId : id]);
+    setActiveCharacterPart(null);
+    showNotice(apart ? "Cut out and selected: move it with V or A, or press Delete." : "Cut open there: cut it once more to take the part between out.");
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mutate]);
+  }, [mutate, enteredObjectGroup, setSelection]);
 
   /** Option+drag with Direct Selection (A): copies stay where the drawings are, just below them (the drag then changes the drawings). */
   const copyDrawingsInPlace = useCallback((ids: string[]) => {
@@ -4807,7 +4927,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // the selection hugs): X / Y are its registration point on the stage, W / H its size; size,
   // rotation and skew keep that point in place. A selected part shows its own move, size (% of the
   // part), rotation and skew, and turns around its own registration point.
-  useEffect(() => { if (activeTool === "select" || activeTool === "direct" || activeTool === "scale" || activeTool === "rotate" || activeTool === "reflect") setLastEditTool(activeTool); }, [activeTool]);
+  useEffect(() => { if (activeTool === "select" || activeTool === "direct" || activeTool === "scale" || activeTool === "rotate" || activeTool === "reflect" || activeTool === "erase") setLastEditTool(activeTool); }, [activeTool]);
   const layerState = (item: EditorObject) => {
     const position = item.type === "character" || (item.keyframes || []).length ? resolveCharacterTransformAtTime(item, playhead) : { x: Number(item.x || 0), y: Number(item.y || 0), rotation: Number(item.rotation || 0) };
     const orientation: Orientation = { rotation: Number(position.rotation || 0), skewX: Number(item.skewX || 0), skewY: Number(item.skewY || 0), flipX: Boolean(item.flipX) };
@@ -5408,7 +5528,35 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     return object?.type === "character" ? characterLibraryActions.find((item) => item.assetUrl === object.assetUrl) || null : null;
   };
   const rigCharacterOf = (objectId: string) => { const action = rigActionOf(objectId); return action ? characterLibraryCharacters.find((item) => item.actions.includes(action)) || null : null; };
+  /** Previous / Next in rigging mode: another pose of the character, shown only to name its parts (null: the pose placed on the scene). */
+  const [rigWalk, setRigWalk] = useState<{ actionId: string; target: NativeInPlace } | null>(null);
+  const [rigStepping, setRigStepping] = useState(false);
+  /** Scan library: what it found (nothing given yet), and what was given last (Undo takes it out again). */
+  const [rigScan, setRigScan] = useState<{ busy: boolean; from: string; rows: RigScanRow[] | null; gifts: PoseGift[] } | null>(null);
+  const [rigGiven, setRigGiven] = useState<PoseGift[] | null>(null);
+  const rigOnRef = useRef(rigOn);
+  rigOnRef.current = rigOn;
+  useEffect(() => { setRigWalk(null); setRigScan(null); setRigGiven(null); setRigStepping(false); }, [rigOn]);
+  // A pose shown by Previous / Next is not on the scene: ⌘Z must not undo the scene behind it.
+  useEffect(() => {
+    if (!rigWalk) return;
+    const press = (event: KeyboardEvent) => {
+      if (event.code !== "KeyZ" || !(event.metaKey || event.ctrlKey) || event.target instanceof HTMLInputElement) return;
+      event.preventDefault(); event.stopImmediatePropagation();
+    };
+    window.addEventListener("keydown", press, true);
+    return () => window.removeEventListener("keydown", press, true);
+  }, [rigWalk]);
+  // Anything but names changed on such a pose is not kept: the editor takes the pose as the file has it again.
+  const [rigWalkTurn, setRigWalkTurn] = useState(0);
+  const rigFixing = useRef(false);
+  const refuseWalkEdit = useCallback(() => {
+    setRigWalkTurn((n) => n + 1);
+    if (rigFixing.current) { rigFixing.current = false; return; }
+    showNotice("Only the names are kept here. To change this pose's animation, put it on the canvas and open it there.");
+  }, [showNotice]);
   const openRig = (objectId: string) => {
+    setRigWalk(null);
     setRigOn(objectId);
     if (symbolView?.objectId !== objectId) void enterSymbol(objectId);
   };
@@ -5497,6 +5645,22 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   };
   const startDrawnRigRef = useRef(startDrawnRig);
   startDrawnRigRef.current = startDrawnRig;
+  // While rigging, the character is shown in the middle of the canvas with the whole canvas in view; leaving brings back the zoom and place
+  // the canvas was seen at. (The character's own position, size and turn are never changed.)
+  const rigShowing = Boolean(drawnRig) || Boolean(rigOn && symbolView?.objectId === rigOn && nativeInPlace && nativeInPlace !== "checking");
+  const viewBeforeRig = useRef<{ zoom: number; x: number; y: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!rigShowing) return;
+    viewBeforeRig.current = stageViewRef.current?.getView?.() ?? null;
+    resetCanvasView();
+    return () => {
+      if (viewBeforeRig.current) stageViewRef.current?.setView?.(viewBeforeRig.current);
+      viewBeforeRig.current = null;
+    };
+  }, [rigShowing, resetCanvasView]);
+  /** The scene under rigging mode: without its characters and drawings (they would show through right behind the one in the middle; the one
+   *  being rigged is shown by the rigging screen). Backgrounds stay, faded. Only what the canvas shows: the scene itself is not changed. */
+  const stageData = useMemo(() => (draft && rigShowing ? { ...draft, objects: draft.objects.map((item) => ((item.type === "character" && (item.id !== rigOn || rigWalk)) || item.type === "drawing" ? { ...item, opacity: 0 } : item)) } : draft), [draft, rigShowing, rigOn, rigWalk]);
   const renameDrawn = (list: Array<{ unit: DrawnUnit; name: string }>) => {
     mutate((data) => {
       for (const { unit, name } of list) for (const item of data.objects) {
@@ -5505,19 +5669,83 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     });
   };
   const nativeRigOf = (objectId: string) => {
-    const character = rigCharacterOf(objectId), action = rigActionOf(objectId);
-    if (!character || !action || character.origin !== "custom" || !character.libraryPackageId) return null;
+    const character = rigCharacterOf(objectId), placed = rigActionOf(objectId);
+    if (!character || !placed || character.origin !== "custom" || !character.libraryPackageId) return null;
     const packageId = character.libraryPackageId;
+    const action = (rigOn === objectId && rigWalk && character.actions.find((item) => item.id === rigWalk.actionId)) || placed;
+    const namesFor = (id: string) => rigTyped[id]?.rigNames || character.rig?.poses?.[id]?.names || NO_RIG_NAMES;
+    // The poses with a number in the name code (one added since then gets it when the code is saved again).
+    const poses = character.actions.filter((item) => endingOf(character.rig, item.id));
+    const at = poses.indexOf(action);
+    // A pose picked in the library (AssetPanel).
+    const pick = async (actionId: string) => {
+      const next = character.actions.find((item) => item.id === actionId);
+      if (!next || next === action || rigStepping) return;
+      if (!poses.includes(next)) { showNotice(`${next.actionName} has no number in the name code yet: click the character's name at the top and save the code again.`); return; }
+      setRigScan(null);
+      if (next === placed) { setRigWalk(null); return; }
+      setRigStepping(true);
+      const source = await resolvePoseSource(next.assetUrl);
+      if (rigOnRef.current !== objectId) return;
+      setRigStepping(false);
+      if (!source) { showNotice(`${next.actionName} can't be rigged: no Animate file (.fla) was found.`); return; }
+      setRigWalk({ actionId: next.id, target: { objectId, flaUrl: source.flaUrl, item: source.item, js: source.js, poseName: next.actionName } });
+    };
+    const step = async (by: 1 | -1) => {
+      setRigScan(null);
+      setRigStepping(true);
+      const missing: string[] = [];
+      for (let n = 1; n < poses.length; n += 1) {
+        const next = poses[(at + by * n + poses.length * n) % poses.length];
+        const source = next === placed ? null : await resolvePoseSource(next.assetUrl);
+        if (rigOnRef.current !== objectId) return;
+        if (next !== placed && !source) { missing.push(next.actionName); continue; }
+        setRigWalk(source ? { actionId: next.id, target: { objectId, flaUrl: source.flaUrl, item: source.item, js: source.js, poseName: next.actionName } } : null);
+        break;
+      }
+      setRigStepping(false);
+      if (missing.length) showNotice(`${missing.join(", ")} ${missing.length === 1 ? "was" : "were"} passed over: no Animate file (.fla) was found.`);
+    };
+    const scan = async () => {
+      if (!Object.values(namesFor(action.id)).some((parts) => Object.keys(parts).length)) { showNotice("Name the parts of this pose first (Auto Name, or click a part): Scan library then gives the same names to the other poses."); return; }
+      setRigScan({ busy: true, from: action.actionName, rows: null, gifts: [] });
+      try {
+        const found = await scanPoses(poses, action.id, namesFor);
+        if (rigOnRef.current === objectId) setRigScan((now) => (now?.busy ? { busy: false, from: action.actionName, ...found } : now));
+      } catch (cause) {
+        setRigScan(null);
+        showNotice(`The library could not be scanned: ${cause instanceof Error ? cause.message : "no connection"}`, "error");
+      }
+    };
+    const applyScan = () => {
+      for (const gift of rigScan?.gifts || []) saveRigNames(packageId, character.id, gift.actionId, { rigNames: withNames(namesFor(gift.actionId), gift.add) });
+      setRigGiven(rigScan?.gifts.length ? rigScan.gifts : null);
+      setRigScan(null);
+    };
+    const undoScan = () => {
+      for (const gift of rigGiven || []) saveRigNames(packageId, character.id, gift.actionId, { rigNames: withoutNames(namesFor(gift.actionId), gift.add) });
+      setRigGiven(null);
+      showNotice("The names Scan library gave were taken out again");
+    };
     return {
+      library: { characterId: character.id, actionId: action.id, onPose: (actionId: string) => void pick(actionId) },
+      passing: action !== placed,
+      walk: poses.length > 1 && at >= 0 ? { index: at, count: poses.length, busy: rigStepping, onStep: (by: 1 | -1) => void step(by) } : null,
+      scan: poses.length > 1 && at >= 0 ? {
+        busy: Boolean(rigScan?.busy), from: rigScan?.from || "", rows: rigScan?.rows || null,
+        done: rigGiven ? { names: rigGiven.reduce((sum, gift) => sum + gift.add.length, 0), poses: rigGiven.length } : null,
+        onScan: () => void scan(), onApply: applyScan, onCancel: () => setRigScan(null), onUndo: undoScan,
+      } : null,
       on: rigOn === objectId, ending: endingOf(character.rig, action.id), title: character.name,
-      names: rigTyped[action.id]?.rigNames || character.rig?.poses?.[action.id]?.names || NO_RIG_NAMES,
+      names: namesFor(action.id),
       removed: rigTyped[action.id]?.rigRemoved || character.rig?.poses?.[action.id]?.removed,
-      learned: Object.entries(character.rig?.poses || {}).filter(([id]) => id !== action.id).map(([id, pose]) => rigTyped[id]?.rigNames || pose.names || NO_RIG_NAMES),
-      onNames: (names: RigNames) => saveRigNames(packageId, character.id, action.id, { rigNames: names }),
+      learned: Object.entries(character.rig?.poses || {}).filter(([id]) => id !== action.id).map(([id]) => namesFor(id)),
+      onNames: (names: RigNames) => { setRigScan(null); saveRigNames(packageId, character.id, action.id, { rigNames: names }); },
       onRemoved: (removed: string[]) => saveRigNames(packageId, character.id, action.id, { rigRemoved: removed }),
       onFixes: async (flaUrl: string, fixes: PartFix[]) => {
         try {
           await api.setCharacterFixes(packageId, flaUrl, fixes);
+          rigFixing.current = Boolean(rigWalk);
           // The library's pose pictures show the old drawing: they are drawn again.
           forgetPoseDrawings();
           void refreshCharacterLibrary();
@@ -6468,6 +6696,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
           showNotice(`${rule.target === "fill" ? "Fill" : "Line"} ${rule.from} → ${rule.to} in this part only.`);
         } }
     : activeTool === "cut" ? { kind: "cut" }
+    : activeTool === "erase" ? { kind: "erase", mode: eraseMode, size: eraserOnScreen }
     : null;
   symbolDuplicateRef.current = () => {
     if (nativePoseOpen) return false; // a native pose open in place: its editor takes these keys
@@ -7486,6 +7715,12 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         // Paint Bucket + Return = its options.
         event.preventDefault();
         if (!event.repeat) setBucketOptionsOpen(true);
+        return;
+      }
+      if (event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.altKey && activeToolRef.current === "erase") {
+        // Eraser + Return = its options.
+        event.preventDefault();
+        if (!event.repeat) setEraserOptionsOpen(true);
         return;
       }
       if (event.key === "Enter" && activeToolRef.current === "pen") return; // the Pen tool ends its path with Return
@@ -8612,9 +8847,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               { id: "new", label: "New file", shortcut: transformShortcut === "⌘T" ? "⌘ N" : "⌥ ⌘ N", icon: <NewFileIcon />, title: "Start a new project", onSelect: newFile },
             ]} />
           <ToolGroup label="Edit" panelTitle="Edit" panelClassName="cb-edit-flyout cb-vflyout" openOnClick
-            icon={lastEditTool === "scale" ? <ScaleIcon /> : lastEditTool === "rotate" ? <RotateIcon /> : lastEditTool === "reflect" ? <ReflectIcon /> : lastEditTool === "direct" ? <DirectSelectIcon /> : <SelectIcon />}
+            icon={lastEditTool === "scale" ? <ScaleIcon /> : lastEditTool === "rotate" ? <RotateIcon /> : lastEditTool === "reflect" ? <ReflectIcon /> : lastEditTool === "erase" ? <EraserIcon /> : lastEditTool === "direct" ? <DirectSelectIcon /> : <SelectIcon />}
             active={railHighlight === "edit"} onPress={() => setRailHighlight("edit")}
-            title={lastEditTool === "direct" ? "Direct Selection (A): click a point or segment of a drawn path to edit it, drag to move points, handles and segments; a marquee picks points" : lastEditTool === "scale" ? "Scale tool (S), then Enter for the Scale dialog" : lastEditTool === "rotate" ? "Rotate tool (R): drag to turn the selection; Enter for the Rotate dialog" : lastEditTool === "reflect" ? "Reflect tool (O), then Enter for the Reflect dialog" : "Selection tool (V): click to select (Shift+click adds), drag to move; handles scale, rotate, stretch and skew"}
+            title={lastEditTool === "direct" ? "Direct Selection (A): click a point or segment of a drawn path to edit it, drag to move points, handles and segments; a marquee picks points" : lastEditTool === "scale" ? "Scale tool (S), then Enter for the Scale dialog" : lastEditTool === "rotate" ? "Rotate tool (R): drag to turn the selection; Enter for the Rotate dialog" : lastEditTool === "erase" ? "Eraser tool (E): drag over drawings to erase them; [ and ] change its size; Enter for its options" : lastEditTool === "reflect" ? "Reflect tool (O), then Enter for the Reflect dialog" : "Selection tool (V): click to select (Shift+click adds), drag to move; handles scale, rotate, stretch and skew"}
             onPrimary={() => setActiveTool(lastEditTool)}
             items={[
               // One dark box: Transform while its panel is open, else the current tool.
@@ -8624,6 +8859,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               { id: "scale", label: "Scale", shortcut: "S", icon: <ScaleIcon />, active: !transformOpen && activeTool === "scale", title: "Scale tool (S): drag to scale; Enter for the Scale dialog", onSelect: () => setActiveTool("scale") },
               { id: "rotate", label: "Rotate", shortcut: "R", icon: <RotateIcon />, active: !transformOpen && activeTool === "rotate", title: "Rotate tool (R): drag to turn; Enter for the Rotate dialog", onSelect: () => setActiveTool("rotate") },
               { id: "reflect", label: "Reflect", shortcut: "O", icon: <ReflectIcon />, active: !transformOpen && activeTool === "reflect", title: "Reflect tool (O): Enter for the Reflect dialog", onSelect: () => setActiveTool("reflect") },
+              { id: "erase", label: "Eraser tool", shortcut: "E", icon: <EraserIcon />, active: !transformOpen && activeTool === "erase", title: "Eraser tool (E): drag over drawings to erase them (drawings selected: only those). [ makes it smaller, ] bigger. Double-click, or E then Return, to choose fills, lines or both", onSelect: () => setActiveTool("erase"), onDoubleClick: () => setEraserOptionsOpen(true) },
             ]} />
           <ToolGroup label="Text" icon={<TextIcon />} active={railHighlight === "text"} onPress={() => setRailHighlight("text")} buttonRef={textRailRef}
             title="Text tool (T): click the canvas to type; double-click, hold, or T then Return, for the Text panel"
@@ -8682,6 +8918,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             dash={drawDash} onDash={(patch) => applyDrawStroke({ dash: patch })} onJoin={() => joinStrokesRef.current()} onExpand={() => openExpandRef.current()} />
         )}
         {bucketOptionsOpen && <PaintBucketDialog initial={bucketWithin} onCancel={() => setBucketOptionsOpen(false)} onDone={(within) => { setBucketOptionsOpen(false); saveBucketWithin(within); }} />}
+        {eraserOptionsOpen && <EraserDialog initial={eraseMode} onCancel={() => setEraserOptionsOpen(false)} onDone={(mode) => { setEraserOptionsOpen(false); saveEraseMode(mode); }} />}
+        {activeTool === "erase" && <EraserCursor size={eraserOnScreen} />}
         {dropperOptionsOpen && (
           <EyedropperOptionsDialog initial={dropperPrefs} onCancel={() => setDropperOptionsOpen(false)}
             onDone={(prefs) => { setDropperOptionsOpen(false); saveDropperPrefs(prefs); }}
@@ -8995,17 +9233,17 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               </div>
             )}
             <StageCanvas
-              data={draft}
+              data={erasing || stageData || draft}
               width={project.width}
               height={project.height}
-              selectedObjectId={selectedObjectId}
-              selectedObjectIds={selectedObjectIds}
+              selectedObjectId={drawnRig ? null : selectedObjectId}
+              selectedObjectIds={drawnRig ? NO_IDS : selectedObjectIds}
               // Inside a pose the onion skin is the pose's own (its keyframes, drawn by the pose editor), as Animate skins the timeline being edited.
               onionSkin={symbolView ? null : onionSkin}
               posePainter={posePainter && symbolView?.objectId === posePainter.objectId ? posePainter : null}
               engineRedrawRef={engineRedrawRef}
               onSelectionChange={changeSelectionFromCanvas}
-              directSelect={activeTool === "direct"}
+              directSelect={activeTool === "direct" || activeTool === "cut"}
               selectionBox={activeTool === "scale" || activeTool === "reflect" ? "pivot" : !(activeTool === "eyedropper" || activeTool === "tone" || activeTool === "bone" || activeTool === "import" || activeTool === "text" || activeTool === "zoom")}
               toolMode={activeTool === "scale" ? "scale" : activeTool === "zoom" ? "zoom" : activeTool === "text" ? "text" : "transform"}
               editingText={editingText}
@@ -9056,10 +9294,15 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               rotateTool={activeTool === "rotate"}
               transformPointTool={activeTool === "rotate" || activeTool === "scale" || activeTool === "reflect" ? activeTool : null}
               onCutPath={activeTool === "cut" ? cutDrawingAt : null}
+              onCutMiss={(x, y) => {
+                const under = dropperSourceAt(x, y);
+                showNotice(under?.type === "character" && !symbolView ? `Open ${nameOf(under)} first (Select tool V, then double-click it) to cut inside it.` : "Click on a drawn line or the edge of a shape to cut it there.");
+              }}
+              onErase={activeTool === "erase" ? startErasing : null}
               onTransformPointDialog={() => { const tool = activeToolRef.current; if (tool === "rotate" || tool === "scale" || tool === "reflect") openTransformDialogRef.current(tool); }}
               transformAccessRef={transformAccessRef}
               layerGeometryRef={layerGeometryRef}
-              blockDoubleClick={sceneColourTool || boxPicking || Boolean(frPicking)}
+              blockDoubleClick={activeTool === "erase" || sceneColourTool || boxPicking || Boolean(frPicking)}
               symbolView={stageSymbolView}
               characterIsolated={characterIsolated && selected?.type === "character"}
               onTogglePartSelection={togglePartSelection}
@@ -9099,7 +9342,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               onColorPick={handleStageColorPress}
               onCharacterPartsReady={setCharacterPartsReady}
               zoom={canvasZoom}
-              viewStorageKey={canvasViewKey(projectId)}
+              // (The view while rigging is not the one to come back to after a refresh.)
+              viewStorageKey={rigShowing ? undefined : canvasViewKey(projectId)}
               onZoomChange={(value) => setCanvasZoom(clampCanvasZoom(value))}
               onFitScaleChange={setCanvasFitScale}
               viewResetRevision={canvasViewResetRevision}
@@ -9147,17 +9391,19 @@ export default function EditorShell({ projectId }: { projectId: string }) {
           {symbolView && nativeInPlace ? (() => {
             const object = draft.objects.find((item) => item.id === symbolView.objectId);
             if (nativeInPlace === "checking") return <div className="cb-native-timeline-host" data-testid="native-checking" style={{ display: "grid", placeItems: "center", color: "#888", font: "12px system-ui" }}>Opening the pose…</div>;
-            const target = nativeInPlace;
+            // Previous / Next in rigging mode: another pose of the character, only to name its parts (nothing of it is saved on the scene).
+            const walk = rigOn === nativeInPlace.objectId ? rigWalk : null;
+            const target = walk?.target || nativeInPlace;
             return (
               <div ref={setNativeTimelineHost} className="cb-native-timeline-host" data-testid="native-timeline-host" style={{ minHeight: 0, overflow: "hidden" }}>
                 {nativeStageHost && nativeTimelineHost && object && (
-                  <NativePoseInPlace key={`${target.objectId}|${target.js}`}
+                  <NativePoseInPlace key={walk ? `rig|${walk.actionId}` : `${target.objectId}|${target.js}`}
                     flaUrl={target.flaUrl} item={target.item} poseName={target.poseName} js={target.js}
-                    initial={object.nativePose?.[target.js]} colours={object.colorReplacements}
-                    history={{ turn: historyTurn, undo, redo }}
-                    onDrawn={() => setNativeDrawnKey(`${target.objectId}|${target.js}`)}
+                    initial={walk ? null : object.nativePose?.[target.js]} colours={object.colorReplacements}
+                    history={walk ? { turn: rigWalkTurn, undo: () => undefined, redo: () => undefined } : { turn: historyTurn, undo, redo }}
+                    onDrawn={walk ? undefined : () => setNativeDrawnKey(`${target.objectId}|${target.js}`)}
                     enginePaint={enginePaintFor(target.objectId)}
-                    legacy={object.symbolKeys || object.symbolEases || object.symbolValues || object.symbolLayers ? { keys: object.symbolKeys, eases: object.symbolEases, values: object.symbolValues, layers: object.symbolLayers } : undefined}
+                    legacy={walk ? undefined : object.symbolKeys || object.symbolEases || object.symbolValues || object.symbolLayers ? { keys: object.symbolKeys, eases: object.symbolEases, values: object.symbolValues, layers: object.symbolLayers } : undefined}
                     uploadPicture={async (file) => (await storePicture(file)).url} acceptPictures={acceptPictures}
                     pictureSize={(width, height) => {
                       const a = stageViewRef.current?.toWorld?.(0, 0), b = stageViewRef.current?.toWorld?.(100, 0);
@@ -9166,9 +9412,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                     hosts={{ stage: nativeStageHost, timeline: nativeTimelineHost }}
                     crumbs={[scene.name || "Scene", object.name || "Character"]}
                     onStepOut={() => setSymbolView(null)}
-                    onSave={(edits) => saveNativePose(target, edits)}
+                    onSave={walk ? refuseWalkEdit : (edits) => saveNativePose(target, edits)}
                     transformRef={nativeTransformRef}
-                    onItemsRenamed={(renames) => renameColourScopes(target.objectId, renames)}
+                    onItemsRenamed={walk ? undefined : (renames) => renameColourScopes(target.objectId, renames)}
                     colourPick={sceneColourTool || frPicking || boxPicking ? handleStageColorPress : null}
                     onColourFrame={(frame) => { nativeColourRef.current = frame ? { objectId: target.objectId, frame } : null; }}
                     onScope={setNativeScope}
@@ -9179,6 +9425,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                     onNotice={showNotice}
                     placement={() => {
                       const box = document.querySelector<HTMLElement>(`.cb-stage-character[data-editor-object-id="${CSS.escape(target.objectId)}"]`);
+                      if (walk) return box ? { box, fit: null } : null;
                       return box ? { box, fit: playerFitOf(frameAccessRef.current?.(target.objectId, true)) ?? draftRef.current?.objects.find((item) => item.id === target.objectId)?.nativePoseFit ?? engineFitRef.current?.(target.objectId) ?? null } : null;
                     }}
                     onViewZoom={(factor, x, y) => stageViewRef.current?.zoomAt(factor, x, y)}
@@ -9189,7 +9436,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                     stageTool={nativeStageTool}
                     playToggle={nativePlayToggle}
                     rig={nativeRigOf(target.objectId)}
-                    startAt={{ seekMs: resolveSourceSeekMs(object, playhead), loop: object.loopMode === "loop" }}
+                    startAt={walk ? undefined : { seekMs: resolveSourceSeekMs(object, playhead), loop: object.loopMode === "loop" }}
                   />
                 )}
               </div>
@@ -9344,6 +9591,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
           />
         ) : (
           <AssetPanel
+            rigging={rigShowing && rigOn ? nativeRigOf(rigOn)?.library : null}
             onEditPose={(characterId, actionId) => { setPlaying(false); setPoseEditorFor({ characterId, actionId }); }}
             onAddReferenceCharacter={addReferenceBrowserCharacter}
             selectedReferenceCharacterId={referenceCharacterId}

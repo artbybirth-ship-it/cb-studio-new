@@ -3,7 +3,7 @@ export const AI_BLUE = "#4f80ff";
 
 // ---- Illustrator's tool cursors, drawn from its screenshots: the pen nib (tip = the hot spot) with a sign beside it,
 // the pencil, and the black arrow shown over a point or handle that a drag moves.
-export type CursorKind = "direct" | "direct-point" | "direct-path" | "direct-fill" | "direct-copy" | "pen" | "pen-new" | "pen-close" | "pen-add" | "pen-delete" | "pen-convert" | "pen-continue" | "pencil-new" | "pencil" | "smooth" | "arrow" | "crosshair";
+export type CursorKind = "direct" | "direct-point" | "direct-path" | "direct-fill" | "direct-copy" | "pen" | "pen-new" | "pen-close" | "pen-add" | "pen-delete" | "pen-convert" | "pen-continue" | "pencil-new" | "pencil" | "smooth" | "arrow" | "scissors" | "crosshair";
 const halo = `stroke="#fff" stroke-width="1.2" paint-order="stroke" stroke-linejoin="round"`;
 const SIGNS: Record<string, string> = {
   new: `<g stroke="#fff" stroke-width="3.2" stroke-linecap="round"><path d="M0 -3.3V3.3M-2.9 -1.65L2.9 1.65M-2.9 1.65L2.9 -1.65"/></g><g stroke="#000" stroke-width="1.5" stroke-linecap="round"><path d="M0 -3.3V3.3M-2.9 -1.65L2.9 1.65M-2.9 1.65L2.9 -1.65"/></g>`,
@@ -28,6 +28,10 @@ const POINT_MARK = `<rect x="13.38" y="14.19" width="4.11" height="4.11" fill="#
 const COPY_ARROWS = `<path fill="#fff" d="M8.67,17.46c-.15,0-.31-.02-.46-.05-.93-.2-1.59-.98-1.65-1.93l-.63-11.24c-.05-.84.41-1.62,1.16-1.99.76-.38,1.66-.27,2.3.28l8.55,7.31c.73.62.95,1.61.54,2.48-.4.86-1.3,1.34-2.24,1.18l-3.82-.63c-.15-.03-.28-.03-.36-.02l-1.52,3.42C10.15,17.03,9.44,17.46,8.67,17.46Z"/><path fill="#d1d1d1" stroke="#000" stroke-width=".5" stroke-miterlimit="10" d="M16.4,12.52l-3.81-.64c-.93-.17-1.14-.05-1.36.37l-1.6,3.62c-.52.99-2.01.66-2.07-.45l-.63-11.23c-.05-.97,1.08-1.53,1.81-.9l8.55,7.31C18.14,11.32,17.5,12.7,16.4,12.52Z"/><path fill="#fff" d="M4.9,17.97c-.15,0-.3-.01-.46-.05-.93-.2-1.59-.98-1.64-1.93l-.63-11.23c-.05-.84.4-1.62,1.16-2,.75-.37,1.65-.26,2.29.29l8.56,7.3c.72.62.94,1.62.54,2.48-.41.87-1.31,1.34-2.25,1.19l-3.81-.64c-.16-.02-.29-.02-.37-.01l-1.51,3.42C6.38,17.55,5.67,17.97,4.9,17.97Z"/><path fill="#000" stroke="#000" stroke-width=".5" stroke-miterlimit="10" d="M12.63,13.03l-3.81-.63c-.92-.17-1.13-.05-1.36.36l-1.6,3.63c-.52.98-2,.66-2.07-.46l-.63-11.23c-.05-.96,1.08-1.52,1.81-.89l8.56,7.3C14.37,11.84,13.73,13.21,12.63,13.03Z"/>`;
 const artCursor = (body: string, x: number, y: number) =>
   `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 20 20">${body}</svg>`)}") ${x} ${y}, default`;
+// Scissors (C): the Eraser's pointer (components/EraserCursor.tsx, the user's design) without its circle, as it has no size: a cross and a
+// dot at the spot that is cut, black with a soft white edge.
+const CROSS = "M0,-6.67V-2.29M0,2.29V6.67M-6.67,0H-2.29M2.29,0H6.67";
+const CUT_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="19" height="19" viewBox="-9.5 -9.5 19 19"><path d="${CROSS}" stroke="#fff" stroke-opacity=".75" stroke-width="1.8"/><path d="${CROSS}" stroke="#000" stroke-width=".9"/><circle r="1.2" fill="#fff" fill-opacity=".75"/><circle r=".6"/></svg>`)}") 9 9, crosshair`;
 export const CURSORS: Record<CursorKind, string> = {
   direct: artCursor(WHITE_ARROW, 2, 3),
   "direct-point": artCursor(WHITE_ARROW + POINT_MARK, 2, 3),
@@ -46,6 +50,7 @@ export const CURSORS: Record<CursorKind, string> = {
   // Illustrator's Smooth tool (Alt with the Pencil or the Brush): the pencil with a small wave beside it.
   smooth: svgCursor(PENCIL + `<g transform="translate(19 18)"><path d="M-4.5 0.5C-3 -2.5 -1.5 -2.5 0 0.5S3 3.5 4.5 0.5" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/><path d="M-4.5 0.5C-3 -2.5 -1.5 -2.5 0 0.5S3 3.5 4.5 0.5" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round"/></g>`, 2, 22),
   arrow: svgCursor(ARROW, 1, 1),
+  scissors: CUT_CURSOR,
   crosshair: "crosshair",
 };
 

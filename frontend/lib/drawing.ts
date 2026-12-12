@@ -1269,11 +1269,26 @@ export const cutPath = (path: DrawPath, index: number, t: number): DrawPath[] =>
     const run = [...anchors.slice(at), ...anchors.slice(0, at + 1)];
     run[0] = startOpen(run[0]);
     run[run.length - 1] = endOpen(run[run.length - 1]);
-    return [{ ...list, anchors: run, closed: false }];
+    return [{ ...list, anchors: run, closed: false, cutStart: true, cutEnd: true }];
   }
   if (at <= 0 || at >= anchors.length - 1) return [path];
   const first = anchors.slice(0, at + 1), second = anchors.slice(at);
   first[first.length - 1] = endOpen(first[first.length - 1]);
   second[0] = startOpen(second[0]);
-  return [{ ...list, anchors: first, closed: false }, { ...list, anchors: second, closed: false }];
+  return [{ ...list, anchors: first, closed: false, cutEnd: true }, { ...list, anchors: second, closed: false, cutStart: true }];
+};
+/** Which of the two paths a cut made (cutPath) is the part cut off: the one between two cuts when only one is, else the shorter. */
+export const cutOff = ([first, second]: DrawPath[]): 0 | 1 => {
+  const between = (path: DrawPath) => Boolean(path.cutStart && path.cutEnd);
+  if (between(first) !== between(second)) return between(first) ? 0 : 1;
+  const long = (path: DrawPath) => {
+    let sum = 0;
+    for (let i = 1; i < path.anchors.length; i += 1) {
+      const a = path.anchors[i - 1], b = path.anchors[i];
+      let px = a.x, py = a.y;
+      for (let k = 1; k <= 16; k += 1) { const t = k / 16, u = 1 - t, x = u * u * u * a.x + 3 * u * u * t * a.outX + 3 * u * t * t * b.inX + t * t * t * b.x, y = u * u * u * a.y + 3 * u * u * t * a.outY + 3 * u * t * t * b.inY + t * t * t * b.y; sum += Math.hypot(x - px, y - py); px = x; py = y; }
+    }
+    return sum;
+  };
+  return long(first) <= long(second) ? 0 : 1;
 };

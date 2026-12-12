@@ -95,6 +95,51 @@ export function pairsOf(boxes: PartBox[]): Map<number, { other: number; sure: bo
   return out;
 }
 
+/**
+ * Rigging mode shows a character in the middle of the canvas, as big as fits (with a margin), whatever its place, size and turn on the scene:
+ * the box its drawing fills -> the page's rectangle, as a scale and a move (point × s + x / y). Only how it is shown: nothing of it is saved.
+ */
+export function centredIn(box: PartBox, page: PartBox): { s: number; x: number; y: number } {
+  const FILL = 0.84;
+  const w = Math.max(1e-6, box.x1 - box.x0), h = Math.max(1e-6, box.y1 - box.y0);
+  const s = Math.min(((page.x1 - page.x0) * FILL) / w, ((page.y1 - page.y0) * FILL) / h);
+  return { s, x: (page.x0 + page.x1) / 2 - ((box.x0 + box.x1) / 2) * s, y: (page.y0 + page.y1) / 2 - ((box.y0 + box.y1) / 2) * s };
+}
+
+// ---------- what is inside a left part and inside its right one
+/** A symbol inside an arm or a leg: where it is in it (PartSpot), its place in its symbol, and its name. */
+export type InnerPart = { spot: { x: number; y: number; w: number; h: number }; place: string; name: string };
+/**
+ * Which symbol inside one side's part is which inside the other side's ("right sleeve design" and "left sleeve design"): those already
+ * named for it, then the most alike by where they are and how big, whether the two sides are drawn as mirror images or the same way round.
+ * `sure`: clearly the one; else the user is asked.
+ */
+export function matchInner(a: InnerPart[], b: InnerPart[]): Map<number, { other: number; sure: boolean }> {
+  const out = new Map<number, { other: number; sure: boolean }>(), used = new Set<number>();
+  a.forEach((part, i) => {
+    const other = oppositeName(part.name)?.toLowerCase(), j = other ? b.findIndex((one, k) => !used.has(k) && one.name.toLowerCase() === other) : -1;
+    if (j >= 0) { out.set(i, { other: j, sure: true }); used.add(j); }
+  });
+  const cost = (p: InnerPart, q: InnerPart, flip: number) => Math.hypot(p.spot.x - q.spot.x * flip, p.spot.y - q.spot.y)
+    + 0.4 * Math.abs(Math.log(Math.max(p.spot.w, p.spot.h, 1e-3) / Math.max(q.spot.w, q.spot.h, 1e-3)));
+  const free = a.map((_, i) => i).filter((i) => !out.has(i)), left = b.map((_, j) => j).filter((j) => !used.has(j));
+  if (!free.length || !left.length) return out;
+  // Mirrored or not: the way that makes them most alike (over all of both sides).
+  const total = (flip: number) => a.reduce((sum, p) => sum + Math.min(...b.map((q) => cost(p, q, flip))), 0);
+  const flip = total(-1) <= total(1) ? -1 : 1;
+  const all = free.flatMap((i) => left.map((j) => ({ i, j, c: cost(a[i], b[j], flip) }))).sort((m, n) => m.c - n.c);
+  for (const { i, j, c } of all) {
+    if (c > 0.6) break;
+    if (out.has(i) || used.has(j)) continue;
+    // Nothing else comes near being it; or the file has it on the same layer too.
+    const rival = Math.min(Infinity, ...all.filter((one) => (one.i === i) !== (one.j === j)).map((one) => one.c));
+    const sure = c <= 0.3 && (rival - c >= 0.12 || (a[i].place === b[j].place && rival > c));
+    out.set(i, { other: j, sure });
+    used.add(j);
+  }
+  return out;
+}
+
 // ---------- the parts and their names
 /** What Illustrator leaves when artwork is pasted in ("<Path>", "<Group>", "<Compound Path>", "<Clip Group>"): drawing, not parts. */
 export const isPathItem = (item: string) => /^<(path|group|compound path|clip group)>/i.test((item.split("/").pop() || item).trim());
@@ -473,14 +518,14 @@ export function withMovedPoses<T>(data: T, characters: Html5CharacterLibraryChar
 
 // ---------- Auto name: the whole pose at once
 /** Each part's place in `symbol` and what it holds (at any frame; the first one when a layer swaps symbols), with its layer's name in the file. */
-function placesIn(timelineOf: (item: string) => Timeline | undefined, symbol: string): Array<{ place: string; item: string; layerName: string }> {
-  const timeline = timelineOf(symbol), out = new Map<string, { place: string; item: string; layerName: string }>();
+function placesIn(timelineOf: (item: string) => Timeline | undefined, symbol: string): Array<{ place: string; item: string; layerName: string; /** The first frame it shows at. */ frame: number }> {
+  const timeline = timelineOf(symbol), out = new Map<string, { place: string; item: string; layerName: string; frame: number }>();
   timeline?.layers.forEach((layer, li) => {
     if (layer.type === "folder" || layer.type === "guide") return;
     for (const key of layer.frames) key.elements.forEach((el, e) => {
       if (el.k !== "instance" || !isPartHere(el)) return;
       const place = placeKey(timeline.layers, li, e);
-      if (!out.has(place)) out.set(place, { place, item: el.item, layerName: layer.fileName ?? layer.name });
+      if (!out.has(place)) out.set(place, { place, item: el.item, layerName: layer.fileName ?? layer.name, frame: key.i });
     });
   });
   return [...out.values()];
@@ -598,6 +643,88 @@ export function autoNamePose(timelineOf: (item: string) => Timeline | undefined,
     named += 1;
   }
   return { names: out, named, left };
+}
+
+// ---------- Scan library: one pose's names given to the same parts of the character's other poses
+/** A pose's own parts that show at some frame (what Auto rig puts tags on), each place once. */
+export function posePartsOf(timelineOf: (item: string) => Timeline | undefined, pose: string): string[] {
+  const timeline = timelineOf(pose);
+  if (!timeline) return [];
+  const starts = new Set(timeline.layers.flatMap((layer) => layer.frames.map((key) => key.i)));
+  return [...new Set([...starts].flatMap((frame) => partsAt(timeline, frame).map((part) => part.place)))];
+}
+/** How many of a pose's own parts there are, and how many still have no name. */
+export function partsLeft(timelineOf: (item: string) => Timeline | undefined, pose: string, names: RigNames): { parts: number; left: number } {
+  const places = posePartsOf(timelineOf, pose);
+  return { parts: places.length, left: places.filter((place) => !names[pose]?.[place]).length };
+}
+
+export type NameAt = { symbol: string; place: string; name: string };
+/** Where a part is in what holds it, as it first shows: its middle from the middle of the whole, and its size, all as a share of the whole's longer side. */
+export type PartSpot = { x: number; y: number; w: number; h: number };
+/** Two poses' parts at about the same place and of about the same size (a walking leg still is; a shoe is not where the torso was). */
+export const sameSpot = (a: PartSpot, b: PartSpot): boolean => {
+  const near = (m: number, n: number) => Math.max(m, n) / Math.max(1e-6, Math.min(m, n));
+  return Math.hypot(a.x - b.x, a.y - b.y) <= SPOT_FAR && near(Math.max(a.w, a.h), Math.max(b.w, b.h)) <= SPOT_SIZE;
+};
+const SPOT_FAR = 0.1, SPOT_SIZE = 1.5;
+
+/**
+ * The names of the pose `from` for the same parts of the pose `to` (of the same .fla). Only sure ones: a part is the same when its layer's
+ * name in the file and its symbol ("Symbol 14", whatever its "copy") both say so and neither says anything else, and it is at the same
+ * place (`spots`: in a side view the same numbers may be other parts). What is inside a part is only compared with what is inside the same
+ * part. A name already there is never changed, and no name is given twice in a pose: `clashes` are the names another part of `to` has
+ * already. (Symbol numbers mean nothing between different files.)
+ */
+export function sameParts(timelineOf: (item: string) => Timeline | undefined, from: { pose: string; names: RigNames }, to: { pose: string; names: RigNames }, spots: (symbol: string) => Map<string, PartSpot>): { add: NameAt[]; clashes: string[] } {
+  const add: NameAt[] = [], clashes: string[] = [];
+  const used = new Set(Object.values(to.names).flatMap((parts) => Object.values(parts)).map((name) => name.toLowerCase()));
+  type At = ReturnType<typeof placesIn>[number];
+  const layerOf = (at: At) => at.layerName.trim().toLowerCase(), symbolOf = (at: At) => plainSymbolName(at.item).toLowerCase();
+  const own = (symbol: string) => placesIn(timelineOf, symbol).filter((at) => !at.place.startsWith("moved:"));
+  const todo: Array<[string, string]> = [[from.pose, to.pose]], seen = new Set<string>();
+  for (let pair = todo.shift(); pair; pair = todo.shift()) {
+    const [a, b] = pair;
+    if (seen.has(`${a}\n${b}`)) continue;
+    seen.add(`${a}\n${b}`);
+    const theirs = own(a), mine = own(b);
+    const nameA = (at: At) => from.names[a]?.[at.place];
+    const named = theirs.filter(nameA);
+    /** The named part of the other pose this one is: the only one with its layer name and the only one with its symbol, at its place. */
+    const twinOf = (at: At): At | undefined => {
+      // The very same symbol in both poses: the same place is the same part.
+      if (a === b) return theirs.find((other) => other.place === at.place);
+      const layers = named.filter((other) => layerOf(other) === layerOf(at)), symbols = named.filter((other) => symbolOf(other) === symbolOf(at));
+      if (layers.length !== 1 || symbols.length !== 1 || layers[0] !== symbols[0]) return undefined;
+      const one = spots(a).get(layers[0].place), two = spots(b).get(at.place);
+      return one && two && sameSpot(one, two) ? layers[0] : undefined;
+    };
+    // Of two layers with one part between them (one takes over from the other as it plays), the one showing first has the name.
+    const wanted = new Map<At, At[]>();
+    for (const at of mine) { const twin = twinOf(at); if (twin) wanted.set(twin, [...(wanted.get(twin) || []), at]); }
+    for (const at of mine) {
+      const given = to.names[b]?.[at.place];
+      if (!given) continue;
+      const same = theirs.find((other) => nameA(other)?.toLowerCase() === given.toLowerCase());
+      if (same) todo.push([unwrap(timelineOf, same.item), unwrap(timelineOf, at.item)]);
+    }
+    for (const [twin, list] of wanted) {
+      const first = Math.min(...list.map((at) => at.frame)), at = list.filter((one) => one.frame === first);
+      if (at.length !== 1 || to.names[b]?.[at[0].place]) continue;
+      const name = nameA(twin);
+      if (name && used.has(name.toLowerCase())) { if (!list.some((one) => to.names[b]?.[one.place]?.toLowerCase() === name.toLowerCase())) clashes.push(name); continue; }
+      if (name) { used.add(name.toLowerCase()); add.push({ symbol: b, place: at[0].place, name }); }
+      todo.push([unwrap(timelineOf, twin.item), unwrap(timelineOf, at[0].item)]);
+    }
+  }
+  return { add, clashes };
+}
+export const withNames = (names: RigNames, add: NameAt[]): RigNames => add.reduce((all, at) => withName(all, at.symbol, at.place, at.name), names);
+/** Takes given names back out; one changed since is left as it is. */
+export function withoutNames(names: RigNames, added: NameAt[]): RigNames {
+  const out: RigNames = Object.fromEntries(Object.entries(names).map(([symbol, parts]) => [symbol, { ...parts }]));
+  for (const at of added) if (out[at.symbol]?.[at.place] === at.name) { delete out[at.symbol][at.place]; if (!Object.keys(out[at.symbol]).length) delete out[at.symbol]; }
+  return out;
 }
 
 // ---------- step 3: a character drawn in CB Studio (scene drawings, not an Animate file)

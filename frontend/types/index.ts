@@ -3,7 +3,8 @@ export type EditorObjectType = "character" | "text" | "background" | "audio" | "
 
 /** One anchor of a drawn path (Pen tool): its position and its two Bezier handles, all relative to the drawing layer's centre (before the layer's scale and rotation). A handle equal to the anchor is no handle (a corner). */
 export type DrawAnchor = { x: number; y: number; inX: number; inY: number; outX: number; outY: number };
-export type DrawPath = { anchors: DrawAnchor[]; closed: boolean };
+/** `cutStart` / `cutEnd`: that end of an open path was made by the Scissors, so its next cut knows which part lies between two cuts. */
+export type DrawPath = { anchors: DrawAnchor[]; closed: boolean; cutStart?: boolean; cutEnd?: boolean };
 /** Circle panel (Animate's Oval options): start / end angle in degrees (equal = a whole oval), inner radius 0–99 % (a ring), close path (a pie, not an arc). */
 export type OvalOptions = { start: number; end: number; inner: number; close: boolean };
 export type OvalShape = OvalOptions & { box: { x0: number; y0: number; x1: number; y1: number } };
@@ -314,6 +315,8 @@ export type EditorObject = {
   polygon?: PolygonShape;
   star?: StarShape;
   grid?: GridShape;
+  /** This filled shape was a line (a tapered or brushed one the Eraser cut): "Erase Stroke only" takes it, "Erase Fill only" leaves it. */
+  lineArt?: true;
   /** An Illustrator group inside one layer (⌘G on shapes that share a layer): a click selects the whole group; the timeline keeps the layer's row. */
   shapeGroup?: string;
   /** Library: this drawing is part of an instance (its ⌘G group) of this symbol: which of the symbol's drawings it is, and where the instance

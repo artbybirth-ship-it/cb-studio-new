@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { EditorObject } from "@/types";
 import RigOverlay, { type RigTag } from "./RigOverlay";
-import { drawnTree, nameDrawn, oppositeName, pairsOf, bodyNameOf, sideOf, sideless, type PartBox } from "@/lib/rig";
+import { centredIn, drawnTree, nameDrawn, oppositeName, pairsOf, bodyNameOf, sideOf, sideless, type PartBox } from "@/lib/rig";
 import { useEscClose } from "@/lib/escClose";
 
 export type DrawnUnit = { key: string; ids: string[]; group?: string; name: string };
@@ -58,14 +58,21 @@ export default function DrawnRig({ objects, ids, onRename, onExit }: {
     const timer = window.setInterval(look, 250);
     return () => window.clearInterval(timer);
   }, [units]);
-  const placed = useMemo((): Placed[] => {
-    if (!host) return [];
-    return units.flatMap((unit) => {
+  /** The parts shown in the middle of the canvas, as big as fits (`show`: the screen -> there); the drawings themselves stay where they are. */
+  const { placed, show } = useMemo((): { placed: Placed[]; show: { s: number; x: number; y: number } } => {
+    const none = { s: 1, x: 0, y: 0 };
+    if (!host) return { placed: [], show: none };
+    const there = units.flatMap((unit) => {
       const paths = unit.ids.flatMap((id) => [...document.querySelectorAll<SVGPathElement>(`[data-editor-object-id="${CSS.escape(id)}"] path.cb-drawing-shape`)]);
       const rects = paths.map((path) => path.getBoundingClientRect()).filter((r) => r.width > 0 || r.height > 0);
       if (!rects.length) return [];
       return [{ unit, paths, box: { x0: Math.min(...rects.map((r) => r.left)) - host.left, y0: Math.min(...rects.map((r) => r.top)) - host.top, x1: Math.max(...rects.map((r) => r.right)) - host.left, y1: Math.max(...rects.map((r) => r.bottom)) - host.top } }];
     });
+    const page = document.querySelector(".cb-stage-world")?.getBoundingClientRect();
+    if (!there.length || !page?.width || !page.height) return { placed: there, show: none };
+    const all = { x0: Math.min(...there.map((p) => p.box.x0)), y0: Math.min(...there.map((p) => p.box.y0)), x1: Math.max(...there.map((p) => p.box.x1)), y1: Math.max(...there.map((p) => p.box.y1)) };
+    const at = centredIn(all, { x0: page.left - host.left, y0: page.top - host.top, x1: page.right - host.left, y1: page.bottom - host.top });
+    return { show: at, placed: there.map((p) => ({ ...p, box: { x0: p.box.x0 * at.s + at.x, y0: p.box.y0 * at.s + at.y, x1: p.box.x1 * at.s + at.x, y1: p.box.y1 * at.s + at.y } })) };
   }, [units, host, tick]); // eslint-disable-line react-hooks/exhaustive-deps
   const parent = useMemo(() => drawnTree(placed.map((p) => p.box)), [placed]);
 
@@ -168,8 +175,9 @@ export default function DrawnRig({ objects, ids, onRename, onExit }: {
       for (const path of p.paths) {
         const m = path.getScreenCTM(), d = path.getAttribute("d");
         if (!m || !d) continue;
-        ctx.setTransform(dpr * m.a, dpr * m.b, dpr * m.c, dpr * m.d, dpr * (m.e - host.left), dpr * (m.f - host.top));
-        const shape = new Path2D(d), scale = Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)) || 1;
+        const z = dpr * show.s;
+        ctx.setTransform(z * m.a, z * m.b, z * m.c, z * m.d, z * (m.e - host.left) + dpr * show.x, z * (m.f - host.top) + dpr * show.y);
+        const shape = new Path2D(d), scale = (Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)) || 1) * show.s;
         if (yellow) {
           ctx.lineJoin = "round"; ctx.strokeStyle = "#e6dc3c"; ctx.lineWidth = 2.5 / scale + Number(path.getAttribute("stroke-width") || 0);
           ctx.stroke(shape);

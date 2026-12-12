@@ -23,7 +23,10 @@ const shownSelections = new Set<() => Array<{ drawing: EditorObject; paths: Draw
  */
 /** Drawings to show with every point picked once they are on screen (Illustrator: what was just pasted is picked, its points filled). */
 let pickAllWhenShown: Set<string> | null = null;
-export function pickAllPointsOf(ids: string[]) { pickAllWhenShown = ids.length ? new Set(ids) : null; }
+export function pickAllPointsOf(ids: string[]) { pickAllWhenShown = ids.length ? new Set(ids) : null; pickOneWhenShown = null; }
+/** The same for one point: the drawing's nearest to `at` (stage units), where the Scissors just cut it. */
+let pickOneWhenShown: { id: string; at: Pt } | null = null;
+export function pickPointAt(id: string, at: Pt) { pickOneWhenShown = { id, at }; pickAllWhenShown = null; }
 
 export function directCopyNow(): Array<{ drawing: EditorObject; paths: DrawPath[] }> | null {
   for (const read of [...shownSelections].reverse()) {
@@ -158,6 +161,16 @@ export default function DirectOverlay({ width, height, zoom, clientToWorld, draw
     shownSelections.add(read);
     return () => { shownSelections.delete(read); };
   }, []);
+  // Just cut open (pickPointAt): the new end there is picked, so a drag takes it away from the other one.
+  useEffect(() => {
+    const want = pickOneWhenShown, item = want && selectedIds.includes(want.id) ? drawings.find((one) => one.id === want.id) : undefined;
+    if (!want || !item) return;
+    let best: { key: string; d: number } | null = null;
+    (item.paths || []).forEach((path, p) => path.anchors.forEach((a, i) => { const s = drawingToWorld(item, a), d = Math.hypot(s.x - want.at.x, s.y - want.at.y); if (!best || d < best.d) best = { key: keyOf(item.id, p, i), d }; }));
+    pickOneWhenShown = null;
+    setPoints(new Set(best ? [(best as { key: string }).key] : []));
+    setSegments(new Set());
+  }, [drawings, selectedIds]);
   // Just pasted (pickAllPointsOf): once those drawings are here and picked, all their points are picked.
   useEffect(() => {
     const want = pickAllWhenShown;

@@ -72,6 +72,8 @@ export type ShapeElement = {
    * one curve they stand for, so it shows Animate's points (lib/native/drawShape drawPathOf). Matched by place, so edits never misalign them.
    */
   cubics?: CubicRun[];
+  /** CB's own: where the Scissors (C) cut it (shape px, in order), so the next cut knows which part lies between two (lib/native/cutShape). */
+  cuts?: Array<[number, number]>;
 };
 export type InstanceElement = {
   k: "instance"; item: string; symbolType: string; m: Matrix; pivot: [number, number];
