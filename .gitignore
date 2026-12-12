@@ -1,31 +1,24 @@
 
+# Python
 __pycache__/
 *.py[cod]
-*.sqlite3
+venv/
 .venv/
-media/
-node_modules/
-.next/
-out/
-.DS_Store
+
+# Databases and uploads (only the backend's upload folder: frontend/app/media/ is app code and must be committed)
+*.sqlite3
+/backend/media/
 
 # Build outputs
+.next/
 frontend/dist/
 frontend/out/
 frontend/.next/
-frontend/node_modules/
 node_modules/
-
-# macOS installers
-*.dmg
-
-# Environment and 
-# Generated builds
-frontend/dist/
-frontend/out/
-frontend/.next/
 frontend/node_modules/
-node_modules/
+
+# macOS
+.DS_Store
 *.dmg
 
 # Local settings and secrets
@@ -33,16 +26,8 @@ node_modules/
 .env
 .env.local
 .env.production
-.DS_Store
 
 # Desktop release upload token (CB server only; backend/projects/desktop_releases.py)
 backend/desktop-release-token
 # Old builds parked during a desktop release build (tools/desktop/release.cjs)
 .cb-dist-hold-*/
-
-venv/
-.venv/
-node_modules/
-__pycache__/
-.DS_Store
-.env
