@@ -133,7 +133,9 @@ const rad = (deg: number) => (deg * Math.PI) / 180;
  */
 export type LivePatch = { transform?: Partial<Transform>; paths?: EditorObject["paths"]; /** A character's part edits while a part is dragged or turned (Stage C4b). */ partEdits?: Record<string, PartEdit>;
   /** The part gone into (Stage C4b part 2b; "head", "head|neck"): the rest of the character is washed out, the part drawn again on top (the bridge's applyFocus). Editor only. */
-  focus?: string };
+  focus?: string;
+  /** Option/Alt + drag (Illustrator): the object is also drawn where it was, unmoved, just under the copy being dragged. Editor only. */
+  keepOriginal?: boolean };
 
 /** The element's layer transform at `seconds` (its keyframes and its group's motion, or an edit in progress). */
 function transformAt(o: EditorObject, seconds: number, live?: LivePatch): Transform {
@@ -369,6 +371,8 @@ export type DrawOptions = {
   contentOnly?: boolean;
   /** Drawn over the backgrounds and under everything else, in canvas pixels (the onion skins). */
   under?: (ctx: Ctx) => void;
+  /** Drawn over everything, in canvas pixels (the onion skins, lib/scene/onion.ts drawOnionOver). */
+  over?: (ctx: Ctx) => void;
   /** Characters something else paints in their place in the stack (a pose open in place, Stage C4d-3): called with the character's
    *  box (BOX_W × BOX_H units) -> canvas pixels, where the character itself would have been drawn. */
   drawOver?: ReadonlyMap<string, (ctx: Ctx, boxToCanvas: DOMMatrix) => void>;
@@ -548,7 +552,7 @@ export function drawSceneWith(ctx: Ctx, prepared: PreparedScene, stage: { width:
   const legacy = doc.backgroundImage && !options.contentOnly ? prepared.images.get(doc.backgroundImage) : null;
   // The still bottom (none under onion skins or for an onion skin's own drawing).
   let still = 0;
-  if (!options.under && !options.contentOnly && (globalThis as { __CBS_STILL__?: boolean }).__CBS_STILL__ !== false) while (still < ordered.length && isStill(ordered[still]) && !live?.get(ordered[still].id)) still += 1;
+  if (!options.under && !options.over && !options.contentOnly && (globalThis as { __CBS_STILL__?: boolean }).__CBS_STILL__ !== false) while (still < ordered.length && isStill(ordered[still]) && !live?.get(ordered[still].id)) still += 1;
   const stillKey: unknown[] | null = still || legacy ? [
     ctx.canvas.width, ctx.canvas.height, base.a, base.b, base.c, base.d, base.e, base.f, stage.width, stage.height, options.fillStage !== false,
     doc.background, legacy, Boolean(faded?.(null)), fontsEpoch,
@@ -610,9 +614,18 @@ export function drawSceneWith(ctx: Ctx, prepared: PreparedScene, stage: { width:
       ctx.restore();
       continue;
     }
-    drawElement(ctx, prepared, element, base, seconds, stage, Boolean(faded?.(element)), live?.get(element.id));
+    const patch = live?.get(element.id);
+    // Option/Alt + drag: the original stays drawn where it was, and the copy being dragged goes on just above it.
+    if (patch?.keepOriginal) drawElement(ctx, prepared, element, base, seconds, stage, Boolean(faded?.(element)), patch.partEdits ? { partEdits: patch.partEdits } : undefined);
+    drawElement(ctx, prepared, element, base, seconds, stage, Boolean(faded?.(element)), patch);
   }
   if (!underDrawn) drawUnder();
+  if (options.over) {
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    options.over(ctx);
+    ctx.restore();
+  }
   ctx.restore();
 }
 

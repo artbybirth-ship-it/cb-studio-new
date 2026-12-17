@@ -16,6 +16,9 @@ export type PoseNumbers = {
   alpha: number | null;
   /** The lines of the picked drawn shapes (Animate's stroke): weight (null when they differ), cap and corner (null when they differ); null: no lines picked. */
   stroke?: { w: number | null; caps: string | null; joints: string | null } | null;
+  /** Paths picked with Direct Selection (A): how many (then `numbers` is null), and their lines' colour (null when they differ or have none). */
+  paths?: number;
+  strokeColour?: string | null;
 };
 /** A change to the lines of the picked drawn shapes: weight in pt, Animate's cap ("none" | "round" | "square") and joint ("miter" | "round" | "bevel"). */
 /** `line`: dashes (dash null: a solid line again), width shape ("uniform": none) and arrowheads ("none"), as the Stroke panel sets them. */

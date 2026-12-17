@@ -17,9 +17,13 @@ const stack: Entry[] = [];
 const isTyping = (target: EventTarget | null): target is HTMLElement =>
   target instanceof HTMLElement && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
 
+/** An option dialog is open (Paint Bucket, Eraser, Circle, Pencil, Expand, …: the .cb-cp-modal ones, which close on Esc by themselves):
+ *  Esc is that dialog's alone, nothing registered here (a symbol stepped into, a menu) closes or steps out with it. */
+const ownDialogOpen = () => Boolean(document.querySelector(".cb-cp-modal"));
+
 if (typeof window !== "undefined") {
   window.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || stack.length === 0 || isTyping(event.target)) return;
+    if (event.key !== "Escape" || stack.length === 0 || isTyping(event.target) || ownDialogOpen()) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     stack[stack.length - 1].close();

@@ -268,3 +268,34 @@ class PoseLibraryTests(CharacterRigTests):
         backup = sorted((Path(settings.MEDIA_ROOT) / ".rig-backups").glob(f"{self.hex}-pose-*"))[-1]
         self.assertTrue((backup / "files/cb-isolated-symbols/sardar/001-a/player.html").is_file())
         self.assertEqual(self.patch(removePose="a2").status_code, 400, "the only pose stays")
+
+
+class MemoryTests(APITestCase):
+    """The spelling dictionary's added words and the names given to parts (projects/memory.py)."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        override = self.settings(MEDIA_ROOT=Path(self.dir.name))
+        override.enable()
+        self.addCleanup(override.disable)
+
+    def record(self, key="c1|Symbol 4|Layer_1|0|0", name="Left Hand"):
+        return {"key": key, "name": name, "shape": "AAAA//8=", "ratio": 0.5, "at": [0.3, -0.1], "size": 0.2, "kind": "body", "character": "Sardar", "time": 1}
+
+    def test_words_and_names_are_kept(self):
+        self.assertEqual(self.client.get("/api/assets/memory").json(), {"words": [], "names": []})
+        self.assertEqual(self.client.post("/api/assets/memory", {"word": "Bahubali"}, format="json").status_code, 200)
+        self.client.post("/api/assets/memory", {"word": "bahubali"}, format="json")
+        self.client.post("/api/assets/memory", {"names": [self.record(), self.record("other", "Head")]}, format="json")
+        memory = self.client.post("/api/assets/memory", {"names": [self.record(name="Right Hand")]}, format="json").json()
+        self.assertEqual(memory["words"], ["Bahubali"])
+        self.assertEqual([r["name"] for r in memory["names"]], ["Head", "Right Hand"])
+        self.assertEqual(self.client.get("/api/assets/memory").json(), memory)
+
+    def test_bad_input_changes_nothing(self):
+        for body in ({"word": "two words"}, {"word": "07BH"}, {"names": [{"key": "x"}]}, {"names": "x"}, {}):
+            self.assertEqual(self.client.post("/api/assets/memory", body, format="json").status_code, 400, body)
+        self.assertEqual(self.client.get("/api/assets/memory").json(), {"words": [], "names": []})

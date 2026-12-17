@@ -23,6 +23,7 @@ const fixes_1 = require("lib/native/fixes");
 const loadDoc_1 = require("lib/native/loadDoc");
 const library_1 = require("lib/native/library");
 const render_1 = require("lib/native/render");
+const bucket_1 = require("lib/native/bucket");
 // Pose lines with dashes, width shapes or arrowheads are drawn with the scene's line code (registered by drawShape).
 require("lib/native/drawShape");
 const colour_1 = require("lib/native/colour");
@@ -450,6 +451,58 @@ function createNativeCharacter(object) {
 }
 // ---------- the colour tools' questions, for any drawing (the scene's character, or the level open in the native pose editor)
 const huesOf = (style) => (style.t === "solid" ? [style] : style.stops.map(([, color, alpha]) => ({ color, alpha }))).flatMap((c) => (c.alpha >= 0.05 ? [(0, colour_1.hexOf)((0, colour_1.parseColour)(c.color) ?? { r: 0, g: 0, b: 0, a: 1 })] : []));
+/**
+ * The fill and the stroke of the object hit, from that drawn shape alone: a fill clicked and the line drawn along its edge (a line the
+ * shape holds on the outline of the area clicked), or a line clicked and the area of that shape along it. A line with no fill beside it
+ * in its shape gives no fill; a fill with no line on its edge gives no stroke.
+ */
+function pairOfHit(renderer, hit) {
+    const { shape, at, unit } = hit;
+    if (!shape || !at)
+        return undefined;
+    const px = unit || 1;
+    const colourOf = (style, stroke) => {
+        const raw = (0, render_1.styleColour)(style);
+        if (!raw)
+            return null;
+        const original = (0, colour_1.hexOf)((0, colour_1.parseColour)(raw) ?? { r: 0, g: 0, b: 0, a: 1 });
+        return { original, current: renderer.shownColour(raw, stroke, hit.trail, hit.part) };
+    };
+    if (hit.stroke) {
+        const line = (0, bucket_1.lineAt)(shape, at, 3 * px), width = line ? shape.strokes[line.stroke].style.w : 0;
+        const self = line ? colourOf(shape.strokes[line.stroke].style.fill, true) : null;
+        // The area of this shape the line runs along: under the click, else just beside the line, all round.
+        let area = (0, bucket_1.fillAt)(shape, at);
+        for (const reach of [width / 2 + 1.5 * px, width / 2 + 3 * px, width / 2 + 5 * px]) {
+            for (let k = 0; !area && k < 8; k += 1)
+                area = (0, bucket_1.fillAt)(shape, { x: at.x + Math.cos((k * Math.PI) / 4) * reach, y: at.y + Math.sin((k * Math.PI) / 4) * reach });
+            if (area)
+                break;
+        }
+        return { fill: area ? colourOf(shape.fills[area.fill].style, false) : null, stroke: self };
+    }
+    const area = (0, bucket_1.fillAt)(shape, at);
+    const self = area ? colourOf(shape.fills[area.fill].style, false) : null;
+    if (!area || !shape.strokes.length)
+        return { fill: self, stroke: null };
+    // The line on the edge of the area clicked: the shape's line that runs along most of the outline's points.
+    const tally = new Map();
+    let points = 0;
+    for (const index of area.paths)
+        for (const cmd of shape.fills[area.fill].paths[index] ?? []) {
+            const nums = cmd.filter((v) => typeof v === "number");
+            if (nums.length < 2)
+                continue;
+            points += 1;
+            const spot = { x: nums[nums.length - 2], y: nums[nums.length - 1] };
+            const near = (0, bucket_1.lineAt)(shape, spot, 1.5 * px);
+            if (near)
+                tally.set(near.stroke, (tally.get(near.stroke) ?? 0) + 1);
+        }
+    const best = [...tally.entries()].sort((a, b) => b[1] - a[1])[0];
+    const enough = best && best[1] >= Math.max(2, points * 0.2);
+    return { fill: self, stroke: enough ? colourOf(shape.strokes[best[0]].style.fill, true) : null };
+}
 function colourAtPoint(renderer, item, frame, fit, px, py, scope) {
     const ctx = new OffscreenCanvas(1, 1).getContext("2d");
     const m = "s" in fit ? [fit.s, 0, 0, fit.s, fit.tx, fit.ty] : fit;
@@ -461,7 +514,8 @@ function colourAtPoint(renderer, item, frame, fit, px, py, scope) {
         return null;
     const shown = renderer.shownColour(hit.color, hit.stroke, hit.trail, hit.part);
     const path = hit.trail.map((t) => t.name).filter(Boolean).join("/"), last = hit.trail[hit.trail.length - 1];
-    return { picked: shown, original: (0, colour_1.hexOf)((0, colour_1.parseColour)(hit.color) ?? { r: 0, g: 0, b: 0, a: 1 }), current: shown, stroke: hit.stroke, symbol: last?.item, path, ...(last?.name && last.cls ? { inPart: `@${last.cls}/${last.name}` } : {}), ...(hit.part ? { part: hit.part } : {}) };
+    const pair = pairOfHit(renderer, hit);
+    return { picked: shown, original: (0, colour_1.hexOf)((0, colour_1.parseColour)(hit.color) ?? { r: 0, g: 0, b: 0, a: 1 }), current: shown, stroke: hit.stroke, symbol: last?.item, path, ...(last?.name && last.cls ? { inPart: `@${last.cls}/${last.name}` } : {}), ...(hit.part ? { part: hit.part } : {}), ...(pair ? { pair } : {}) };
 }
 /** The colours `item` is drawn with (most used first), each with what it shows as now. */
 function paletteOf(renderer, item, scope) {
@@ -2769,11 +2823,19 @@ class NativeRenderer {
         this.probe = null;
         /** The export's name of the shape being drawn now ("" for pictures, shape tweens, or when shapes are not named). */
         this.drawingName = "";
+        /** The drawn shape whose fills and lines are being tested against the probe now (null for pictures and shape tweens). */
+        this.probeShape = null;
         this.collecting = null;
         /** Library items whose Animate class is not their own name (a pose called "Symbol 1" that the player knows as "Sardar_01"). */
         this.classes = new Map();
         this.exportClasses = null;
         this.rulesWhole = false;
+        /**
+         * Where a symbol stepped into sits in the character: the instances from the pose down to it (NativePoseEditor sets them for each level
+         * open). When that symbol is drawn as the root, the colour rules see them first, so a rule made on the stage for "every use of" it, or
+         * for a part round it, shows inside it too (Animate's Edit in Place).
+         */
+        this.levelTrails = new Map();
         this.rulesSets = new Map();
         this.partEdits = new Map();
         this.partBase = null;
@@ -2841,8 +2903,15 @@ class NativeRenderer {
             return;
         }
         const part = this.partOf(this.inside[0], this.trail);
-        if (inside && (!probe.partsOnly || part) && (0, colour_2.scopeMatches)(probe.scope, this.trail, part))
-            probe.hit = { color, stroke, trail: this.trail.map((t) => ({ ...t })), part };
+        if (inside && (!probe.partsOnly || part) && (0, colour_2.scopeMatches)(probe.scope, this.trail, part)) {
+            // Its trail from the character's own root (a symbol stepped into sits inside the pose): what its colour rules match.
+            probe.hit = { color, stroke, trail: this.fullTrail().map((t) => ({ ...t })), part };
+            const shape = this.probeShape;
+            if (shape) {
+                const back = ctx.getTransform().invertSelf(), at = back.transformPoint({ x: probe.x, y: probe.y }), next = back.transformPoint({ x: probe.x + 1, y: probe.y });
+                Object.assign(probe.hit, { shape, at: { x: at.x, y: at.y }, unit: Math.hypot(next.x - at.x, next.y - at.y) || 1 });
+            }
+        }
     }
     /**
      * The top-most shape under one point, as the Animate player's colour picker finds it: its original
@@ -2928,6 +2997,8 @@ class NativeRenderer {
     }
     /** Every shape of the pose (all frames, every symbol inside it), once each, with where it sits when `scope` names a part; the whole character when scope is empty. */
     eachShape(item, scope, fn) {
+        // A symbol stepped into: what it sits inside comes first (its colour rules).
+        const outer = this.levelTrails.get(item) ?? [];
         if (!scope) {
             const seenItems = new Set(), seenShapes = new Set();
             const visit = (name) => {
@@ -2940,7 +3011,7 @@ class NativeRenderer {
                             if (el.k === "shape") {
                                 if (!seenShapes.has(el)) {
                                     seenShapes.add(el);
-                                    fn(el, [], name);
+                                    fn(el, outer, name);
                                 }
                             }
                             else if (el.k === "instance")
@@ -2951,7 +3022,7 @@ class NativeRenderer {
             return;
         }
         let budget = 400000;
-        const trail = [];
+        const trail = [...outer];
         const walk = (name, depth) => {
             const timeline = this.timelineOf(name);
             if (!timeline || depth > 14)
@@ -2966,7 +3037,7 @@ class NativeRenderer {
                         if (budget-- < 0)
                             return;
                         if (el.k === "shape") {
-                            const part = this.partOf(item, trail);
+                            const part = this.partOf(item, outer.length ? trail.slice(outer.length) : trail);
                             if ((0, colour_2.scopeMatches)(scope, trail, part))
                                 fn(el, trail, name, part);
                             return;
@@ -3047,12 +3118,37 @@ class NativeRenderer {
     rulesHere() {
         if (!this.rules.length || this.rulesWhole)
             return this.rules;
-        const found = (0, colour_2.rulesAt)(this.rules, this.trail, this.partOf(this.inside[0], this.trail));
+        const found = (0, colour_2.rulesAt)(this.rules, this.fullTrail(), this.partOf(this.inside[0], this.trail));
         const key = found.map((rule) => this.rules.indexOf(rule)).join(",");
         let kept = this.rulesSets.get(key);
         if (!kept)
             this.rulesSets.set(key, kept = found);
         return kept;
+    }
+    setLevelTrail(item, trail) { if (trail?.length)
+        this.levelTrails.set(item, trail);
+    else
+        this.levelTrails.delete(item); this.rulesSets.clear(); }
+    clearLevelTrails() { this.levelTrails.clear(); this.rulesSets.clear(); }
+    /** The instances passed through from `root` by `steps` (each: the frame, layer and element index of an instance in the level above), as
+     *  the drawing itself names them: what NativePoseEditor hands to setLevelTrail for a symbol stepped into. */
+    trailOf(root, steps) {
+        const out = [];
+        let name = root;
+        for (const step of steps) {
+            const timeline = this.timelineOf(name), layer = timeline?.layers[step.layer];
+            const key = layer ? (0, evaluate_1.layerStateAt)(layer, step.frame)?.key : undefined, el = key?.elements[step.el];
+            if (!timeline || !layer || !key || !el || el.k !== "instance")
+                break;
+            out.push({ cls: this.classFor(name), name: this.nameAt(name, this.namesOf(name), (0, names_1.layerKey)(timeline.layers, step.layer), layer, step.layer, key, step.el), item: el.item });
+            name = el.item;
+        }
+        return out;
+    }
+    /** The trail of what is drawn now, from the character's own root (with the instances round a symbol stepped into). */
+    fullTrail() {
+        const outer = this.inside.length ? this.levelTrails.get(this.inside[0]) : undefined;
+        return outer?.length ? [...outer, ...this.trail] : this.trail;
     }
     /** The part edits to draw with (by rig part key); only parts that change something are kept. */
     setPartEdits(edits) {
@@ -3719,8 +3815,14 @@ class NativeRenderer {
         if (this.probe) {
             ctx.save();
             ctx.transform(...el.m);
-            el.fills.forEach((f, i) => this.probeTest(ctx, cached.fills[i], f.style, false, "evenodd"));
-            el.strokes.forEach((s, i) => { strokeSetup(ctx, s.style); this.probeTest(ctx, cached.strokes[i], s.style.fill, true); });
+            this.probeShape = el;
+            try {
+                el.fills.forEach((f, i) => this.probeTest(ctx, cached.fills[i], f.style, false, "evenodd"));
+                el.strokes.forEach((s, i) => { strokeSetup(ctx, s.style); this.probeTest(ctx, cached.strokes[i], s.style.fill, true); });
+            }
+            finally {
+                this.probeShape = null;
+            }
             ctx.restore();
             return;
         }
@@ -5121,6 +5223,195 @@ async function addPicture(target, picture) {
 }
 
 };
+defs["lib/native/bucket"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.spotOf = exports.endOf = void 0;
+exports.fillAt = fillAt;
+exports.fillRegion = fillRegion;
+exports.lineColour = lineColour;
+exports.addFill = addFill;
+exports.pointOn = pointOn;
+exports.nearestOnLine = nearestOnLine;
+exports.splitCmd = splitCmd;
+exports.lineAt = lineAt;
+function pathOf(cmds) {
+    const p = new Path2D();
+    for (const c of cmds) {
+        if (c[0] === "M")
+            p.moveTo(c[1], c[2]);
+        else if (c[0] === "L")
+            p.lineTo(c[1], c[2]);
+        else if (c[0] === "C")
+            p.bezierCurveTo(c[1], c[2], c[3], c[4], c[5], c[6]);
+        else
+            p.quadraticCurveTo(c[1], c[2], c[3], c[4]);
+    }
+    return p;
+}
+let probe = null;
+const ctx = () => (probe ?? (probe = new OffscreenCanvas(4, 4).getContext("2d")));
+const inside = (cmds, at) => Boolean(ctx()?.isPointInPath(pathOf(cmds), at.x, at.y, "nonzero"));
+const boxOf = (cmds) => {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const c of cmds)
+        for (let i = 1; i < c.length; i += 2) {
+            const x = c[i], y = c[i + 1];
+            x0 = Math.min(x0, x);
+            y0 = Math.min(y0, y);
+            x1 = Math.max(x1, x);
+            y1 = Math.max(y1, y);
+        }
+    return { x0, y0, x1, y1, area: Math.max(0, x1 - x0) * Math.max(0, y1 - y0) };
+};
+const solid = (old, hex) => ({ t: "solid", color: hex.toLowerCase(), alpha: old?.t === "solid" ? old.alpha : 1 });
+const nextKey = (record) => Math.max(0, ...Object.keys(record).map(Number).filter(Number.isFinite)) + 1;
+/** Which fill (index) and outlines of it hold `at`: the smallest outline round it, with the outlines inside that one (its holes). */
+function fillAt(shape, at) {
+    for (let f = shape.fills.length - 1; f >= 0; f -= 1) {
+        const paths = shape.fills[f].paths;
+        const whole = new Path2D();
+        paths.forEach((cmds) => whole.addPath(pathOf(cmds)));
+        if (!ctx()?.isPointInPath(whole, at.x, at.y, "evenodd"))
+            continue;
+        const round = paths.map((cmds, i) => ({ i, box: boxOf(cmds) })).filter(({ i }) => inside(paths[i], at)).sort((a, b) => a.box.area - b.box.area);
+        if (!round.length)
+            return { fill: f, paths: paths.map((_, i) => i) };
+        const outer = round[0];
+        // Holes: outlines inside the clicked one that do not hold the click.
+        const holes = paths.map((cmds, i) => i).filter((i) => i !== outer.i && !inside(paths[i], at) && (() => {
+            const c = paths[i][0];
+            return c && inside(paths[outer.i], { x: c[1], y: c[2] });
+        })());
+        return { fill: f, paths: [outer.i, ...holes] };
+    }
+    return null;
+}
+/** The clicked area of fill `fill` (its outlines `paths`) in colour `hex`. */
+function fillRegion(shape, fill, paths, hex) {
+    const entry = shape.fills[fill];
+    const style = solid(entry.style, hex);
+    if (paths.length >= entry.paths.length) {
+        return { ...shape, fills: shape.fills.map((f, i) => (i === fill ? { ...f, style } : f)) };
+    }
+    const moved = paths.map((i) => entry.paths[i]), kept = entry.paths.filter((_, i) => !paths.includes(i));
+    const fills = shape.fills.slice();
+    fills.splice(fill, 1, { ...entry, paths: kept }, { style, paths: moved });
+    return { ...shape, fills, fillStyles: { ...shape.fillStyles, [nextKey(shape.fillStyles)]: style } };
+}
+/** The line (stroke `stroke`, outline `path`) in colour `hex`. */
+function lineColour(shape, stroke, path, hex) {
+    const entry = shape.strokes[stroke];
+    const style = { ...entry.style, fill: solid(entry.style.fill, hex) };
+    if (entry.paths.length === 1)
+        return { ...shape, strokes: shape.strokes.map((s, i) => (i === stroke ? { ...s, style } : s)) };
+    const strokes = shape.strokes.slice();
+    strokes.splice(stroke, 1, { ...entry, paths: entry.paths.filter((_, i) => i !== path) }, { style, paths: [entry.paths[path]] });
+    return { ...shape, strokes, strokeStyles: { ...shape.strokeStyles, [nextKey(shape.strokeStyles)]: style } };
+}
+/** A new fill of colour `hex` with this outline (shape units), drawn under the shape's lines. */
+function addFill(shape, outline, hex) {
+    const cmds = [["M", outline[0].x, outline[0].y], ...outline.slice(1).map((p) => ["L", p.x, p.y]), ["L", outline[0].x, outline[0].y]];
+    const style = solid(undefined, hex);
+    return { ...shape, fills: [...shape.fills, { style, paths: [cmds] }], fillStyles: { ...shape.fillStyles, [nextKey(shape.fillStyles)]: style } };
+}
+// ---- lines: where a point is on them, and cutting one there.
+const lerp = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+/** Point at t of command `c` starting from `from`. */
+function pointOn(c, from, t) {
+    if (c[0] === "L")
+        return lerp(from, { x: c[1], y: c[2] }, t);
+    if (c[0] === "Q") {
+        const q = { x: c[1], y: c[2] }, e = { x: c[3], y: c[4] };
+        return lerp(lerp(from, q, t), lerp(q, e, t), t);
+    }
+    if (c[0] === "C") {
+        const a = { x: c[1], y: c[2] }, b = { x: c[3], y: c[4] }, e = { x: c[5], y: c[6] };
+        const ab = lerp(lerp(from, a, t), lerp(a, b, t), t), bc = lerp(lerp(a, b, t), lerp(b, e, t), t);
+        return lerp(ab, bc, t);
+    }
+    return { x: c[1], y: c[2] };
+}
+const endOf = (c) => (c[0] === "Q" ? { x: c[3], y: c[4] } : c[0] === "C" ? { x: c[5], y: c[6] } : { x: c[1], y: c[2] });
+exports.endOf = endOf;
+/** The nearest spot on a line (outline of commands) to `at`: which command, where on it (t) and how far. */
+function nearestOnLine(cmds, at) {
+    let best = null, from = { x: 0, y: 0 };
+    cmds.forEach((c, index) => {
+        if (c[0] === "M") {
+            from = { x: c[1], y: c[2] };
+            return;
+        }
+        const steps = c[0] === "L" ? 1 : 24;
+        let lo = 0, hi = 1;
+        // Coarse look, then narrow down round the best sample.
+        let bt = 0, bd = Infinity;
+        for (let s = 0; s <= steps; s += 1) {
+            const t = s / steps, p = pointOn(c, from, t), d = Math.hypot(p.x - at.x, p.y - at.y);
+            if (d < bd) {
+                bd = d;
+                bt = t;
+            }
+        }
+        if (c[0] === "L") {
+            const e = (0, exports.endOf)(c), dx = e.x - from.x, dy = e.y - from.y, len = dx * dx + dy * dy;
+            bt = len ? Math.max(0, Math.min(1, ((at.x - from.x) * dx + (at.y - from.y) * dy) / len)) : 0;
+            const p = pointOn(c, from, bt);
+            bd = Math.hypot(p.x - at.x, p.y - at.y);
+        }
+        else {
+            lo = Math.max(0, bt - 1 / steps);
+            hi = Math.min(1, bt + 1 / steps);
+            for (let k = 0; k < 30; k += 1) {
+                const u = lo + (hi - lo) / 3, v = hi - (hi - lo) / 3;
+                const du = Math.hypot(pointOn(c, from, u).x - at.x, pointOn(c, from, u).y - at.y), dv = Math.hypot(pointOn(c, from, v).x - at.x, pointOn(c, from, v).y - at.y);
+                if (du <= dv)
+                    hi = v;
+                else
+                    lo = u;
+            }
+            bt = (lo + hi) / 2;
+            const p = pointOn(c, from, bt);
+            bd = Math.hypot(p.x - at.x, p.y - at.y);
+        }
+        if (!best || bd < best.d)
+            best = { index, t: bt, d: bd };
+        from = (0, exports.endOf)(c);
+    });
+    return best;
+}
+/** The spot a nearestOnLine answer stands for. */
+const spotOf = (cmds, hit) => pointOn(cmds[hit.index], hit.index ? (0, exports.endOf)(cmds[hit.index - 1]) : { x: 0, y: 0 }, hit.t);
+exports.spotOf = spotOf;
+/** Command `c` (from `from`) split at t: the two halves. */
+function splitCmd(c, from, t) {
+    if (c[0] === "L") {
+        const m = lerp(from, { x: c[1], y: c[2] }, t);
+        return [["L", m.x, m.y], c];
+    }
+    if (c[0] === "Q") {
+        const q = { x: c[1], y: c[2] }, e = { x: c[3], y: c[4] }, a = lerp(from, q, t), b = lerp(q, e, t), m = lerp(a, b, t);
+        return [["Q", a.x, a.y, m.x, m.y], ["Q", b.x, b.y, e.x, e.y]];
+    }
+    if (c[0] === "C") {
+        const p1 = { x: c[1], y: c[2] }, p2 = { x: c[3], y: c[4] }, e = { x: c[5], y: c[6] };
+        const a = lerp(from, p1, t), b = lerp(p1, p2, t), cc = lerp(p2, e, t), ab = lerp(a, b, t), bc = lerp(b, cc, t), m = lerp(ab, bc, t);
+        return [["C", a.x, a.y, ab.x, ab.y, m.x, m.y], ["C", bc.x, bc.y, cc.x, cc.y, e.x, e.y]];
+    }
+    return [c, c];
+}
+/** Which line (stroke, outline) is within `reach` of `at`, nearest first. */
+function lineAt(shape, at, reach) {
+    let best = null;
+    shape.strokes.forEach((s, si) => s.paths.forEach((cmds, pi) => {
+        const spot = nearestOnLine(cmds, at), limit = Math.max(reach, s.style.w / 2);
+        if (spot && spot.d <= limit && (!best || spot.d < best.d))
+            best = { stroke: si, path: pi, d: spot.d };
+    }));
+    return best;
+}
+
+};
 defs["lib/native/drawShape"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -6149,8 +6440,8 @@ function drawingShapes(style, paths) {
 defs["lib/drawing"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.deleteSegment = exports.deleteAnchorsSplit = exports.segmentEnds = exports.lineBox = exports.aspectBox = exports.linePaths = exports.gridPaths = exports.starPaths = exports.polygonPaths = exports.regularBox = exports.starAspect = exports.polygonAspect = exports.GRID_DEFAULTS = exports.STAR_DEFAULTS = exports.POLYGON_DEFAULTS = exports.rectPaths = exports.rectCornerRadii = exports.RECT_DEFAULTS = exports.dragBox = exports.ovalPaths = exports.OVAL_DEFAULTS = exports.smoothResult = exports.smoothAdd = exports.smoothStart = exports.smoothPath = exports.reshapePath = exports.continuePath = exports.isEndAnchor = exports.reversePath = exports.closeFitted = exports.fitCurve = exports.makeDrawing = exports.convertAnchor = exports.deleteAnchor = exports.insertAnchor = exports.segmentsInBox = exports.hitSegment = exports.hitHandle = exports.hitAnchor = exports.recentre = exports.plainShape = exports.SHAPE_KEYS = exports.drawingLineScale = exports.worldToDrawing = exports.drawingToWorld = exports.pathsBounds = exports.pathD = exports.dragOutHandle = exports.hasHandles = exports.cornerAnchor = void 0;
-exports.cutOff = exports.cutPath = exports.joinOpenPaths = exports.liveCornerKnobs = exports.shiftAnchor = exports.moveHandle = exports.isSmoothAnchor = exports.dragSegment = void 0;
+exports.deleteAnchorsSplit = exports.segmentEnds = exports.lineBox = exports.snapMove45 = exports.aspectBox = exports.linePaths = exports.gridPaths = exports.starPaths = exports.polygonPaths = exports.regularBox = exports.starAspect = exports.polygonAspect = exports.GRID_DEFAULTS = exports.STAR_DEFAULTS = exports.POLYGON_DEFAULTS = exports.rectPaths = exports.rectCornerRadii = exports.RECT_DEFAULTS = exports.dragBox = exports.ovalPaths = exports.OVAL_DEFAULTS = exports.smoothResult = exports.smoothAdd = exports.smoothStart = exports.smoothPath = exports.reshapePath = exports.continuePath = exports.isEndAnchor = exports.reversePath = exports.closeFitted = exports.fitCurve = exports.makeDrawing = exports.convertAnchor = exports.deleteAnchor = exports.insertAnchor = exports.segmentsInBox = exports.hitSegment = exports.hitHandle = exports.hitAnchor = exports.recentre = exports.plainShape = exports.SHAPE_KEYS = exports.drawingLineScale = exports.worldToDrawing = exports.drawingToWorld = exports.pathsBounds = exports.pathD = exports.dragOutHandle = exports.hasHandles = exports.cornerAnchor = void 0;
+exports.cutOff = exports.cutPath = exports.joinOpenPaths = exports.liveCornerKnobs = exports.shiftAnchor = exports.moveHandle = exports.isSmoothAnchor = exports.dragSegment = exports.deleteSegment = void 0;
 exports.copiedPieces = copiedPieces;
 const cornerAnchor = (x, y) => ({ x, y, inX: x, inY: y, outX: x, outY: y });
 exports.cornerAnchor = cornerAnchor;
@@ -7400,6 +7691,16 @@ const aspectBox = (a, b, aspect, fromCentre) => {
     return fromCentre ? { x0: a.x - dx, y0: a.y - dy, x1: a.x + dx, y1: a.y + dy } : { x0: a.x, y0: a.y, x1: a.x + dx, y1: a.y + dy };
 };
 exports.aspectBox = aspectBox;
+/** A move dragged with Shift held (Illustrator, Animate): kept to the nearest 45° line, as far as the pointer went. */
+const snapMove45 = (dx, dy) => {
+    const length = Math.hypot(dx, dy);
+    if (!length)
+        return [0, 0];
+    const step = Math.PI / 4, angle = Math.round(Math.atan2(dy, dx) / step) * step;
+    const x = length * Math.cos(angle), y = length * Math.sin(angle);
+    return [Math.abs(x) < 1e-9 ? 0 : x, Math.abs(y) < 1e-9 ? 0 : y];
+};
+exports.snapMove45 = snapMove45;
 /** A Line-tool drag: from the press to the pointer; Shift keeps it to 45° steps, Option draws it out both ways from the press (Illustrator). */
 const lineBox = (a, b, snap, fromCentre) => {
     let dx = b.x - a.x, dy = b.y - a.y;

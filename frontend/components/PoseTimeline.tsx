@@ -16,6 +16,7 @@ import { useTimelineHead } from "./TimelineHead";
 import { addLayer, descendants, EXTRA_BASE, layerRows, lockedTogether, moveLayers, toggled } from "@/lib/symbolLayers";
 import { fileAnchors, isUnchanged, moveAnchor } from "@/lib/symbolKeys";
 import { stablePanel } from "@/lib/stablePanel";
+import { stagePressedLast } from "@/lib/pressFocus";
 import type { SymbolValueKey } from "@/types";
 
 type Props = PoseTimelineProps;
@@ -142,9 +143,9 @@ function PoseTimelineView(props: Props) {
   };
 
   // ---- Frames: a click picks the layer's part on the stage and the keyframe (its ease and opacity in the head); the playhead goes there.
-  const selectFrames = (sel: FrameSelection) => {
+  const selectFrames = (sel: FrameSelection, options?: { quiet?: boolean }) => {
     setFrameSel(sel);
-    if (!sel) return;
+    if (!sel || options?.quiet) return;
     const ids = selectionLayerIds(sel).map(indexOf);
     if (ids.length > 1) { onPickLayers?.(ids); return; }
     if (sel.from !== sel.to) return;
@@ -176,6 +177,7 @@ function PoseTimelineView(props: Props) {
   const pose: PoseActions = {
     canPaste, shapeTweens: Boolean(shapeTweens), picked: layerPick.map(idOf),
     onOp: (op, ids, from, to) => void runOp(op, { layers: ids.map(indexOf), from, to }),
+    ...(onDuplicateLayers ? { onDuplicate: (ids: string[]) => onDuplicateLayers(ids.map(indexOf)) } : {}),
     onMoveFrames: (ids, from, to, shift, copyTo) => {
       const sel = { layers: ids.map(indexOf), from, to };
       if (copyTo) void (async () => { await runOp("copy", sel); await runOp("paste", { layers: copyTo.map(indexOf), from: from + shift, to: to + shift }); })();
@@ -215,7 +217,8 @@ function PoseTimelineView(props: Props) {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null, tag = target?.tagName?.toLowerCase();
       if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) return;
-      const sel = keysRef.current.frameSel;
+      // A part picked on the stage after the frames were selected: the keys are its (lib/pressFocus), as with no frames selected.
+      const sel = stagePressedLast() ? null : keysRef.current.frameSel;
       if (!sel) {
         const { pickedRows: rows, frame: at } = keysRef.current;
         if (!rows.length || event.metaKey || event.ctrlKey || event.altKey || !/^F[567]$/.test(event.key)) return;

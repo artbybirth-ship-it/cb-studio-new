@@ -543,12 +543,13 @@ export type AutoNameLevel = {
 };
 /**
  * Auto name: every part of the pose without a name gets one when it can be told what it is, in this order: the name its symbol has in
- * another pose of the character ("Symbol 14" is "Right Leg" in pose 01, so "Symbol 14 copy 3" is too); the name the file gives its layer or
+ * another pose of the character ("Symbol 14" is "Right Leg" in pose 01, so "Symbol 14 copy 3" is too); the name of a remembered part (any
+ * character) that looks almost the same (`remembered`, by symbol and place: lib/nameMemory closeName); the name the file gives its layer or
  * symbol ("Left_hand", "Nexk"); where it is on the body or the face. Left and right go by place (the character's left is on the viewer's
  * right) when the names don't tell them apart. A name given by hand is never changed; a name is never given twice.
  */
-export function autoNamePose(timelineOf: (item: string) => Timeline | undefined, pose: string, names: RigNames, learned: RigNames[], levels: AutoNameLevel[]):
-  { names: RigNames; named: number; left: number } {
+export function autoNamePose(timelineOf: (item: string) => Timeline | undefined, pose: string, names: RigNames, learned: RigNames[], levels: AutoNameLevel[],
+  remembered?: Map<string, string>): { names: RigNames; named: number; left: number } {
   // Every place of the pose (not inside a wrapper: the wrapper is the part).
   const all: Array<{ symbol: string; place: string; item: string; layerName: string }> = [];
   const todo = [pose], seen = new Set(todo);
@@ -586,6 +587,8 @@ export function autoNamePose(timelineOf: (item: string) => Timeline | undefined,
       else { wanted.set(id(at.symbol, at.place), sideless(list[0])); needsSide.add(id(at.symbol, at.place)); }
       continue;
     }
+    const memo = remembered?.get(id(at.symbol, at.place));
+    if (memo) { want(id(at.symbol, at.place), memo); continue; }
     const source = [at.layerName, unwrap(timelineOf, at.item), at.item].find((raw) => nameFromFile(raw));
     if (source) {
       want(id(at.symbol, at.place), nameFromFile(source)!);

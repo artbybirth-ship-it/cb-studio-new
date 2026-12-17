@@ -6,6 +6,7 @@
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useEscClose } from "../lib/escClose";
+import { provideSuggestions } from "./SpellAssist";
 
 /** The character's poses, one after another in rigging mode (Previous / Next). */
 export type RigWalk = { index: number; count: number; /** The open pose's parts without a name. */ left: number; busy?: boolean; onStep: (by: 1 | -1) => void };
@@ -78,7 +79,17 @@ function layBranch(tags: RigTag[], from: Placed, all: Placed[], pose: { x0: numb
   // One column for a few; for many two, staggered: side by side, or (less room) the second only part of the way out, the rows then clear
   // of each other. With no room for either beside the tags of that side, over them (never over the character).
   const CLEAR = TAG_H + 4, beside = side + 16;
-  let x0 = beside, shift = 0, step = TWIG_PITCH;
+  let x0 = beside, shift = 0, step = TWIG_PITCH, many = 2, cut = false;
+  // Too many for a row each: the names are cut short ("…") so that two columns fit side by side, a row of each in turn; three when even
+  // that is too tall (a small window).
+  const cutShort = () => {
+    cut = true;
+    many = (n - 1) * (CLEAR / 2) <= tall || right - near < 3 * 70 + 12 ? 2 : 3;
+    const cap = Math.floor((right - near - 6 * (many - 1)) / many);
+    for (let i = 0; i < n; i += 1) widths[i] = Math.min(widths[i], cap);
+    x0 = near; shift = Math.max(...widths) + 6;
+    step = Math.max(CLEAR / many, Math.min(TWIG_PITCH / 2, tall / (n - 1)));
+  };
   if (n <= 4 && fits(CLEAR)) {
     x0 = Math.max(near, Math.min(beside, right - widest(0, 1)));
     step = Math.min(TWIG_PITCH, tall / Math.max(1, n - 1));
@@ -87,17 +98,49 @@ function layBranch(tags: RigTag[], from: Placed, all: Placed[], pose: { x0: numb
     const spare = right - two - beside;
     if (spare >= full && right - one >= beside) { shift = full; step = Math.min(TWIG_PITCH / 2, tall / (n - 1)); }
     else if (spare >= 40 && right - one >= beside && fits(CLEAR)) { shift = spare; step = CLEAR; }
-    else {
+    else if (fits(CLEAR) || right - near < 2 * 80 + 6) {
       x0 = Math.max(near, right - two - full);
       shift = Math.max(0, Math.min(full, right - two - x0));
       step = Math.min(shift >= full ? TWIG_PITCH / 2 : CLEAR, tall / (n - 1));
-    }
+    } else cutShort();
   }
-  const cols = shift ? 2 : 1, needed = 29 + (n - 1) * step + TAG_H;
   // The trunk leaves at the number; from higher up when the tags would not fit below it.
-  const trunk = Math.max(top0, Math.min(badge.y, bottom - needed));
+  // Laid over the tags of that side, they leave the open part's own tag (and its number) clear: the rows after it move down past it, and
+  // the trunk up if they then run out of room.
+  const own = { x0: left ? w - from.left - from.width : from.left, x1: left ? w - from.left : from.left + from.width, y0: from.top - 12, y1: from.top + TAG_H + 2 };
+  let cols = 1;
+  const lay = (trunk: number) => {
+    let past = 0;
+    return list.map((tag, i) => {
+      const x = x0 + (i % cols) * shift;
+      let top = trunk + 29 + i * step + past;
+      if (x < own.x1 && x + widths[i] > own.x0 && top < own.y1 && top + TAG_H > own.y0) { past += own.y1 - top; top = own.y1; }
+      return { tag, x, width: widths[i], top, end: x + widths[i] / 2 };
+    });
+  };
+  const place = () => {
+    cols = shift ? many : 1;
+    let trunk = Math.max(top0, Math.min(badge.y, bottom - (29 + (n - 1) * step + TAG_H))), spots = lay(trunk);
+    const below = spots[n - 1].top + TAG_H - bottom;
+    if (below > 0) { trunk = Math.max(top0, trunk - below); spots = lay(trunk); }
+    // Still too low: the rows close up (side by side columns: a row of each column in turn, so a share of the room is enough).
+    // (Again while it helps: moving past the open part's tag can take back some of what was gained.)
+    const least = shift >= Math.max(...widths) + 6 ? CLEAR / cols : CLEAR;
+    for (let k = 0; k < 4 && n > 1 && step > least; k += 1) {
+      const still = spots[n - 1].top + TAG_H - bottom;
+      if (still <= 0.5) break;
+      step = Math.max(least, step - still / (n - 1));
+      spots = lay(trunk);
+    }
+    // No room below the open part's tag (one low down): all of them above it.
+    const high = own.y0 - 2 - (29 + (n - 1) * step + TAG_H);
+    if (spots[n - 1].top + TAG_H > bottom + 0.5 && high >= top0) { trunk = high; spots = lay(trunk); }
+    return { trunk, spots };
+  };
+  let { trunk, spots } = place();
+  // And when even that does not fit: the names cut short, side by side.
+  if (!cut && n > 1 && spots[n - 1].top + TAG_H > bottom + 0.5 && right - near >= 2 * 70 + 6) { cutShort(); ({ trunk, spots } = place()); }
   const start = Math.abs(trunk - badge.y) > 1 ? badge.x + Math.min(24, Math.abs(badge.y - trunk) * LEAN) : badge.x;
-  const spots = list.map((tag, i) => { const x = x0 + (i % cols ? shift : 0); return { tag, x, width: widths[i], top: trunk + 29 + i * step, end: x + widths[i] / 2 }; });
   // All the lines lean the same way, as much as leaves the first of them clear of the number.
   const lean = Math.max(0, Math.min(LEAN, ...spots.map((at) => (at.end - start - 12) / (at.top - trunk))));
   const twigs = spots.map(({ tag, x, width, top, end }) => {
@@ -107,7 +150,7 @@ function layBranch(tags: RigTag[], from: Placed, all: Placed[], pose: { x0: numb
   return { twigs, over: x0 < side + 4 };
 }
 
-export default function RigOverlay({ width, height, pose, tags, title, level, selected, asking, unused, removed, autoNamed, moveAsk, moved, onSelect, onHover, onRename, onOpen, onAuto, onAutoName, onTitle, onExit, outline, outlineKey, walk, scan, branches, matched, onBranch }: {
+export default function RigOverlay({ width, height, pose, tags, title, level, selected, asking, unused, removed, autoNamed, moveAsk, moved, onSelect, onHover, onRename, onOpen, onAuto, onAutoName, onTitle, onExit, outline, outlineKey, walk, scan, branches, matched, onBranch, suggestNames }: {
   width: number; height: number;
   /** The pose's left and right on the stage (CSS pixels). */
   pose: { x0: number; x1: number };
@@ -143,6 +186,8 @@ export default function RigOverlay({ width, height, pose, tags, title, level, se
   branches?: Array<{ key: string; tags: RigTag[] }>;
   /** The tag that is the same symbol on the other side as the one selected or pointed at. */
   matched?: string | null;
+  /** Names to offer in the name box of the tag `key` (of parts that look like it, lib/nameMemory), containing `typed` ("" right after it opens). */
+  suggestNames?: (key: string, typed: string) => string[];
   onBranch?: (key: string) => void;
   onAuto: () => void;
   onTitle: () => void;
@@ -158,12 +203,12 @@ export default function RigOverlay({ width, height, pose, tags, title, level, se
   useLayoutEffect(() => {
     const row = foot.current, head = pills.current;
     if (!row || !head) return;
-    const read = () => { setFootH(row.offsetHeight + 24); setTopL(Math.max(TOP, Math.min(TOP + 80, head.offsetHeight + 24))); };
+    const read = () => { setFootH(row.offsetHeight + 24); document.documentElement.style.setProperty("--cb-rig-foot", `${row.offsetHeight + 24}px`); setTopL(Math.max(TOP, Math.min(TOP + 80, head.offsetHeight + 24))); };
     read();
     const watch = new ResizeObserver(read);
     watch.observe(row);
     watch.observe(head);
-    return () => watch.disconnect();
+    return () => { watch.disconnect(); document.documentElement.style.removeProperty("--cb-rig-foot"); };
   }, []);
   const listed = scan?.rows || null, giving = listed?.reduce((sum, row) => sum + row.added, 0) || 0;
   useEscClose(Boolean(listed), () => scan?.onCancel());
@@ -208,6 +253,16 @@ export default function RigOverlay({ width, height, pose, tags, title, level, se
   };
   const doneRef = useRef(done);
   doneRef.current = done;
+  // The name box offers names of parts that look like this one (components/SpellAssist shows them under the spelling).
+  const suggestRef = useRef(suggestNames);
+  suggestRef.current = suggestNames;
+  useEffect(() => {
+    const box = input.current;
+    if (!selected || !box) return;
+    const first = [...tags, ...inner].find((tag) => tag.key === selected)?.base || "";
+    provideSuggestions(box, (text) => suggestRef.current?.(selected, text.trim() === first ? "" : text) || []);
+    return () => provideSuggestions(box, null);
+  }, [selected]); // eslint-disable-line react-hooks/exhaustive-deps
   // A press anywhere else keeps the name.
   useEffect(() => {
     if (!selected) return;

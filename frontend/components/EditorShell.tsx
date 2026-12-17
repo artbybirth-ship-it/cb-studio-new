@@ -38,7 +38,8 @@ import { buildProjectFile, formatEditedAgo, openProjectFileAsNew, saveProjectFil
 import type { FlaSymbol } from "./poseTimelineParts";
 import PoseTimeline from "./PoseTimeline";
 import Timeline, { selectionLayerIds, type FrameAction, type FrameSelection, type LayerDropTarget } from "./Timeline";
-import { useTimelineHead } from "./TimelineHead";
+import { headSpan, useTimelineHead } from "./TimelineHead";
+import { stagePressedLast } from "@/lib/pressFocus";
 import { multiFrameSkinAt, onionSkinAt } from "@/lib/scene/onion";
 import CharacterEditPanel from "./CharacterEditPanel";
 import NativePoseInPlace from "./NativePoseInPlace";
@@ -93,7 +94,7 @@ import {
   EraserIcon,
 } from "./toolIcons";
 import TextPanel, { type TextValues } from "./TextPanel";
-import PaintBucketDialog, { type BucketWithin } from "./PaintBucketDialog";
+import PaintBucketDialog, { type BucketWorks } from "./PaintBucketDialog";
 import EraserDialog from "./EraserDialog";
 import EraserCursor, { eraserDrag } from "./EraserCursor";
 import { eraseDrawing, eraserStep, eraserTrail, ERASER_DEFAULT, ERASER_MAX, ERASER_MIN, type EraseMode, type EraserTrail } from "@/lib/eraser";
@@ -840,11 +841,13 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const [pencilPrefs, setPencilPrefs] = useState<PencilPrefs>(PENCIL_DEFAULTS);
   const [pencilOptionsOpen, setPencilOptionsOpen] = useState(false);
   const [dropperOptionsOpen, setDropperOptionsOpen] = useState(false);
-  // Paint Bucket options (double-click the tool, or K then Return): where its colour goes inside a symbol, kept for next time.
+  // Paint Bucket options (double-click the tool, or K then Return).
   const [bucketOptionsOpen, setBucketOptionsOpen] = useState(false);
-  const [bucketWithin, setBucketWithin] = useState<BucketWithin>("symbol");
-  useEffect(() => { try { if (localStorage.getItem("cb-bucket-within") === "selection") setBucketWithin("selection"); } catch { /* private window */ } }, []);
-  const saveBucketWithin = (within: BucketWithin) => { setBucketWithin(within); try { localStorage.setItem("cb-bucket-within", within); } catch { /* private window */ } };
+  // Paint Bucket options: All / Work within Fill Only / Work within Stroke Only (kept between visits). A colour put into a symbol
+  // (a pose, a part) changes it everywhere it is used, as in Animate.
+  const [bucketWorks, setBucketWorks] = useState<BucketWorks>("all");
+  useEffect(() => { try { const saved = localStorage.getItem("cb-bucket-works"); if (saved === "fill" || saved === "stroke") setBucketWorks(saved); } catch { /* private window */ } }, []);
+  const saveBucketWorks = (works: BucketWorks) => { setBucketWorks(works); try { localStorage.setItem("cb-bucket-works", works); } catch { /* private window */ } };
   // Eraser (E): what it takes (its options: double-click the tool, or E then Return) and its width in scene pixels ([ and ]), kept for next time.
   const [eraserOptionsOpen, setEraserOptionsOpen] = useState(false);
   const [eraseMode, setEraseMode] = useState<EraseMode>("both");
@@ -958,6 +961,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
 
   // The timeline head's switches (loop playback, onion skin, edit multiple frames), kept in the browser.
   const [timelineHead, changeTimelineHead] = useTimelineHead();
+  const timelineHeadRef = useRef(timelineHead);
+  timelineHeadRef.current = timelineHead;
   const loopPlayback = timelineHead.loop;
   // The scene's last frame (frames 0 … length × FPS − 1): playback stops on it, not on the blank
   // frame after it.
@@ -1372,13 +1377,32 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       });
       return;
     }
-    if (colourItem?.type !== "character") { showNotice("Select a character first, then click its colours, or click a text layer."); return; }
-    const swap = swapPlayerAt(colourItem.id, clientX, clientY);
+    // Nothing need be selected first: inside a pose its character, else what is under the pointer (a character or a drawing).
+    const objects = draftRef.current?.objects || [];
+    const poseCharacter = symbolView ? objects.find((item) => item.id === symbolView.objectId && item.type === "character") : poseOwnerId ? objects.find((item) => item.id === poseOwnerId) : undefined;
+    const under = poseCharacter ? null : dropperSourceAt(clientX, clientY);
+    const colourTarget = poseCharacter || (under?.type === "character" || under?.type === "drawing" ? under : null);
+    if (!colourTarget) { showNotice("Click a character's colours, a drawing or a text layer to make them lighter or darker."); return; }
+    if (colourTarget.locked) { showNotice(`${nameOf(colourTarget)} is locked.`); return; }
+    if (colourTarget.type === "drawing") {
+      mutate((data) => {
+        const item = data.objects.find((object) => object.id === colourTarget.id);
+        if (!item) return;
+        const fill = normalizeHex(item.fillColor), line = normalizeHex(item.strokeColor);
+        if (fill) item.fillColor = shiftLightness(fill, delta);
+        if (line && (toneStroke || !fill)) item.strokeColor = fill ? shiftLike(line, fill, shiftLightness(fill, delta)) : shiftLightness(line, delta);
+      });
+      return;
+    }
+    const characterId = colourTarget.id;
+    const mutateColour = (fn: (item: EditorObject) => void) => mutate((data) => { const item = data.objects.find((object) => object.id === characterId); if (item) fn(item); });
+    const swap = swapPlayerAt(characterId, clientX, clientY);
     const swapFrame = swap?.frame;
     const swapPart = swap?.partKey || "";
-    const scope = swapPart || activeCharacterPart || poseColourScope || "*";
+    // The part picked counts only on the character it belongs to (the one selected).
+    const scope = swapPart || (characterId === selected?.id ? activeCharacterPart : null) || poseColourScope || "*";
     const scopeArg = scope === "*" ? "" : scope;
-    const frame = swapFrame || colourFrameOf(colourItem.id);
+    const frame = swapFrame || colourFrameOf(characterId);
     const rect = frame?.getBoundingClientRect();
     if (!frame || !rect || rect.width <= 0 || rect.height <= 0) return;
     type PlayerColours = Window & {
@@ -1399,7 +1423,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       }
     } catch { original = ""; }
     if (!original) { showNotice("No character colour there. Click on the character's artwork."); return; }
-    const rules = colourItem.colorReplacements || [];
+    const rules = colourTarget.colorReplacements || [];
     const isTone = (rule: ColorReplacement) => rule.id.startsWith("tone-") && rule.scope === scope;
     // What a colour shows now: its own Light/Dark rule, else what the player draws.
     const currentOf = (from: string, target?: ColorReplacement["target"]) =>
@@ -1720,15 +1744,33 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const drawToolActive = activeTool === "pen" || activeTool === "pencil" || activeTool === "brush" || isShapeTool(activeTool);
   const drawMode = activeTool === "pen" || activeTool === "pencil" || activeTool === "brush" || activeTool === "bucket" || isShapeTool(activeTool) || colourItem?.type === "drawing";
   // The rail's Fill / Stroke shows the current Fill / Stroke (what drawings get), unless a character, text or picture is selected.
-  const fillStrokeUsesDraw = drawMode || boxState.kind === "background" || boxState.kind === "none";
+  /**
+   * Colour and stroke options change what is selected only while a selection tool is in hand: Select, Open Select, Free transform,
+   * Scale, Rotate, Reflect, the Text tool (on its text) and the Colour Dropper (its own rules). With any other tool (Pen, Pencil, Brush,
+   * Shapes, Eraser, Scissors, Light/Dark…) they only set the next drawing's look. Paint Bucket and Light/Dark colour what they click.
+   */
+  const lookOnSelection = (tool: typeof activeTool = activeToolRef.current) =>
+    tool === "select" || tool === "direct" || tool === "transform" || tool === "scale" || tool === "rotate" || tool === "reflect" || tool === "text" || tool === "eyedropper";
+  const fillStrokeUsesDraw = drawMode || !lookOnSelection(activeTool) || boxState.kind === "background" || boxState.kind === "none";
   const railFill = fillStrokeUsesDraw ? drawStyle.fillColor : boxState.fillNone ? null : boxState.fill;
   const railStroke = fillStrokeUsesDraw ? drawStyle.strokeColor
     : boxState.kind === "text" ? normalizeHex(colourItem?.textStrokeColor) || null : boxState.strokeNone ? null : boxState.stroke;
   const drawingIds = () => selectedIdsRef.current.filter((id) => draftRef.current?.objects.find((item) => item.id === id)?.type === "drawing");
+  /**
+   * The drawings a Stroke panel change goes to: the selected ones, and with Edit multiple frames on, the drawings on their layers that
+   * start a keyframe between the markers too (Animate: the frames edited together all take the change, in one go).
+   */
+  const strokeTargets = () => {
+    const ids = drawingIds(), range = multiEditRef.current, objects = draftRef.current?.objects || [];
+    if (!range || !ids.length) return ids;
+    const layers = new Set(objects.filter((item) => ids.includes(item.id)).map(layerKeyOf));
+    const more = objects.filter((item) => item.type === "drawing" && !item.locked && !ids.includes(item.id) && layers.has(layerKeyOf(item)) && inRange(startFrameOf(item), range));
+    return [...ids, ...more.map((item) => item.id)];
+  };
   const applyDrawStyle = (patch: { fillColor?: string | null; strokeColor?: string | null }) => {
     setDrawStyle((style) => ({ ...style, ...patch }));
     const ids = drawingIds();
-    if (!ids.length) return;
+    if (!ids.length || !lookOnSelection()) return;
     mutate((data) => {
       for (const item of data.objects) {
         if (!ids.includes(item.id)) continue;
@@ -1760,6 +1802,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (patch.cap) setDrawCap(patch.cap);
     if (patch.corner) setDrawCorner(patch.corner);
     if (patch.arrowStart || patch.arrowEnd) setDrawArrows((arrows) => ({ start: patch.arrowStart || arrows.start, end: patch.arrowEnd || arrows.end }));
+    // Not a selection tool in hand: the settings are only for the next lines.
+    if (!lookOnSelection()) return;
     // In a pose: everything the panel sets goes on the lines of the picked drawn shapes too (weight, cap and corner as Animate has
     // them; dashes, width shapes and arrowheads as the scene's lines, kept on the line: lib/fla/xfl Stroke.line).
     if (nativePoseOpen) {
@@ -1784,7 +1828,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       }
       return;
     }
-    const ids = drawingIds();
+    const ids = strokeTargets();
     if (!ids.length) return;
     mutate((data) => {
       for (const item of data.objects) {
@@ -1810,7 +1854,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const tip = patch.tip ?? (patch.select && brush?.tip ? brush.tip : brushPrefs.tip);
     setBrushPrefs((prefs) => ({ ...prefs, selected: brush?.id || prefs.selected, tip }));
     const ids = drawingIds();
-    if (!ids.length || !brush) return;
+    if (!ids.length || !brush || !lookOnSelection()) return;
     mutate((data) => {
       for (const item of data.objects) if (ids.includes(item.id)) { item.brushKind = brush.kind; item.brushTip = tip; }
     });
@@ -1818,7 +1862,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const applyBrushWeight = (value: number) => {
     setBrushWeight(value);
     const ids = drawingIds();
-    if (ids.length) mutate((data) => { for (const item of data.objects) if (ids.includes(item.id)) item.strokeWidth = value; });
+    if (ids.length && lookOnSelection()) mutate((data) => { for (const item of data.objects) if (ids.includes(item.id)) item.strokeWidth = value; });
   };
   const brushActions = {
     like: (id: string) => setBrushPrefs((prefs) => ({ ...prefs, liked: prefs.liked.includes(id) ? prefs.liked.filter((x) => x !== id) : [...prefs.liked, id] })),
@@ -1855,7 +1899,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     // Selected text: None in the Stroke box takes its outline away (one undo step); its letters always have a fill colour.
     const objects = draftRef.current?.objects || [];
     const texts = selectedIdsRef.current.map((id) => objects.find((item) => item.id === id)).filter((item): item is EditorObject => item?.type === "text" && !item.locked);
-    if (texts.length) {
+    if (texts.length && lookOnSelection()) {
       if (activeBox === "stroke") {
         const ids = texts.filter((item) => item.textStrokeColor || item.textStrokeWidth != null).map((item) => item.id);
         if (ids.length) mutate((data) => { for (const item of data.objects) if (ids.includes(item.id)) { delete item.textStrokeColor; delete item.textStrokeWidth; } });
@@ -1978,17 +2022,55 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   /** The character's own colour under the pointer: its original (what rules match) and what it shows now. */
   const characterColourAt = (objectId: string, clientX: number, clientY: number, scope = "") => {
     const swapped = swapPlayerAt(objectId, clientX, clientY);
-    if (swapped) return { original: swapped.original, current: swapped.current };
+    if (swapped) return { original: swapped.original, current: swapped.current, stroke: false };
     const frame = colourFrameOf(objectId);
     const rect = frame?.getBoundingClientRect();
     if (!frame || !rect || rect.width <= 0 || clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) return null;
     try {
-      const colorAt = (frame.contentWindow as (Window & { cbColorAt?: (x: number, y: number, scope: string) => { picked: string; original: string } | null }) | null)?.cbColorAt;
+      type Pick = { original: string; current: string } | null;
+      const colorAt = (frame.contentWindow as (Window & { cbColorAt?: (x: number, y: number, scope: string) => { picked: string; original: string; stroke?: boolean; pair?: { fill: Pick; stroke: Pick } } | null }) | null)?.cbColorAt;
       const point = playerPointOf(frame, rect, clientX, clientY);
       const hit = typeof colorAt === "function" ? colorAt(point.x, point.y, scope) : null;
       const original = normalizeHex(hit?.original);
-      return original ? { original, current: normalizeHex(hit?.picked) || original } : null;
+      // The object's own fill and stroke (native characters and poses); the older Animate player has none.
+      const one = (pick: Pick | undefined): CharacterColour | null => { const from = normalizeHex(pick?.original); return from ? { original: from, current: normalizeHex(pick?.current) || from } : null; };
+      const pair = hit?.pair ? { fill: one(hit.pair.fill), stroke: one(hit.pair.stroke) } : undefined;
+      return original ? { original, current: normalizeHex(hit?.picked) || original, stroke: Boolean(hit?.stroke), ...(pair ? { pair } : {}) } : null;
     } catch { return null; }
+  };
+  /** A character colour, original and as shown now. */
+  type CharacterColour = { original: string; current: string };
+  /**
+   * The Colour Dropper's click on a character (Illustrator: the Eyedropper picks up the fill AND the stroke of what it is on):
+   * a fill clicked gives that fill and the outline drawn round it; a line clicked gives that line and the fill it outlines, found just
+   * beside it (none when no fill there has it as its outline).
+   */
+  const characterPairAt = (objectId: string, clientX: number, clientY: number, scope = ""): { fill: CharacterColour | null; stroke: CharacterColour | null } | null => {
+    const hit = characterColourAt(objectId, clientX, clientY, scope);
+    if (!hit) return null;
+    // A native character or pose: the one object clicked, its own fill and stroke only (a line with no fill: the stroke alone; a fill
+    // with no line on its edge: the fill alone).
+    if ("pair" in hit && hit.pair) return hit.pair;
+    type Player = Window & { cbColorRelatives?: (hex: string, scope: string) => { strokes: string[] }; cbColorPalette?: (scope: string) => { color: string; current: string }[] };
+    let player: Player | null | undefined = null;
+    try { player = colourFrameOf(objectId)?.contentWindow as Player | null | undefined; } catch { player = null; }
+    const outlinesOf = (original: string) => { try { return (player?.cbColorRelatives?.(original, "")?.strokes || []).map((hex) => normalizeHex(hex)).filter((hex): hex is string => Boolean(hex)); } catch { return []; } };
+    let palette: { color: string; current: string }[] = [];
+    try { palette = player?.cbColorPalette?.("") || []; } catch { palette = []; }
+    const now = (original: string) => normalizeHex(palette.find((entry) => normalizeHex(entry.color) === original)?.current) || original;
+    if (!hit.stroke) {
+      const outline = outlinesOf(hit.original)[0];
+      return { fill: hit, stroke: outline ? { original: outline, current: now(outline) } : null };
+    }
+    // A line: the fill beside it (a few pixels out, all round) that has this line as its outline.
+    for (const reach of [3, 5, 8, 12]) {
+      for (let k = 0; k < 8; k += 1) {
+        const angle = (k * Math.PI) / 4;
+        const near = characterColourAt(objectId, clientX + Math.cos(angle) * reach, clientY + Math.sin(angle) * reach, scope);
+        if (near && !near.stroke && outlinesOf(near.original).includes(hit.original)) return { fill: near, stroke: hit };
+      }
+    }
+    return { fill: null, stroke: hit };
   };
   /** What an original colour of a character shows as now, and its outline colour (Light/Dark's Include Stroke finds it). */
   const characterRelatives = (objectId: string, original: string) => {
@@ -2060,6 +2142,28 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (!targets.length) applyDrawStyle(activeBox === "fill" ? { fillColor: hex } : { strokeColor: hex });
   };
 
+  /** A character's fill and stroke picked up as a look (only what Eyedropper Picks Up ticks; what the object has none of is left as it is). */
+  const pairLook = (pair: { fill: CharacterColour | null; stroke: CharacterColour | null }, picks: DropperPrefs["picks"]): Appearance => ({
+    from: "colour",
+    ...(picks.fill && pair.fill ? { fill: pair.fill.current } : {}),
+    ...(picks.strokeColour && pair.stroke ? { stroke: pair.stroke.current } : {}),
+  });
+  /**
+   * The Colour Dropper's click on a character's colours: the Fill box and the Stroke box take the fill and the stroke picked up (what
+   * Fill/Stroke then changes), and so do the colours the Paint Bucket and the next drawings use. Answers whether anything was picked.
+   */
+  const choosePair = (objectId: string, pair: { fill: CharacterColour | null; stroke: CharacterColour | null }) => {
+    const prefs = dropperPrefsRef.current;
+    const fill = prefs.picks.fill ? pair.fill : null, stroke = prefs.picks.strokeColour ? pair.stroke : null;
+    if (!fill && !stroke) return false;
+    setBoxPicks((previous) => ({ ...(previous?.objectId === objectId && previous.scope === boxScope ? previous : {}), objectId, scope: boxScope,
+      ...(fill ? { fill: fill.original } : {}), ...(stroke ? { stroke: stroke.original } : {}) }));
+    // Only the colours for what is drawn next (never onto a selection: choosing is not painting).
+    setDrawStyle((style) => ({ ...style, ...(fill ? { fillColor: fill.current } : {}), ...(stroke ? { strokeColor: stroke.current } : {}) }));
+    loadedLookRef.current = pairLook(pair, prefs.picks);
+    showNotice(fill && stroke ? `Fill ${fill.current}, Stroke ${stroke.current}.` : fill ? `Fill ${fill.current} (it has no stroke: Stroke unchanged).` : `Stroke ${stroke!.current} (it has no fill: Fill unchanged).`);
+    return true;
+  };
   const dropColour = async (clientX: number, clientY: number, keys: { altKey: boolean; shiftKey: boolean } = { altKey: false, shiftKey: false }) => {
     const prefs = dropperPrefsRef.current;
     // The colour seen at the tip, read from the scene drawn at the playhead (never the selection box, handles or guides).
@@ -2078,12 +2182,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       }
       if (readsAppearance(item)) return readAppearance(item, prefs.picks);
       if (item.type === "character") {
-        const own = characterColourAt(item.id, clientX, clientY);
-        if (own) {
-          const look = colourAppearance(own.current, prefs.picks);
-          // Its outline comes with it; a colour without one gives no stroke (as clicked).
-          return prefs.picks.strokeColour ? { ...look, stroke: characterRelatives(item.id, own.original).outline } : look;
-        }
+        // Its fill and its stroke (Illustrator): a fill clicked and its outline, or a line clicked and the fill it outlines.
+        const pair = characterPairAt(item.id, clientX, clientY);
+        if (pair) return pairLook(pair, prefs.picks);
       }
       const hex = await sample();
       return hex ? colourAppearance(hex, prefs.picks) : null;
@@ -2132,13 +2233,10 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         return;
       }
       if (source?.id === character.id) {
-        // The colour comes from the part being edited when the click is on it, else from anything of the character (the box keeps it for the part).
-        const original = (boxScope !== "*" ? characterColourAt(character.id, clientX, clientY, boxScope)?.original : "") || characterColourAt(character.id, clientX, clientY)?.original;
-        if (original) {
-          setBoxPicks((previous) => ({ ...(previous?.objectId === character.id && previous.scope === boxScope ? previous : {}), objectId: character.id, scope: boxScope, [activeBox]: original }));
-          showNotice(`${activeBox === "fill" ? "Fill" : "Stroke"} box: ${original}. Fill/Stroke (<) changes it.`);
-          return;
-        }
+        // The colours come from the part being edited when the click is on it, else from anything of the character (the boxes keep them for
+        // the part): the Fill box and the Stroke box both (Illustrator).
+        const pair = (boxScope !== "*" ? characterPairAt(character.id, clientX, clientY, boxScope) : null) || characterPairAt(character.id, clientX, clientY);
+        if (pair && choosePair(character.id, pair)) return;
       }
       const look = await lookOf(source);
       if (look) loadedLookRef.current = look;
@@ -2180,16 +2278,20 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     };
     // Off the character's own colours (the stage, the grey around it, a picture, another layer): the colour seen there.
     const seenHex = anywhere ? null : await sampleSeen(clientX, clientY);
-    if (anywhere) {
-      const look = colourAppearance(anywhere.current, prefs.picks);
-      const outline = characterRelatives(character.id, anywhere.original).outline;
-      if (!keys.altKey) loadedLookRef.current = outline && prefs.picks.strokeColour ? { ...look, stroke: outline } : look;
+    // Its fill and its stroke (Illustrator): a fill clicked and its outline, or a line clicked and the fill it outlines.
+    const pair = anywhere ? characterPairAt(character.id, clientX, clientY) : null;
+    if (pair) {
+      if (!keys.altKey) loadedLookRef.current = pairLook(pair, prefs.picks);
     } else if (seenHex && !keys.altKey) loadedLookRef.current = { ...colourAppearance(seenHex, prefs.picks), ...(prefs.picks.strokeColour ? { stroke: null } : {}) };
     // Drawn shapes picked in the pose (Illustrator): a click puts the colour there on them, in the Fill or the Stroke (the active box).
     const shapesPicked = nativePoseOpenRef.current ? nativeTransformRef.current?.shapes?.() || 0 : 0;
     if (!keys.altKey && !keys.shiftKey && shapesPicked) {
-      const hex = anywhere?.current || seenHex;
-      if (hex && nativeTransformRef.current?.paintShapes?.(hex, activeBox)) showNotice(`${activeBox === "fill" ? "Fill" : "Stroke"} of the picked drawing${shapesPicked > 1 ? "s" : ""}: ${hex}.`);
+      // Both the fill and the stroke of what is clicked go onto them (a colour seen off the character: its fill only).
+      const fillHex = prefs.applies.fill ? (pair ? pair.fill?.current : seenHex) : null;
+      const strokeHex = prefs.applies.strokeColour && pair ? pair.stroke?.current : null;
+      if ((fillHex || strokeHex) && nativeTransformRef.current?.paintShapesLook?.(fillHex || null, strokeHex || null)) {
+        showNotice(`${[fillHex ? `Fill ${fillHex}` : "", strokeHex ? `Stroke ${strokeHex}` : ""].filter(Boolean).join(", ")} on the picked drawing${shapesPicked > 1 ? "s" : ""}.`);
+      }
       return;
     }
     if (keys.altKey && !keys.shiftKey) {
@@ -2207,6 +2309,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       return;
     }
     if (!scoped || onPart) {
+      // The Fill box and the Stroke box both take what is clicked (the part's colours when the click is on the picked part).
+      const both = onPart ? characterPairAt(character.id, clientX, clientY, boxScope) : pair;
+      if (both && choosePair(character.id, both)) return;
       const original = (onPart || anywhere)?.original;
       if (original) choose(original);
       else if (seenHex) {
@@ -2236,9 +2341,16 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   //   as Animate changes a symbol everywhere) or only where it was clicked ("Fill in current selection": that part, through its instance names);
   //   a drawing: its fill (Shift: its line); a closed drawing with no fill clicked inside: it gets the fill; an empty area that lines close in:
   //   a new filled drawing just under them. Inside a pose the pose editor does it (NativePoseEditor's stageTool "bucket").
+  //   Its options: All (a fill clicked takes the Fill colour, a line clicked the Stroke colour), Fill Only (lines clicked through), Stroke Only.
+  //   Shift+click always colours a line with the Stroke colour. Nothing need be selected first.
   const bucketAt = (clientX: number, clientY: number, shift: boolean) => {
-    const hex = shift ? drawStyle.strokeColor : drawStyle.fillColor;
-    if (!hex) { showNotice(shift ? "The Stroke is None: choose a Stroke colour first." : "The Fill is None: choose a Fill colour first."); return; }
+    const works: BucketWorks = shift ? "stroke" : bucketWorks;
+    /** The colour for a line or a fill; null (and says so) when that box is None. */
+    const colourFor = (line: boolean) => {
+      const box = line ? drawStyle.strokeColor : drawStyle.fillColor;
+      if (!box || box === "none") { showNotice(line ? "The Stroke is None: choose a Stroke colour first." : "The Fill is None: choose a Fill colour first."); return null; }
+      return box;
+    };
     const objects = draftRef.current?.objects || [];
     const source = dropperSourceAt(clientX, clientY);
     if (source?.locked) { showNotice(`${nameOf(source)} is locked.`); return; }
@@ -2251,28 +2363,45 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       } catch { hit = null; }
       const original = normalizeHex(hit?.original);
       if (!hit || !original) { showNotice("No colour of the character there."); return; }
-      if (!shift && hit.stroke) { showNotice("That is a line: Shift+click colours a line with the Stroke colour."); return; }
-      if (shift && !hit.stroke) { showNotice("Shift+click colours lines: click the line itself, or click without Shift to fill."); return; }
-      const scope = bucketWithin === "symbol" ? (hit.symbol ? `#${hit.symbol}` : "*") : (hit.part || hit.path || "*");
-      const target = shift ? "stroke" as const : "fill" as const;
+      if (works === "fill" && hit.stroke) { showNotice("That is a line: the Paint Bucket is set to Fill Only (double-click it for options)."); return; }
+      if (works === "stroke" && !hit.stroke) { showNotice(shift ? "Shift+click colours lines: click the line itself." : "That is a fill: the Paint Bucket is set to Stroke Only (double-click it for options)."); return; }
+      const line = Boolean(hit.stroke), hex = colourFor(line);
+      if (!hex) return;
+      const scope = hit.symbol ? `#${hit.symbol}` : "*";
+      const target = line ? "stroke" as const : "fill" as const;
       mutate((data) => {
         const item = data.objects.find((object) => object.id === source.id);
         if (!item) return;
         const rules = (item.colorReplacements || []).filter((rule) => !(rule.from === original && rule.scope === scope && rule.target === target && rule.match === "exact"));
         item.colorReplacements = hex === original ? rules : [...rules, { id: `bucket-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, from: original, to: hex, target, scope, match: "exact" as const }];
       });
-      showNotice(`${shift ? "Line" : "Fill"} ${original} → ${hex}, ${bucketWithin === "symbol" ? "everywhere that symbol is used" : "in this part only"}.`);
+      showNotice(`${line ? "Line" : "Fill"} ${original} → ${hex}, everywhere that symbol is used.`);
       return;
     }
-    if (source?.type === "drawing") {
-      mutate((data) => { const item = data.objects.find((object) => object.id === source.id); if (item) { if (shift) item.strokeColor = hex; else item.fillColor = hex; } });
-      return;
-    }
-    if (shift) { showNotice("Shift+click a line to colour it with the Stroke colour."); return; }
     const world = stageViewRef.current?.toWorld?.(clientX, clientY), edge = stageViewRef.current?.toWorld?.(clientX + 1, clientY);
-    if (!world || !edge) return;
-    const drawings = [...objects].reverse().filter((item) => item.type === "drawing" && !item.hidden && item.paths?.length && inLayerSpan(item, playhead));
     const shown = (item: EditorObject) => ({ ...item, ...resolveObjectTransformAtTime(item, playhead) }) as EditorObject;
+    if (source?.type === "drawing") {
+      // All: on its line (within 4 px) it is the line that is clicked, else its fill.
+      let line = works === "stroke";
+      if (works === "all" && world && edge && source.strokeColor && source.strokeColor !== "none") {
+        const at = shown(source), local = worldToDrawing(at, world), next = worldToDrawing(at, edge);
+        const perPixel = Math.hypot(next.x - local.x, next.y - local.y) || 1;
+        const probe = document.createElement("canvas").getContext("2d");
+        if (probe) {
+          probe.lineWidth = Math.max(Number(source.strokeWidth || 0), 8 * perPixel);
+          probe.lineCap = "round"; probe.lineJoin = "round";
+          line = (source.paths || []).some((path) => probe.isPointInStroke(new Path2D(pathD(path)), local.x, local.y));
+        }
+      }
+      const hex = colourFor(line);
+      if (!hex) return;
+      mutate((data) => { const item = data.objects.find((object) => object.id === source.id); if (item) { if (line) item.strokeColor = hex; else item.fillColor = hex; } });
+      return;
+    }
+    if (works === "stroke") { showNotice("Click a line to colour it with the Stroke colour."); return; }
+    const hex = colourFor(false);
+    if (!hex || !world || !edge) return;
+    const drawings = [...objects].reverse().filter((item) => item.type === "drawing" && !item.hidden && item.paths?.length && inLayerSpan(item, playhead));
     // A closed drawing clicked inside: it is filled (top-most first).
     const probe = document.createElement("canvas").getContext("2d");
     for (const item of drawings) {
@@ -2401,7 +2530,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // ---- Fill/Stroke (<): text → its colour with Include Stroke / Shadow; a character → the colour in its
   // Fill / Stroke box; a picture → its fill; nothing selected → the stage background.
   const openFillStroke = (boxArg?: "fill" | "stroke") => {
-    if (drawMode) { const box = boxArg || activeBox; setActiveBox(box); setDrawPicker(box); return; }
+    if (drawMode || !lookOnSelection(activeTool)) { const box = boxArg || activeBox; setActiveBox(box); setDrawPicker(box); return; }
     if (editingTextRef.current || selected?.type === "text") { setTextFillStrokeOpen(true); return; }
     if (boxState.kind === "none") { showNotice("Fill/Stroke works on text, characters, pictures and the stage background."); return; }
     const box = boxArg && boxState[boxArg] ? boxArg : boxState[activeBox] ? activeBox : "fill";
@@ -2803,31 +2932,34 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const draftObjects = draft?.objects;
   // "Selected frames": the frames selected on the timeline itself (a pick on the canvas selects its layer's frames too, which is not a range).
   const multiFrames = frameSelection && !frameSelectionFromCanvasRef.current ? frameSelection : null;
-  const multiRange = timelineHead.multi && !isPlaying
-    ? (timelineHead.multiFrames === "selected"
-      ? (multiFrames ? { from: Math.min(multiFrames.from, multiFrames.to), to: Math.max(multiFrames.from, multiFrames.to) } : null)
-      // The markers on the ruler, once dragged (components/Timeline); else every frame.
-      : timelineHead.multiMarks ? { from: timelineHead.multiMarks.from, to: timelineHead.multiMarks.to } : { from: -Infinity, to: Infinity })
-    : null;
+  // The frames between the ruler's markers (components/TimelineHead headSpan): round the playhead, as dragged, every frame or the
+  // frames selected on the timeline.
+  const headFrame = Math.floor(playhead * TIMELINE_FPS + 1e-4);
+  const multiRange = isPlaying ? null : headSpan(timelineHead, "multi", headFrame, Infinity, multiFrames);
+  const onionRange = isPlaying ? null : headSpan(timelineHead, "onion", headFrame, Infinity, multiFrames);
   const multiEditRef = useRef(multiRange);
   multiEditRef.current = multiRange;
   const multiFrom = multiRange?.from, multiTo = multiRange?.to;
+  const onionFrom = onionRange?.from, onionTo = onionRange?.to;
   const onionSkin = useMemo(() => {
     if (isPlaying) return null;
-    if (multiFrom != null && multiTo != null) return multiFrameSkinAt(draftObjects || [], { playhead, from: multiFrom, to: multiTo, enteredGroup: enteredObjectGroup });
-    if (!timelineHead.onion) return null;
-    return onionSkinAt(draftObjects || [], {
-      playhead, range: timelineHead.onionRange, colors: timelineHead.onionColors, opacity: timelineHead.onionOpacity, outline: timelineHead.onionOutline,
-      enteredGroup: enteredObjectGroup, selectedIds: timelineHead.onionFrames === "selected" ? selectedObjectIds : null,
-    });
-  }, [timelineHead, isPlaying, draftObjects, playhead, enteredObjectGroup, selectedObjectIds, multiFrom, multiTo]);
+    // Both switches may be on (Animate): the frames edited together lie under the frame, the onion skin over it (lib/scene/onion).
+    const onion = onionFrom != null && onionTo != null ? onionSkinAt(draftObjects || [], {
+      playhead, from: onionFrom, to: onionTo, range: timelineHead.onionRange, colors: timelineHead.onionColors, opacity: timelineHead.onionOpacity, outline: timelineHead.onionOutline,
+      // Every unlocked, shown layer is skinned (Animate); "Selected frames" picks the frames, not the layers (headSpan).
+      enteredGroup: enteredObjectGroup,
+    }) : null;
+    const multi = multiFrom != null && multiTo != null ? multiFrameSkinAt(draftObjects || [], { playhead, from: multiFrom, to: multiTo, enteredGroup: enteredObjectGroup }) : null;
+    if (multi && onion) return { ...multi, onion, key: `${multi.key}||${onion.key}` };
+    return multi || onion;
+  }, [timelineHead, isPlaying, draftObjects, playhead, enteredObjectGroup, selectedObjectIds, multiFrom, multiTo, onionFrom, onionTo]);
   const playheadRef = useRef(playhead);
   playheadRef.current = playhead;
 
-  const selectFrames = useCallback((selection: FrameSelection) => {
+  const selectFrames = useCallback((selection: FrameSelection, options?: { quiet?: boolean }) => {
     frameSelectionFromCanvasRef.current = false;
     setFrameSelection(selection);
-    if (!selection) return;
+    if (!selection || options?.quiet) return;
     setPlaying(false);
     // The selected layers are selected on the canvas too (every object of a layer that holds several).
     const ids = Array.from(new Set(selectionLayerIds(selection).flatMap((key) => {
@@ -2877,10 +3009,17 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const shapeMembers = objects.filter((item) => item.shapeGroup && shapeGroups.has(item.shapeGroup) && !item.locked).map((item) => item.id);
     return Array.from(new Set([...ids, ...members, ...shapeMembers]));
   }, []);
+  // Edit multiple frames on "Selected frames": the frames selected on the timeline stay selected while objects are picked on the canvas
+  // (the range edited together); the keys then act on what is picked there (lib/pressFocus).
+  const keepsFrames = () => {
+    const head = timelineHeadRef.current;
+    return Boolean(head.multi && head.multiFrames === "selected" && frameSelectionRef.current && !frameSelectionFromCanvasRef.current);
+  };
   const selectFromCanvas = useCallback((id: string | null) => {
     const ids = id ? withObjectGroups([id]) : [];
     if (ids.length > 1) changeSelection(ids);
     else selectEditorObject(id);
+    if (keepsFrames()) return;
     const selection = ids.length ? layerFramesSelection(ids) : null;
     frameSelectionFromCanvasRef.current = Boolean(selection);
     setFrameSelection(selection);
@@ -2888,6 +3027,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const changeSelectionFromCanvas = useCallback((picked: string[]) => {
     const ids = withObjectGroups(picked);
     changeSelection(ids);
+    if (keepsFrames()) return;
     const selection = ids.length ? layerFramesSelection(ids) : null;
     frameSelectionFromCanvasRef.current = Boolean(selection);
     setFrameSelection(selection);
@@ -3247,7 +3387,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       // Animate timeline keys: K/F6 keyframe, F7 blank keyframe, F5 insert frame,
       // Shift+F5 remove frames, Shift+F6 clear keyframe, "," / "." previous / next frame.
       const timelineCommand = (action: FrameAction) => {
-        const selection = frameSelectionFromCanvasRef.current ? null : frameSelectionRef.current;
+        const selection = frameSelectionFromCanvasRef.current || stagePressedLast() ? null : frameSelectionRef.current;
         // Nothing picked on the timeline: every selected object (all of a group) at the playhead.
         const objects = draftRef.current?.objects || [];
         const layerIds = selection ? selectionLayerIds(selection) : Array.from(new Set(selectedIdsRef.current.map((id) => {
@@ -3307,6 +3447,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         return;
       }
       if (plainKey && (event.key === "," || event.key === ".")) {
+        // Inside a symbol or a pose (in place, or the Character Pose editor) its own timeline steps (Illustrator, Animate): the scene stays.
+        if (symbolViewRef.current || nativePoseOpenRef.current || document.querySelector(".cb-pose-editor")) return;
         event.preventDefault();
         setPlaying(false);
         const frame = Math.max(0, Math.floor(playheadRef.current * TIMELINE_FPS + 1e-6) + (event.key === "," ? -1 : 1));
@@ -6594,7 +6736,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (!draft || !project) return null;
     const transform = { read: readTransform, change: changeTransform, linked: transformLinked, onLinked: setTransformLinked, onPanel: () => setTransformOpen(true) };
     const target = selectedObjectIds.join(",");
-    if (nativePoseOpen) return { label: "", target, pose: { linked: transformLinked, onLinked: setTransformLinked, onStrokePanel: () => setStrokeOpen((open) => !open), onNote: (text: string) => showNotice(text) } };
+    if (nativePoseOpen) return { label: "", target, pose: { linked: transformLinked, onLinked: setTransformLinked, onStrokePanel: () => setStrokeOpen((open) => !open), onNote: (text: string) => showNotice(text), onWeight: (strokeWidth: number) => applyDrawStroke({ strokeWidth }) } };
     const align = { run: runAlign, toStage: alignToStage, onToStage: setAlignToStage };
     if (symbolView) return { label: symbolObjectNow?.name || "Character", target: selectedProps.join(","), ...(selectedProps.length ? { align, transform: { ...transform, rotation: true } } : {}) };
     const colourOf = (colour?: string | null) => (colour && colour !== "none" ? normalizeHex(colour) || colour : null);
@@ -6626,10 +6768,15 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (drawings && !locked) {
       const first = visible[0];
       const pick = (box: "fill" | "stroke") => () => { setActiveBox(box); setDrawPicker(box); };
+      // Not a selection tool in hand: the colours and weight shown (and set) are the next drawing's, the selected ones stay as they are.
+      if (!lookOnSelection(activeTool)) return { label: one ? (one.symbolId ? "Symbol" : "Drawing") : `${visible.length} drawings`, target, ...shared,
+        fill: { colour: colourOf(drawStyle.fillColor), title: "Fill colour of the next drawing", onClick: pick("fill") }, stroke: { colour: colourOf(drawStyle.strokeColor), title: "Stroke colour of the next drawing", onClick: pick("stroke") },
+        weight: { value: drawStyle.strokeWidth, title: "Stroke weight of the next drawing", onChange: (strokeWidth) => applyDrawStroke({ strokeWidth }), onPanel: () => setStrokeOpen((open) => !open) } };
       return { label: one ? (one.symbolId ? "Symbol" : "Drawing") : `${visible.length} drawings`, target, ...shared,
         fill: { colour: colourOf(first.fillColor), title: "Fill colour", onClick: pick("fill") }, stroke: { colour: colourOf(first.strokeColor), title: "Stroke colour", onClick: pick("stroke") },
         weight: { value: Number(first.strokeWidth ?? drawStyle.strokeWidth), title: "Stroke weight", onChange: (strokeWidth) => applyDrawStroke({ strokeWidth }), onPanel: () => setStrokeOpen((open) => !open) } };
     }
+    if (one?.type === "text" && !locked && !lookOnSelection(activeTool)) return { label: "Text", target, ...shared, text: textBits(one) };
     if (one?.type === "text" && !locked) {
       const outline = colourOf(one.textStrokeColor);
       return { label: "Text", target, ...shared, text: textBits(one),
@@ -6683,7 +6830,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // Rotate / Scale / Reflect inside an open pose: a click sets the transformation point, Option+click also opens the tool's dialog.
   const nativeStageTool: NativeStageTool | null = !nativePoseOpen ? null
     : activeTool === "rotate" || activeTool === "scale" || activeTool === "reflect" ? { kind: activeTool, onDialog: () => openTransformDialogRef.current(activeTool) }
-    : activeTool === "bucket" ? { kind: "bucket", fill: drawStyle.fillColor || "", stroke: drawStyle.strokeColor || "", within: bucketWithin,
+    : activeTool === "bucket" ? { kind: "bucket", fill: drawStyle.fillColor || "", stroke: drawStyle.strokeColor || "", within: "symbol", works: bucketWorks,
         onRule: (rule) => {
           const ownerId = symbolView?.objectId;
           if (!ownerId) return;
@@ -7503,8 +7650,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       // Direct Selection has points or a segment selected: Delete removes those (components/DirectOverlay), not the layer.
       if (document.body.dataset.cbPoints) return;
       // Frames are selected in the pose timeline: Delete is theirs (it clears the drawing of the selected keyframes), never the layer's part.
-      if (document.querySelector(".cb-symbol-sel")) return;
-      const frames = frameSelectionFromCanvasRef.current ? null : frameSelectionRef.current;
+      // (Unless a part was picked on the stage after them: Delete is then the part's, lib/pressFocus.)
+      if (document.querySelector(".cb-symbol-sel") && !stagePressedLast()) return;
+      const frames = frameSelectionFromCanvasRef.current || stagePressedLast() ? null : frameSelectionRef.current;
       if (frames) {
         // Frames are selected on the timeline: Delete clears the keyframe there (Animate).
         event.preventDefault();
@@ -7685,6 +7833,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const onKeyDown = (event: KeyboardEvent) => {
       if (scaleRotateOpenRef.current || isTypingTarget(event.target)) return;
 
+      // A dialog or panel open (or the key pressed inside one): Escape is for it alone (it closes), nothing steps out.
+      if (event.key === "Escape" && (document.querySelector(MODAL_DIALOG) || (event.target instanceof Element && event.target.closest('[role="dialog"], [data-drag-handle], .cb-cp-modal')))) return;
       // Esc steps out one level (Illustrator's isolation mode): an entered group or part, the part a
       // selected piece sits in, then the character itself.
       if (event.key === "Escape" && (activeCharacterPart || characterIsolated)) {
@@ -8505,6 +8655,34 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     frameSelectionFromCanvasRef.current = Boolean(selection);
     setFrameSelection(selection);
   };
+  /**
+   * Duplicate Layers (Animate): a copy of each of these layers, with all its frames, just above it, named "… copy"; the copies are
+   * selected. The copies get layer and group tags of their own, so they are layers of their own. One undo step.
+   */
+  const duplicateRows = (keys: string[]) => {
+    const stamp = Date.now();
+    const after = new Map<string, EditorObject[]>();
+    const made: string[] = [];
+    keys.forEach((key, k) => {
+      const members = rowMembers(key);
+      if (!members.length) return;
+      const copies = members.map((item, n) => {
+        const copy = clone(item);
+        copy.id = `${String(item.id).split("-copy-")[0]}-copy-${stamp}${k}${n}`;
+        return copy;
+      });
+      retagCopies(copies, stamp + k);
+      const title = members[0].layerName || members[0].name;
+      // A merged layer (its objects share one layer tag, made fresh by retagCopies) keeps one name; a one-object layer is its object's name.
+      if (copies.length > 1) { if (title && members.every((item) => item.layer && item.layer === members[0].layer)) copies.forEach((copy) => { copy.layerName = `${title} copy`; }); }
+      else if (copies[0].name) { copies[0].name = `${copies[0].name} copy`; delete copies[0].layerName; }
+      after.set(members[members.length - 1].id, copies);
+      made.push(...copies.map((copy) => copy.id));
+    });
+    if (!made.length) return;
+    mutate((data) => { data.objects = data.objects.flatMap((item) => [item, ...(after.get(item.id) || []).map((copy) => clone(copy))]); });
+    if (made.length > 1) changeSelection(made); else selectEditorObject(made[0]);
+  };
   const deleteRow = (key: string) => {
     if (!isCombinedRow(key)) { deleteLayer(key); return; }
     const ids = new Set(rowMembers(key).map((item) => item.id));
@@ -8867,11 +9045,11 @@ export default function EditorShell({ projectId }: { projectId: string }) {
           <ToolGroup label="Colour" panelTitle="Colour" panelClassName="cb-colour-flyout" icon={<ColourStateIcon fill={railFill} stroke={railStroke} front={activeBox} />} active={railHighlight === "colour"}
             onPrimary={fillStrokeRailClick} primaryDoubleClick buttonClassName="cb-colour-rail" moreHint="click+hold, or click the corner mark, for the Colour tools" onPress={() => setRailHighlight("colour")} title="Fill / Stroke: click the square (fill) or the ring (stroke) to make it active, double-click it for its colour; the arrow swaps (Shift+X). X switches, D = white fill / black stroke, / = None"
             items={[
-              { id: "light-dark", label: "Light/Dark", shortcut: "⇧⌘ L", icon: <LightDarkIcon />, active: activeTool === "tone", title: "Light/Dark: click colours on the selected character, or a text layer, to make them lighter or darker (Option reverses)", onSelect: () => { setActiveTool("tone"); setRailHighlight("colour"); } },
+              { id: "light-dark", label: "Light/Dark", shortcut: "⇧⌘ L", icon: <LightDarkIcon />, active: activeTool === "tone", title: "Light/Dark: click colours of a character, a drawing or a text layer to make them lighter or darker, nothing need be selected (Option reverses)", onSelect: () => { setActiveTool("tone"); setRailHighlight("colour"); } },
               { id: "find-replace", label: "Find/Replace", shortcut: "⇧⌘F", icon: <FindReplaceIcon />, active: findReplaceOpen, title: "Find and Replace: colour, text or font", onSelect: () => setFindReplaceOpen(true) },
               { id: "adjust", label: "Adjust colour", icon: <AdjustColourIcon />, active: Boolean(adjust), title: "Adjust colour balance of the selected character or text", onSelect: openAdjust },
               { id: "dropper", label: "Colour Dropper", shortcut: "i", icon: <EyedropperIcon />, active: activeTool === "eyedropper", title: "Colour Dropper (i), Illustrator's Eyedropper: click an object to copy its look onto the selection (nothing selected: onto the next drawings); Shift+click copies only the colour seen; Option+click puts the look picked up on what you click; Shift+Option+click adds only what is missing. Double-click (or i then Return) for Eyedropper Options", onSelect: () => { setActiveTool("eyedropper"); setRailHighlight("colour"); }, onDoubleClick: () => { setActiveTool("eyedropper"); setRailHighlight("colour"); setDropperOptionsOpen(true); } },
-              { id: "bucket", label: "Paint Bucket", shortcut: "K", icon: <PaintBucketIcon />, active: activeTool === "bucket", title: "Paint Bucket (K): click a colour of a character, or a drawing, to fill it with the Fill colour (an empty area closed in by lines gets a new fill); Shift+click colours a line with the Stroke colour. Double-click (or K then Return) for Paint Bucket options", onSelect: () => { setActiveTool("bucket"); setRailHighlight("colour"); }, onDoubleClick: () => { setActiveTool("bucket"); setRailHighlight("colour"); setBucketOptionsOpen(true); } },
+              { id: "bucket", label: "Paint Bucket", shortcut: "K", icon: <PaintBucketIcon />, active: activeTool === "bucket", title: "Paint Bucket (K): click a fill to give it the Fill colour, or a line to give it the Stroke colour, on a character or a drawing, nothing need be selected (an empty area closed in by lines gets a new fill); Shift+click always colours a line. Double-click (or K then Return) for Paint Bucket options: All, Fill Only, Stroke Only", onSelect: () => { setActiveTool("bucket"); setRailHighlight("colour"); }, onDoubleClick: () => { setActiveTool("bucket"); setRailHighlight("colour"); setBucketOptionsOpen(true); } },
             ]}>
           </ToolGroup>
           <ToolGroup label="Draw" panelTitle="Draw" panelClassName="cb-colour-flyout cb-draw-flyout" icon={<DrawIcon />} active={railHighlight === "draw"} onPress={() => setRailHighlight("draw")} title="Draw: pen, pencil, brush, shapes, stroke and library"
@@ -8917,7 +9095,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             arrows={drawArrows} onArrow={(which, kind) => applyDrawStroke(which === "start" ? { arrowStart: kind } : { arrowEnd: kind })}
             dash={drawDash} onDash={(patch) => applyDrawStroke({ dash: patch })} onJoin={() => joinStrokesRef.current()} onExpand={() => openExpandRef.current()} />
         )}
-        {bucketOptionsOpen && <PaintBucketDialog initial={bucketWithin} onCancel={() => setBucketOptionsOpen(false)} onDone={(within) => { setBucketOptionsOpen(false); saveBucketWithin(within); }} />}
+        {bucketOptionsOpen && <PaintBucketDialog initial={bucketWorks} onCancel={() => setBucketOptionsOpen(false)} onDone={(works) => { setBucketOptionsOpen(false); saveBucketWorks(works); }} />}
         {eraserOptionsOpen && <EraserDialog initial={eraseMode} onCancel={() => setEraserOptionsOpen(false)} onDone={(mode) => { setEraserOptionsOpen(false); saveEraseMode(mode); }} />}
         {activeTool === "erase" && <EraserCursor size={eraserOnScreen} />}
         {dropperOptionsOpen && (
@@ -9013,7 +9191,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                 <label><input type="checkbox" checked={toneStroke} onChange={(event) => setToneStroke(event.target.checked)} /> Include Stroke</label>
                 <label title="Text shadows"><input type="checkbox" checked={toneShadow} onChange={(event) => setToneShadow(event.target.checked)} /> Include Shadow</label>
               </div>
-              <p>Select a character first, then click its colours{selected?.type === "character" && activeCharacterPart ? " (selected part only)" : ""}, or click a text layer. Include Stroke: its outlines change too; Include Shadow: its shadows and light tones change too. Press Option for reverse, Shift for a small step.</p>
+              <p>Click the colours of a character{selected?.type === "character" && activeCharacterPart ? " (on the selected one: that part only)" : ""}, a drawing or a text layer: nothing need be selected. Include Stroke: its outlines change too; Include Shadow: its shadows and light tones change too. Press Option for reverse, Shift for a small step.</p>
             </div>
           </div>
         )}
@@ -9228,7 +9406,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               </nav>
             )}
             {notice && (
-              <div key={notice.id} className={`cb-canvas-notice ${notice.tone === "error" ? "error" : ""}`} role={notice.tone === "error" ? "alert" : "status"}>
+              <div key={notice.id} className={`cb-canvas-notice ${notice.tone === "error" ? "error" : ""} ${rigOn ? "rigging" : ""}`} role={notice.tone === "error" ? "alert" : "status"}>
                 {notice.text}
               </div>
             )}
@@ -9521,6 +9699,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             onReorderLayers={reorderLayers}
             onMoveFramesToLayer={moveFramesToLayer}
             onDeleteLayer={deleteRow}
+            onDuplicateLayers={duplicateRows}
+            markSelection={multiFrames}
             onUpdateLayerTiming={updateRowTiming}
             onToggleLayerLoop={toggleRowLoop}
             onClipDragChange={onClipDragChange}

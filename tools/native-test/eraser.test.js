@@ -25,9 +25,9 @@ function check(name, was, rule, raw, r, unit = 1) {
   const on = (w) => (rule === "evenodd" ? w % 2 !== 0 : w !== 0);
   let bad = 0, n = 0, took = false;
   for (let i = 0; i < 2500; i += 1) {
-    const p = { x: rnd() * 400, y: rnd() * 400 }, d = dist(p, raw), w = on(winding(before, p));
+    const p = { x: rnd() * 400, y: rnd() * 400 }, d = dist(p, trail.points), w = on(winding(before, p));
     if (w && d < r) took = true;
-    if (Math.abs(d - r) < 0.6 * unit || before.some((pts) => dist(p, pts, true) < 0.3)) continue;
+    if (Math.abs(d - r) < 1.2 * unit || before.some((pts) => dist(p, pts, true) < 0.3)) continue;
     const want = w && d > r, wn = winding(after, p);
     n += 1;
     if (want !== on(wn) || (left && left.every((l) => typeof l !== "number") && want !== (wn !== 0))) bad += 1; // new outlines are right for both rules
@@ -72,6 +72,23 @@ assert(took > 150);
   let now = [oval(200, 200, 150, 120)];
   for (let i = 0; i < 30; i += 1) { const { left } = check(`again ${i}`, now, "nonzero", drag(12, 100 + rnd() * 200, 100 + rnd() * 200, 0.6), 6 + rnd() * 8); if (left) now = paths(left, now); }
 }
+// a shaky hand: the track is steadied (never more than a few pixels from the pointer, both ends where it was), the cut is smooth with few points
+{
+  const shaky = Array.from({ length: 400 }, (_, i) => ({ x: 80 + i * 0.6 + (rnd() - 0.5) * 3, y: 200 + 40 * Math.sin(i / 60) + (rnd() - 0.5) * 3 }));
+  const trail = E.eraserTrail(shaky, 12, 1), steady = trail.points;
+  assert.deepEqual([steady[0], steady[steady.length - 1]], [shaky[0], shaky[shaky.length - 1]]);
+  assert(steady.every((q) => dist(q, shaky) < 3), "stays near the pointer");
+  const count = trail.outline.reduce((n, p) => n + p.anchors.length, 0);
+  assert(count <= 20, `the cut has ${count} points`);
+  // a slow drag in many little steps erases what one quick straight drag does
+  const slow = Array.from({ length: 301 }, (_, i) => ({ x: 100 + i, y: 200 })), quick = [{ x: 100, y: 200 }, { x: 400, y: 200 }];
+  assert.deepEqual(E.eraserTrail(slow, 10, 1).points.map((q) => [Math.round(q.x * 1e6), Math.round(q.y * 1e6)]), E.eraserTrail(quick, 10, 1).points.map((q) => [Math.round(q.x * 1e6), Math.round(q.y * 1e6)]));
+  // built up as the hand moves, or all at once: the same
+  let built = null;
+  for (let k = 2; k <= shaky.length; k += 2) built = E.eraserTrail(shaky.slice(0, k), 12, 1, built);
+  const all = (t) => t.outline.map((p) => flat(p));
+  for (let k = 0; k < 3000; k += 1) { const q = { x: 60 + rnd() * 340, y: 140 + rnd() * 120 }, d = dist(q, steady); if (Math.abs(d - 12) > 1.5) assert.equal(winding(all(built), q) !== 0, d < 12, "built up"); }
+}
 // neighbours that share an edge are cut along the very same curve
 {
   const trail = E.eraserTrail(drag(30, 150, 200, 0.4), 15, 1);
@@ -88,7 +105,7 @@ assert(took > 150);
     for (let k = 3; k <= pts.length; k += 3) { const t0 = performance.now(); trail = E.eraserTrail(pts.slice(0, k), 10, 1, trail); E.eraseFill([rect(50, 50, 350, 350)], "nonzero", trail); slow = Math.max(slow, performance.now() - t0); }
     console.log(`  ${name} long drag: ${slow.toFixed(0)} ms at most, ${trail.points.length} points, outline ${trail.outline.reduce((n, p) => n + p.anchors.length, 0)} points`);
     const t1 = performance.now(), whole = E.eraserTrail(pts, 10, 1); console.log(`    all at once ${(performance.now() - t1).toFixed(0)} ms`);
-    for (const one of [trail, whole]) { const polys = one.outline.map((p) => flat(p)); for (let k = 0; k < 2000; k += 1) { const p = { x: rnd() * 400, y: rnd() * 400 }, d = dist(p, pts); if (Math.abs(d - 10) > 0.6) assert.equal(winding(polys, p) !== 0, d < 10, `${name}: the trail's outline`); } }
+    for (const one of [trail, whole]) { const polys = one.outline.map((p) => flat(p)); for (let k = 0; k < 2000; k += 1) { const p = { x: rnd() * 400, y: rnd() * 400 }, d = dist(p, one.points); if (Math.abs(d - 10) > 1.2) assert.equal(winding(polys, p) !== 0, d < 10, `${name}: the trail's outline`); } }
   }
 }
 
@@ -112,9 +129,9 @@ const line = (pts, closed = false) => ({ closed, anchors: pts.map(([x, y]) => co
 }
 for (let i = 0; i < 300; i += 1) {
   const p = { ...blob(200, 200, 300), closed: i % 2 === 0 }, raw = drag(1 + Math.floor(rnd() * 40), 100 + rnd() * 200, 100 + rnd() * 200, 1), r = 3 + rnd() * 30;
-  const cut = E.eraseLine(p, E.eraserTrail(raw, r, 1), 1, false), was = flat(p), now = cut ? cut.map((c) => flat(c.path)) : [was];
-  if (!cut) { assert(was.every((q) => dist(q, raw) > r - 0.5), `line ${i}`); continue; }
-  for (const q of was) { const d = dist(q, raw), here = now.some((pts) => dist(q, pts) < 0.2); if (d > r + 1.5) assert(here, `line ${i}: a piece is missing`); if (d < r - 1.5) assert(!now.some((pts) => dist(q, pts) < 0.02) || was.some((w) => dist(w, raw) > r && Math.hypot(w.x - q.x, w.y - q.y) < 1.5), `line ${i}: not erased`); }
+  const trail = E.eraserTrail(raw, r, 1), cut = E.eraseLine(p, trail, 1, false), was = flat(p), now = cut ? cut.map((c) => flat(c.path)) : [was];
+  if (!cut) { assert(was.every((q) => dist(q, trail.points) > r - 0.5), `line ${i}`); continue; }
+  for (const q of was) { const d = dist(q, trail.points), here = now.some((pts) => dist(q, pts) < 0.2); if (d > r + 1.5) assert(here, `line ${i}: a piece is missing`); if (d < r - 1.5) assert(!now.some((pts) => dist(q, pts) < 0.02) || was.some((w) => dist(w, trail.points) > r && Math.hypot(w.x - q.x, w.y - q.y) < 1.5), `line ${i}: not erased`); }
 }
 
 // ---- drawings on the scene
@@ -137,7 +154,7 @@ const erase = (item, pts, r, mode) => E.eraseDrawing(item, item, E.eraserTrail(p
   const bent = drawing({ rotation: 30, scale: 1.5, stretchX: 2, flipX: true, strokeColor: "none" }), raw = [{ x: 220, y: 150 }, { x: 240, y: 240 }];
   out = erase(bent, raw, 14, "both");
   const at = (o) => o.paths.map((p) => flat(p).map((q) => D.drawingToWorld(o, q))), was = at(bent), now = out.flatMap(at);
-  for (let i = 0; i < 4000; i += 1) { const p = { x: rnd() * 600 - 100, y: rnd() * 600 - 100 }, d = dist(p, raw); if (Math.abs(d - 14) < 0.5 || was.some((w) => dist(p, w, true) < 0.5)) continue; assert.equal(winding(now, p) !== 0, winding(was, p) !== 0 && d > 14); }
+  for (let i = 0; i < 4000; i += 1) { const p = { x: rnd() * 600 - 100, y: rnd() * 600 - 100 }, d = dist(p, raw); if (Math.abs(d - 14) < 1.2 || was.some((w) => dist(p, w, true) < 0.5)) continue; assert.equal(winding(now, p) !== 0, winding(was, p) !== 0 && d > 14); }
   // a tapered line and a brush become filled shapes, marked as line art
   out = erase(drawing({ fillColor: undefined, strokeProfile: "taperBoth", strokeWidth: 20, paths: [line([[-100, 0], [100, 0]])] }), [{ x: 200, y: 200 }], 10, "both");
   assert.equal(out.length, 1); assert(out[0].lineArt && out[0].fillColor === "#000000" && out[0].paths.length === 2 && !out[0].strokeProfile);
@@ -166,7 +183,7 @@ const erase = (item, pts, r, mode) => E.eraseDrawing(item, item, E.eraserTrail(p
   const out = X.eraseShape(shape, m, trail, "both");
   assert.equal(out.fills[1], shape.fills[1]); assert.equal(out.strokes[0].paths.includes(shape.strokes[0].paths[1]), true); assert.equal(out.strokes[0].paths.length, 3);
   const polys = (s) => s.fills[0].paths.map((c) => flat(R.drawPathOf(c, m))), was = polys(shape), now = polys(out);
-  for (let i = 0; i < 3000; i += 1) { const p = { x: 30 + rnd() * 70, y: 30 + rnd() * 80 }, d = dist(p, trail.points); if (Math.abs(d - 5) < 0.3 || was.some((w) => dist(p, w, true) < 0.3)) continue; assert.equal(winding(now, p) % 2 !== 0, winding(was, p) % 2 !== 0 && d > 5); }
+  for (let i = 0; i < 3000; i += 1) { const p = { x: 30 + rnd() * 70, y: 30 + rnd() * 80 }, d = dist(p, trail.points); if (Math.abs(d - 5) < 0.6 || was.some((w) => dist(p, w, true) < 0.3)) continue; assert.equal(winding(now, p) % 2 !== 0, winding(was, p) % 2 !== 0 && d > 5); }
   assert.equal(X.eraseShape(shape, m, trail, "fill").strokes, shape.strokes); assert.equal(X.eraseShape(shape, m, trail, "stroke").fills, shape.fills);
   assert.equal(X.eraseShape(shape, m, E.eraserTrail([{ x: 900, y: 900 }], 5, 0.5), "both"), null);
   const tapered = { ...shape, fills: [], strokes: [{ style: { ...pen, w: 12, line: { profile: "taperBoth" } }, paths: [[["M", 0, 0], ["L", 200, 0]]] }] };

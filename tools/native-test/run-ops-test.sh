@@ -74,3 +74,8 @@ node "$out/rig/rig.test.js"
 (cd "$here/../../frontend" && npx tsc lib/native/fixes.ts lib/native/names.ts --outDir "$out/fixes" --module commonjs --target es2020 --skipLibCheck --moduleResolution node >/dev/null 2>&1 || true)
 cp "$here/fixes.test.js" "$out/fixes/"
 node "$out/fixes/fixes.test.js"
+
+# Edit multiple frames and Onion skin markers, onion skins between them, Shift-drag straight moves (lib/frameMarks.ts, lib/drawing.ts)
+(cd "$here/../../frontend" && npx tsc lib/frameMarks.ts lib/drawing.ts --outDir "$out/marks" --module commonjs --target es2020 --skipLibCheck --moduleResolution node >/dev/null 2>&1 || true)
+cp "$here/frame_marks.test.js" "$out/marks/frame_marks.test.js"
+node "$out/marks/frame_marks.test.js"

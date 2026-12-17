@@ -1,6 +1,6 @@
 /**
- * Onion skin (item 27b): the keyframes before and after the playhead, drawn faintly in their colours under the current frame
- * (Animate's onion skin, by keyframes as the "Keyframe skin settings" sheet sets it). Only in the editor: the MP4 never draws them.
+ * Onion skin (item 27b): the frames between the ruler's markers, before and after the playhead, drawn faintly in their colours under
+ * the current frame (Animate's onion skin, coloured as the "Keyframe skin settings" sheet sets it). Only in the editor: the MP4 never draws them.
  *
  * Each skin is the scene's own drawing at that keyframe (lib/scene/render drawSceneWith, content only: no stage colour, no
  * backgrounds), tinted with its colour (Skin Fill) or reduced to its outline in that colour (Skin Outline), then laid on at its
@@ -11,7 +11,8 @@ import { sceneFps as FPS } from "../frameRate";
 import { inLayerSpan, isGroupRow, rowMembersOf, timelineRows } from "../layerRows";
 import { drawSceneWith, type PreparedScene } from "./render";
 
-export type OnionGhost = { frame: number; color: string; alpha: number };
+import { ghostsBetween, type OnionGhost } from "../frameMarks";
+export { ghostsBetween, ONION_SIDE_MAX, type OnionGhost } from "../frameMarks";
 export type OnionSkin = {
   ghosts: OnionGhost[];
   outline: boolean;
@@ -24,6 +25,8 @@ export type OnionSkin = {
   keys: ReadonlyMap<string, number[]>;
   /** Changes whenever what the skins show changes (the editor draws again). */
   key: string;
+  /** Onion skin and Edit multiple frames both on (this skin `plain`): the onion skin, drawn over the frame (skinsOver). */
+  onion?: OnionSkin | null;
 };
 
 /** The rows to skin and their keyframes (unlocked, shown objects; `picked`: only rows holding one of these). */
@@ -86,46 +89,24 @@ function rowKeyframes(row: EditorObject, members: EditorObject[]) {
 }
 
 /**
- * The skins around `current` among the keyframes `frames`: `range` 1, 3 or 5 (the current keyframe and as many before and after),
- * `colors` Prev 02, Prev 01, Center, next 01, next 02, `opacity` in %. Farthest first, so the nearest skins lie on top; the second
- * keyframe away is fainter (Animate fades the far skins). The scene's skins and a pose's own (NativePoseEditor) alike.
- */
-export function ghostsAround(frames: Iterable<number>, current: number, options: { range: number; colors: string[]; opacity: number }): OnionGhost[] {
-  const reach = Math.max(0, Math.floor((options.range - 1) / 2));
-  if (!reach || options.opacity <= 0) return [];
-  const sorted = [...new Set(frames)].sort((a, b) => a - b);
-  const before = sorted.filter((frame) => frame < current).reverse().slice(0, reach);
-  const after = sorted.filter((frame) => frame > current).slice(0, reach);
-  const strength = options.opacity / 100;
-  const ghosts: OnionGhost[] = [];
-  for (let step = reach; step >= 1; step--) {
-    const alpha = strength * (step === 1 ? 1 : 0.6);
-    if (before[step - 1] != null) ghosts.push({ frame: before[step - 1], color: options.colors[2 - step], alpha });
-    if (after[step - 1] != null) ghosts.push({ frame: after[step - 1], color: options.colors[2 + step], alpha });
-  }
-  return ghosts;
-}
-
-/**
- * The skins at this playhead. `range`: 1, 3 or 5 (the current keyframe and as many before and after); `colors`: Prev 02, Prev 01,
- * Center, next 01, next 02; `layers`: the rows to skin (null: every row). Locked and hidden layers are never skinned (Animate).
+ * The skins at this playhead: every frame between the markers (`from`, `to`; TimelineHead headSpan), coloured as the Keyframe skin
+ * settings say (ghostsBetween); `selectedIds`: only the layers holding one of these. Locked and hidden layers are never skinned (Animate).
  */
 export function onionSkinAt(objects: EditorObject[], options: {
-  playhead: number; range: number; colors: string[]; opacity: number; outline: boolean; enteredGroup?: string | null; selectedIds?: readonly string[] | null;
+  playhead: number; from: number; to: number; range: number; colors: string[]; opacity: number; outline: boolean; enteredGroup?: string | null; selectedIds?: readonly string[] | null;
 }): OnionSkin | null {
-  const reach = Math.max(0, Math.floor((options.range - 1) / 2));
-  if (!reach || options.opacity <= 0) return null;
-  const { frames, ids, keys } = skinnedRows(objects, options.enteredGroup, options.selectedIds ? new Set(options.selectedIds) : null);
+  if (options.opacity <= 0) return null;
+  const { ids, keys } = skinnedRows(objects, options.enteredGroup, options.selectedIds ? new Set(options.selectedIds) : null);
   if (!ids.size) return null;
   const current = Math.floor(options.playhead * FPS + 1e-4);
-  const ghosts = ghostsAround(frames, current, options);
+  const ghosts = ghostsBetween(current, options, options);
   if (!ghosts.length) return null;
   const key = `${ghosts.map((ghost) => `${ghost.frame}:${ghost.color}:${ghost.alpha}`).join(",")}|${options.outline}|${current}|${[...ids].join(",")}`;
   return { ghosts, outline: options.outline, ids, current, keys, key };
 }
 
 const canvases: HTMLCanvasElement[] = [];
-/** A scratch canvas `width` × `height`, cleared (index 0: the skin being drawn; 1: its outline's shape). */
+/** A scratch canvas `width` × `height`, cleared (index 0: the skin being drawn; 1: its outline's shape; 2: the onion skins laid over). */
 export const canvasAt = (index: number, width: number, height: number) => {
   const canvas = canvases[index] ?? (canvases[index] = document.createElement("canvas"));
   if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
@@ -155,6 +136,45 @@ export function drawOnionSkin(ctx: CanvasRenderingContext2D, prepared: PreparedS
     });
     laySkin(ctx, canvas, g, ghost, skin, view.line);
   }
+}
+
+/** The skins drawn under the frame (Edit multiple frames: the other keyframes, as they are) and over it (Onion skin). */
+export const skinsUnder = (skin: OnionSkin | null) => (skin?.plain ? skin : null);
+export const skinsOver = (skin: OnionSkin | null) => (skin ? (skin.plain ? skin.onion ?? null : skin) : null);
+
+/** How strongly the onion skins, all together, lie over the frame on screen: it shows through them (Animate's tinted onion skin). */
+export const SKINS_OVER = 0.55;
+/**
+ * Onion skin over the frame on screen (Animate): each frame between the markers is painted (`paint`, into a scratch canvas the size of
+ * `ctx`'s) and tinted or outlined in its colour; all of them together are laid over the frame at SKINS_OVER, so everything takes the
+ * tint, what holds still as well as what moves. The scene's skins (drawOnionOver) and a pose's own (NativePoseEditor) alike.
+ */
+export function laySkinsOver(ctx: CanvasRenderingContext2D, ghosts: OnionGhost[], paint: (g: CanvasRenderingContext2D, ghost: OnionGhost) => void,
+  look: { outline: boolean }, line: number) {
+  if (!ghosts.length) return;
+  const { width, height } = ctx.canvas;
+  const { canvas: layer, ctx: all } = canvasAt(2, width, height);
+  for (const ghost of ghosts) {
+    const { canvas, ctx: g } = canvasAt(0, width, height);
+    paint(g, ghost);
+    laySkin(all, canvas, g, ghost, look, line);
+  }
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = SKINS_OVER;
+  ctx.drawImage(layer, 0, 0);
+  ctx.restore();
+}
+/** The scene's onion skin, over the frame (laySkinsOver): every skinned layer at each frame between the markers. */
+export function drawOnionOver(ctx: CanvasRenderingContext2D, prepared: PreparedScene, stage: { width: number; height: number }, skin: OnionSkin,
+  view: { base: DOMMatrix; skip?: ReadonlySet<string>; line: number }) {
+  laySkinsOver(ctx, skin.ghosts, (g, ghost) => {
+    const seconds = ghost.frame / FPS;
+    drawSceneWith(g, prepared, stage, {
+      seconds, base: view.base, hideHidden: true, fillStage: false, contentOnly: true, skip: view.skip,
+      shows: (element) => skin.ids.has(element.id) && inLayerSpan(element.source, seconds),
+    });
+  }, skin, view.line);
 }
 
 /**

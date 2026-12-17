@@ -11,6 +11,10 @@ import { useEffect } from "react";
  * `translate` property, so a box's own `transform` (e.g. centring) keeps working. Positions are
  * remembered per box for the session; double-clicking the handle puts the box back. Part of the
  * handle always stays on screen.
+ *
+ * No dialog opens in the middle of the canvas (2026-12-17): one that would opens beside the selection (right of it, else left), or at the
+ * canvas's right edge when nothing is selected, every time it opens. Big windows (the Character Pose editor, Export) and boxes that do not
+ * open centred keep their own place. Double-clicking the handle puts it beside the selection again.
  */
 
 const HANDLE = '[role="dialog"]:not([data-own-drag]) > header, [data-drag-handle]';
@@ -65,6 +69,67 @@ const applyOffset = (box: HTMLElement, offset: Offset) => {
   box.style.translate = offset.x || offset.y ? `${offset.x}px ${offset.y}px` : "";
 };
 
+const GAP = 16, MARGIN = 8;
+const shown = (r: DOMRect) => r.width >= 1 && r.height >= 1;
+const union = (rects: DOMRect[]) => {
+  const list = rects.filter(shown);
+  if (!list.length) return null;
+  const left = Math.min(...list.map((r) => r.left)), top = Math.min(...list.map((r) => r.top));
+  return { left, top, right: Math.max(...list.map((r) => r.right)), bottom: Math.max(...list.map((r) => r.bottom)) };
+};
+/** The canvas on screen (the scene's stage host), or null when there is none (the dashboard, a page with no editor). */
+const stageRect = () => {
+  const host = document.querySelector<HTMLElement>(".studio-stage-host");
+  const r = host?.getBoundingClientRect();
+  return r && shown(r) ? r : null;
+};
+/** The selection's box on screen: a symbol's or a group's box, the transform box, the blue outlines, else the selected items themselves. */
+const selectionRect = () => {
+  const host = document.querySelector<HTMLElement>(".studio-stage-host");
+  if (!host) return null;
+  const sets = [".cb-symbol-box polygon", ".cb-group-box", ".cb-transform-box, .cb-selection-outline",
+    ".cb-character-tight-hitbox.selected, .cb-stage-prop.selected, .cb-stage-text.selected"];
+  for (const set of sets) {
+    const box = union(Array.from(host.querySelectorAll(set)).map((node) => node.getBoundingClientRect()));
+    if (box) return box;
+  }
+  return null;
+};
+/** Moves a dialog that opens centred over the canvas to the side of the selection (or of the canvas). False: it keeps its place. */
+const placeBeside = (box: HTMLElement) => {
+  const stage = stageRect();
+  if (!stage || box.closest("[data-keep-place]")) return false;
+  const now = currentOffset(box), rect = box.getBoundingClientRect();
+  if (!shown(rect)) return false;
+  const w = rect.width, h = rect.height;
+  if (w > window.innerWidth * 0.45 || h > window.innerHeight * 0.85) return false;
+  // Only a box that opens centred (on the window or on the canvas) is moved: panels opening beside a tool stay where they are.
+  const cx = rect.left - now.x + w / 2, cy = rect.top - now.y + h / 2;
+  const centred = (Math.abs(cx - window.innerWidth / 2) < 80 || Math.abs(cx - (stage.left + stage.right) / 2) < 80) && cy > stage.top && cy < stage.bottom;
+  if (!centred) return false;
+  const sel = selectionRect();
+  const onStage = sel && sel.right > stage.left && sel.left < stage.right && sel.bottom > stage.top && sel.top < stage.bottom ? sel : null;
+  let x: number, y: number;
+  if (onStage) {
+    const right = onStage.right + GAP, left = onStage.left - GAP - w;
+    // Beside it on the canvas, else beside it anywhere in the window, else (it fills the canvas) at the canvas's right edge.
+    if (right + w <= stage.right - MARGIN) x = right;
+    else if (left >= stage.left + MARGIN) x = left;
+    else if (right + w <= window.innerWidth - MARGIN) x = right;
+    else if (left >= MARGIN) x = left;
+    else x = stage.right - w - GAP;
+    y = Math.max(onStage.top, stage.top + MARGIN);
+  } else {
+    x = stage.right - w - GAP;
+    y = stage.top + GAP;
+  }
+  x = Math.max(MARGIN, Math.min(window.innerWidth - w - MARGIN, x));
+  y = Math.max(MARGIN, Math.min(window.innerHeight - h - MARGIN, y));
+  applyOffset(box, { x: Math.round(now.x + x - rect.left), y: Math.round(now.y + y - rect.top) });
+  box.dataset.placedBeside = "1";
+  return true;
+};
+
 export default function DialogDragManager() {
   useEffect(() => {
     let drag: { box: HTMLElement; handle: Element; key: string; startX: number; startY: number; from: Offset; pointerId: number } | null = null;
@@ -95,15 +160,17 @@ export default function DialogDragManager() {
       const handle = event.target.closest(HANDLE);
       const box = handle && boxOf(handle);
       if (!box) return;
-      applyOffset(box, { x: 0, y: 0 });
       writePosition(keyOf(box), null);
+      if (box.dataset.placedBeside) { applyOffset(box, { x: 0, y: 0 }); placeBeside(box); return; }
+      applyOffset(box, { x: 0, y: 0 });
     };
 
-    // A box that opens goes back where the user last left it.
+    // A box that opens centred goes beside the selection; any other goes back where the user last left it.
     const restore = (handle: Element) => {
       const box = boxOf(handle);
       if (!box || box.dataset.dragRestored) return;
       box.dataset.dragRestored = "1";
+      if (placeBeside(box)) return;
       const saved = readPositions()[keyOf(box)];
       if (saved) applyOffset(box, clampOffset(box, handle, saved));
     };

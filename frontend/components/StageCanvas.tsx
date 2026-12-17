@@ -19,7 +19,7 @@ import { isMultiPartKey, memberPatches, parentPartKey, partMembers } from "@/lib
 import { inLayerSpan } from "@/lib/layerRows";
 import { peekSnapshot, readSnapshot, snapshotKey, writeSnapshot } from "@/lib/characterSnapshot";
 import { isTypingTarget } from "@/lib/typingTarget";
-import { hitSegment, pathD, pathsBounds, rectCornerRadii, worldToDrawing } from "@/lib/drawing";
+import { hitSegment, pathD, pathsBounds, rectCornerRadii, snapMove45, worldToDrawing } from "@/lib/drawing";
 import { SCRUB_END, SCRUB_START } from "@/lib/scrub";
 import { drawingShapes, MITER_LIMIT } from "@/lib/drawStroke";
 import { CURSORS } from "@/lib/drawCursors";
@@ -29,7 +29,7 @@ import TextBaselines from "@/components/TextBaselines";
 import { LiveScene } from "@/lib/scene/live";
 import { drawSceneWith, paintsWithin, pickAt, type LivePatch } from "@/lib/scene/render";
 import { backgroundBox } from "@/lib/scene/backgroundBox";
-import { drawOnionSkin, type OnionSkin } from "@/lib/scene/onion";
+import { drawOnionOver, drawOnionSkin, skinsOver, skinsUnder, type OnionSkin } from "@/lib/scene/onion";
 import { pivotAt as nativePivotAt, skewAt as nativeSkewAt } from "@/lib/native/partMath";
 import type { PartEdit } from "@/lib/native/render";
 import type { PlaybackClock } from "@/lib/playbackClock";
@@ -1641,7 +1641,9 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
       seconds,
       shows: (element) => showsAtRef.current(element.source, seconds),
       base,
-      under: onion ? (under) => drawOnionSkin(under, engine.prepared, s.stage, onion, { base, skip: onionSkip, line: 1.25 * ratio }) : undefined,
+      // Edit multiple frames' keyframes under the frame; the onion skin over it, see-through (Animate).
+      under: skinsUnder(onion) ? (under) => drawOnionSkin(under, engine.prepared, s.stage, skinsUnder(onion)!, { base, skip: onionSkip, line: 1.25 * ratio }) : undefined,
+      over: skinsOver(onion) ? (over) => drawOnionOver(over, engine.prepared, s.stage, skinsOver(onion)!, { base, skip: onionSkip, line: 1.25 * ratio }) : undefined,
       hideHidden: true,
       fillStage: !s.grid,
       skip: s.skip,
@@ -2725,12 +2727,49 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
       const start = resolveObjectTransformAtTime(item, playhead);
       return [{ item, element, start, x: start.x, y: start.y }];
     });
-    let moved = false;
-    const move = (moveEvent: PointerEvent) => {
-      const dx = moveEvent.clientX - startClientX;
-      const dy = moveEvent.clientY - startClientY;
+    let moved = false, last: { clientX: number; clientY: number; shiftKey: boolean } | null = null;
+    // Option/Alt + drag (Illustrator): while Option is held the original stays where it was and a copy is what moves; pressing or letting
+    // go of Option mid-drag switches between copy and move at once, and Option held as the mouse is let go makes the copy.
+    let alt = event.altKey, copying = false;
+    const ghosts = new Map<string, HTMLElement>();
+    const showCopying = (on: boolean) => {
+      if (on === copying) return;
+      copying = on;
+      for (const mover of movers) {
+        // The engine draws the original again, unmoved, under the copy.
+        const patch = engineLiveRef.current.get(mover.item.id);
+        if (patch || on) { engineLiveRef.current.set(mover.item.id, { ...patch, keepOriginal: on }); scheduleEngineDraw(); }
+        // What the editor's own elements draw (the engine off, a picture still loading): a still copy of the element at its start.
+        const element = mover.element;
+        if (on && element && !ghosts.has(mover.item.id) && !element.hasAttribute("data-engine-drawn") && !element.querySelector("iframe")) {
+          const ghost = element.cloneNode(true) as HTMLElement;
+          ghost.querySelectorAll("canvas").forEach((copy, index) => {
+            const from = element.querySelectorAll("canvas")[index];
+            try { if (from && from.width && from.height) copy.getContext("2d")?.drawImage(from, 0, 0); } catch { /* tainted: left empty */ }
+          });
+          [ghost, ...Array.from(ghost.querySelectorAll<HTMLElement>("[data-editor-object-id]"))].forEach((node) => node.removeAttribute("data-editor-object-id"));
+          ghost.querySelectorAll('button, [class*="handle"], [class*="selection"]').forEach((node) => node.remove());
+          ghost.removeAttribute("id");
+          ghost.setAttribute("aria-hidden", "true");
+          ghost.dataset.cbAltGhost = "on";
+          ghost.style.left = `${mover.start.x}px`;
+          ghost.style.top = `${mover.start.y}px`;
+          ghost.style.pointerEvents = "none";
+          element.parentElement?.insertBefore(ghost, element);
+          ghosts.set(mover.item.id, ghost);
+        } else if (!on) { ghosts.get(mover.item.id)?.remove(); ghosts.delete(mover.item.id); }
+      }
+      hostRef.current?.classList.toggle("cb-alt-copying", on);
+    };
+    const move = (moveEvent: { clientX: number; clientY: number; shiftKey: boolean; altKey?: boolean }) => {
+      last = { clientX: moveEvent.clientX, clientY: moveEvent.clientY, shiftKey: moveEvent.shiftKey };
+      if (moveEvent.altKey != null) alt = moveEvent.altKey;
+      let dx = moveEvent.clientX - startClientX;
+      let dy = moveEvent.clientY - startClientY;
       if (!moved && Math.hypot(dx, dy) < 4) return;
       moved = true;
+      // Shift held while dragging keeps the move to a straight line: across, up and down, or 45° (Illustrator, Animate).
+      if (moveEvent.shiftKey) [dx, dy] = snapMove45(dx, dy);
       const pointerCompensation = renderMode ? 1 : browserZoomFactor;
       for (const mover of movers) {
         mover.x = clamp(mover.start.x + (dx * pointerCompensation) / effectiveScale, -width, width * 2);
@@ -2745,11 +2784,30 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
           if (frame) postCharacterEdits(frame, mover.item, undefined, { ...mover.start, x: mover.x, y: mover.y });
         }
       }
+      if (onDuplicateMoved) showCopying(alt);
+    };
+    // Pressing or letting go of Shift mid-drag straightens or frees the move at once, without waiting for the pointer to move;
+    // Option/Alt the same for copy or move.
+    const shiftKey = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key === "Shift" && last) move({ ...last, shiftKey: keyEvent.type === "keydown" });
+      if (keyEvent.key === "Alt") {
+        keyEvent.preventDefault();
+        alt = keyEvent.type === "keydown";
+        if (moved && onDuplicateMoved) showCopying(alt);
+      }
     };
     const up = (upEvent: PointerEvent) => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
-      if (moved && (event.altKey || upEvent.altKey) && onDuplicateMoved) {
+      window.removeEventListener("keydown", shiftKey);
+      window.removeEventListener("keyup", shiftKey);
+      const copy = moved && upEvent.altKey && Boolean(onDuplicateMoved);
+      // The still copies go; the engine's drawing of the original stays until the copy is saved (it is the same picture).
+      ghosts.forEach((ghost) => ghost.remove());
+      ghosts.clear();
+      hostRef.current?.classList.remove("cb-alt-copying");
+      if (!copy && copying) for (const mover of movers) { const patch = engineLiveRef.current.get(mover.item.id); if (patch) engineLiveRef.current.set(mover.item.id, { ...patch, keepOriginal: false }); }
+      if (copy && onDuplicateMoved) {
         onDuplicateMoved(movers.map((mover) => ({ id: mover.item.id, x: mover.x, y: mover.y })));
       } else if (moved) {
         if (movers.length > 1 && onMoveMany) onMoveMany(movers.map((mover) => ({ id: mover.item.id, x: mover.x, y: mover.y })));
@@ -2763,6 +2821,8 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up, { once: true });
+    window.addEventListener("keydown", shiftKey);
+    window.addEventListener("keyup", shiftKey);
   };
 
   // Empty-stage press: drag draws an Animate-style selection marquee, a plain click deselects.

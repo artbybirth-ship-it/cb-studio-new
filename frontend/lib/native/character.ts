@@ -13,7 +13,8 @@ import type { NativeEdits } from "./store";
 import { fixesOf, settleFixes } from "./fixes";
 import { loadNativeDoc, type NativeLoaded } from "./loadDoc";
 import { registerLibrary } from "./library";
-import { NativeRenderer, isIdentity, type PartEdit } from "./render";
+import { NativeRenderer, isIdentity, styleColour, type PartEdit, type ShapeHit } from "./render";
+import { fillAt, lineAt } from "./bucket";
 // Pose lines with dashes, width shapes or arrowheads are drawn with the scene's line code (registered by drawShape).
 import "./drawShape";
 import { hexOf, parseColour, sameFamily, toHsl, type ColourRule } from "./colour";
@@ -449,7 +450,54 @@ const huesOf = (style: import("../fla/xfl").Fill): string[] => (style.t === "sol
  */
 export type ColourHit = { picked: string; original: string; current: string; stroke?: boolean; symbol?: string; path?: string; part?: string;
   /** "@Class/name": the instance it is drawn in, by its name inside the symbol holding it (lib/native/colour scopeMatches). */
-  inPart?: string };
+  inPart?: string;
+  /** The Colour Dropper's pick (Illustrator): the fill and the stroke of the one object clicked, null where it has none. */
+  pair?: { fill: { original: string; current: string } | null; stroke: { original: string; current: string } | null } };
+
+/**
+ * The fill and the stroke of the object hit, from that drawn shape alone: a fill clicked and the line drawn along its edge (a line the
+ * shape holds on the outline of the area clicked), or a line clicked and the area of that shape along it. A line with no fill beside it
+ * in its shape gives no fill; a fill with no line on its edge gives no stroke.
+ */
+function pairOfHit(renderer: NativeRenderer, hit: ShapeHit): ColourHit["pair"] | undefined {
+  const { shape, at, unit } = hit;
+  if (!shape || !at) return undefined;
+  const px = unit || 1;
+  const colourOf = (style: import("../fla/xfl").Fill, stroke: boolean) => {
+    const raw = styleColour(style);
+    if (!raw) return null;
+    const original = hexOf(parseColour(raw) ?? { r: 0, g: 0, b: 0, a: 1 });
+    return { original, current: renderer.shownColour(raw, stroke, hit.trail, hit.part) };
+  };
+  if (hit.stroke) {
+    const line = lineAt(shape, at, 3 * px), width = line ? shape.strokes[line.stroke].style.w : 0;
+    const self = line ? colourOf(shape.strokes[line.stroke].style.fill, true) : null;
+    // The area of this shape the line runs along: under the click, else just beside the line, all round.
+    let area = fillAt(shape, at);
+    for (const reach of [width / 2 + 1.5 * px, width / 2 + 3 * px, width / 2 + 5 * px]) {
+      for (let k = 0; !area && k < 8; k += 1) area = fillAt(shape, { x: at.x + Math.cos((k * Math.PI) / 4) * reach, y: at.y + Math.sin((k * Math.PI) / 4) * reach });
+      if (area) break;
+    }
+    return { fill: area ? colourOf(shape.fills[area.fill].style, false) : null, stroke: self };
+  }
+  const area = fillAt(shape, at);
+  const self = area ? colourOf(shape.fills[area.fill].style, false) : null;
+  if (!area || !shape.strokes.length) return { fill: self, stroke: null };
+  // The line on the edge of the area clicked: the shape's line that runs along most of the outline's points.
+  const tally = new Map<number, number>();
+  let points = 0;
+  for (const index of area.paths) for (const cmd of shape.fills[area.fill].paths[index] ?? []) {
+    const nums = (cmd as unknown as unknown[]).filter((v): v is number => typeof v === "number");
+    if (nums.length < 2) continue;
+    points += 1;
+    const spot = { x: nums[nums.length - 2], y: nums[nums.length - 1] };
+    const near = lineAt(shape, spot, 1.5 * px);
+    if (near) tally.set(near.stroke, (tally.get(near.stroke) ?? 0) + 1);
+  }
+  const best = [...tally.entries()].sort((a, b) => b[1] - a[1])[0];
+  const enough = best && best[1] >= Math.max(2, points * 0.2);
+  return { fill: self, stroke: enough ? colourOf(shape.strokes[best[0]].style.fill, true) : null };
+}
 export function colourAtPoint(renderer: NativeRenderer, item: string, frame: number, fit: Fit | readonly number[], px: number, py: number, scope: string): ColourHit | null {
   const ctx = new OffscreenCanvas(1, 1).getContext("2d")!;
   const m = "s" in fit ? [fit.s, 0, 0, fit.s, fit.tx, fit.ty] : fit;
@@ -460,7 +508,8 @@ export function colourAtPoint(renderer: NativeRenderer, item: string, frame: num
   if (!hit) return null;
   const shown = renderer.shownColour(hit.color, hit.stroke, hit.trail, hit.part);
   const path = hit.trail.map((t) => t.name).filter(Boolean).join("/"), last = hit.trail[hit.trail.length - 1];
-  return { picked: shown, original: hexOf(parseColour(hit.color) ?? { r: 0, g: 0, b: 0, a: 1 }), current: shown, stroke: hit.stroke, symbol: last?.item, path, ...(last?.name && last.cls ? { inPart: `@${last.cls}/${last.name}` } : {}), ...(hit.part ? { part: hit.part } : {}) };
+  const pair = pairOfHit(renderer, hit);
+  return { picked: shown, original: hexOf(parseColour(hit.color) ?? { r: 0, g: 0, b: 0, a: 1 }), current: shown, stroke: hit.stroke, symbol: last?.item, path, ...(last?.name && last.cls ? { inPart: `@${last.cls}/${last.name}` } : {}), ...(hit.part ? { part: hit.part } : {}), ...(pair ? { pair } : {}) };
 }
 
 /** The colours `item` is drawn with (most used first), each with what it shows as now. */

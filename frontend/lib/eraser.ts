@@ -277,30 +277,52 @@ const capsule = (a: Pt, b: Pt, r: number): DrawPath => {
   return { closed: true, anchors: [on(b, uy, -ux, false, true), on(b, ux, uy, true, true), on(b, -uy, ux, true, false), on(a, -uy, ux, false, true), on(a, -ux, -uy, true, true), on(a, uy, -ux, true, false)] };
 };
 
-/** The first `raw` points of a drag, done with: their outline as polygons and their thinned points. */
-type Settled = { raw: number; polys: Pt[][]; points: Pt[] };
-const CHUNK = 48;
+/** The first `upto` points of a drag's smoothed path, done with: their outline as polygons and their thinned points. */
+type Settled = { upto: number; polys: Pt[][]; points: Pt[] };
+const CHUNK = 160;
+/** How far (screen pixels) the hand's small shakes are ironed out of a drag, at most a quarter of the eraser's width. */
+const STEADY = 3;
+
+/**
+ * The drag as an even, steadied path: points `step` apart along it (the same ones however long it grows, so what is worked out
+ * once stays right), each the mean of its neighbours within `reach` (less near the two ends, which stay where the pointer was).
+ */
+function steadied(raw: Pt[], step: number, reach: number): { pts: Pt[]; around: number } {
+  const even: Pt[] = [raw[0]];
+  let left = step; // how far along to the next point
+  for (let i = 1; i < raw.length; i += 1) {
+    let a = raw[i - 1];
+    const b = raw[i];
+    let long = Math.hypot(b.x - a.x, b.y - a.y);
+    while (long >= left && long > 0) { a = mix(a, b, left / long); even.push(a); long -= left; left = step; }
+    left -= long;
+  }
+  const last = raw[raw.length - 1], end = even[even.length - 1];
+  if (raw.length > 1 && (last.x !== end.x || last.y !== end.y)) even.push(last);
+  const around = Math.max(0, Math.round(reach / step)), n = even.length, sx = [0], sy = [0];
+  even.forEach((p, i) => { sx.push(sx[i] + p.x); sy.push(sy[i] + p.y); });
+  return { pts: even.map((p, i) => { const k = Math.min(around, i, n - 1 - i); return k ? { x: (sx[i + k + 1] - sx[i - k]) / (2 * k + 1), y: (sy[i + k + 1] - sy[i - k]) / (2 * k + 1) } : p; }), around };
+}
 
 /**
  * What a round eraser of radius `r` covered along `raw` (its points as the pointer gave them); `unit`: one screen pixel in the same units.
+ * The drag is steadied first (STEADY) and its outline drawn with few points, so the cut is a smooth curve, not every wobble of the hand.
  * `before`: the trail of the same drag a moment ago (`raw` only grew since): what it settled is built on, so a long drag stays quick.
  */
 export function eraserTrail(raw: Pt[], r: number, unit: number, before?: EraserTrail | null): EraserTrail {
   const fine = Math.min(unit, r / 6);
-  const spots = (from: number, to: number) => {
-    const moved: Pt[] = [];
-    for (let i = from; i < to; i += 1) { const p = raw[i], last = moved[moved.length - 1]; if (!last || Math.hypot(p.x - last.x, p.y - last.y) > fine * 0.25) moved.push({ x: p.x, y: p.y }); }
-    return thin(moved, fine * 0.4);
-  };
+  const { pts: path, around } = steadied(raw, fine * 0.5, Math.min(STEADY * unit, r / 2));
+  const spots = (from: number, to: number) => thin(path.slice(from, to), fine * 0.4);
   // The round end as a polygon with the same corners everywhere, so neighbouring pieces of the drag share them exactly.
   const n = 4 * Math.max(4, Math.min(24, Math.ceil(Math.PI / Math.acos(Math.max(0, 1 - (fine * 0.12) / r)) / 4)));
   const grown = r * (1 + (1 - Math.cos(Math.PI / n)) / 2); // half the polygon's error out, half in
-  let settled: Settled = before?.settled && before.r === r && before.unit === unit ? before.settled : { raw: 0, polys: [], points: [] };
-  while (raw.length - settled.raw > CHUNK * 1.5) {
-    const to = settled.raw + CHUNK, points = spots(Math.max(0, settled.raw - 1), to);
-    settled = { raw: to, polys: covered(settled.polys, points, grown, n), points: [...settled.points, ...points] };
+  let settled: Settled = before?.settled && before.r === r && before.unit === unit ? before.settled : { upto: 0, polys: [], points: [] };
+  // (a point is done with once the drag has gone on past all of its neighbours)
+  while (path.length - settled.upto - CHUNK > CHUNK / 2 + around + 2) {
+    const to = settled.upto + CHUNK, points = spots(Math.max(0, settled.upto - 1), to);
+    settled = { upto: to, polys: covered(settled.polys, points, grown, n), points: [...settled.points, ...points] };
   }
-  const tail = spots(Math.max(0, settled.raw - 1), raw.length), points = [...settled.points, ...tail];
+  const tail = spots(Math.max(0, settled.upto - 1), path.length), points = [...settled.points, ...tail];
   const done = (outline: DrawPath[]): EraserTrail => ({ points, r, unit, outline, box: boxOf(outline), settled });
   if (points.length <= 2) return done([capsule(points[0], points[points.length - 1], r)]);
   return done(covered(settled.polys, tail, grown, n).map((poly) => smoothLoop(poly, fine, r)).filter((p): p is DrawPath => Boolean(p)));
@@ -353,7 +375,8 @@ function smoothLoop(poly: Pt[], unit: number, r: number): DrawPath | null {
     }
     return out;
   };
-  const fit = (pts: Pt[]) => fitCurve(pts, unit * 0.3, { unit, corners: false, hooks: false });
+  // (within a pixel of the circle's track: few points, smooth curves)
+  const fit = (pts: Pt[]) => fitCurve(pts, unit, { unit, corners: false, hooks: false });
   if (!corners.length) { const anchors = closeFitted(fit(run(0, n))); return anchors.length >= 2 ? { anchors, closed: true } : null; }
   const anchors: DrawAnchor[] = [];
   corners.forEach((from, k) => {

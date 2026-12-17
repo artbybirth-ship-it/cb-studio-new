@@ -119,22 +119,29 @@ const CornerArt = () => (
   <svg viewBox="0 0 3.56 3.56" width={3.56 * U} height={3.56 * U} aria-hidden="true" focusable="false"><polygon points="3.56 0 0 3.56 3.56 3.56" fill="#fff" /></svg>
 );
 
-export type HeadFrames = "all" | "selected";
+/** "around": the markers on the ruler (3 frames either side of the playhead until one is dragged); "all": the whole timeline;
+ *  "selected": the frames selected on the timeline (Edit multiple frames' default; lib/frameMarks headSpan). */
+export type HeadFrames = "all" | "selected" | "around";
 export type TimelineHeadState = {
   loop: boolean; onion: boolean; onionFrames: HeadFrames; multi: boolean; multiFrames: HeadFrames;
   /** Keyframe skin settings (the dialog sheet): the skins' opacity in %, outline instead of fill, how many keyframes (1, 3 or 5:
    *  the current one and as many before and after), and the colour of each place, Prev 02, Prev 01, Center, next 01, next 02. */
   onionOpacity: number; onionOutline: boolean; onionRange: number; onionColors: string[];
-  /** Edit multiple frames: the frames between the two markers on the ruler (frame numbers from 0), once a marker was dragged; null:
-   *  the whole timeline ("All Frames"). */
+  /** Edit multiple frames / Onion skin: the frames between the two markers on the ruler (frame numbers from 0), once a marker was
+   *  dragged; null: the markers stay 3 frames either side of the playhead and move with it (Animate). */
   multiMarks: { from: number; to: number } | null;
+  onionMarks: { from: number; to: number } | null;
+  /** 3: the markers' version of the switches (older states meant the whole timeline by "All Frames", then the markers round the playhead). */
+  rangeV?: number;
 };
+export type { FrameSpan } from "@/lib/frameMarks";
+export { MARKS_AROUND, headSpan } from "@/lib/frameMarks";
 /** The sheet's own swatch colours for Prev 01, Center and next 01; Prev 02 and next 02 (None in the sheet) are their deeper shades. */
 export const ONION_COLORS = ["#007a3d", "#00cb66", "#6060f7", "#adc600", "#6b7a00"];
 export const ONION_RANGES = [1, 3, 5];
 export const DEFAULT_HEAD: TimelineHeadState = {
-  loop: false, onion: false, onionFrames: "all", multi: false, multiFrames: "all",
-  onionOpacity: 100, onionOutline: false, onionRange: 3, onionColors: ONION_COLORS, multiMarks: null,
+  loop: false, onion: false, onionFrames: "around", multi: false, multiFrames: "selected",
+  onionOpacity: 100, onionOutline: false, onionRange: 3, onionColors: ONION_COLORS, multiMarks: null, onionMarks: null, rangeV: 3,
 };
 const HEAD_KEY = "cb-timeline-head";
 /** The head's switches, kept in the browser between visits. */
@@ -144,9 +151,23 @@ export function readHead(): TimelineHeadState {
     if (!Array.isArray(head.onionColors) || head.onionColors.length !== 5) head.onionColors = ONION_COLORS;
     if (!ONION_RANGES.includes(head.onionRange)) head.onionRange = DEFAULT_HEAD.onionRange;
     head.onionOpacity = Math.max(0, Math.min(100, Number(head.onionOpacity) || 0));
-    const marks = head.multiMarks;
-    head.multiMarks = marks && Number.isFinite(marks.from) && Number.isFinite(marks.to)
-      ? { from: Math.max(0, Math.round(Math.min(marks.from, marks.to))), to: Math.max(0, Math.round(Math.max(marks.from, marks.to))) } : null;
+    const tidy = (marks: { from: number; to: number } | null | undefined) => (marks && Number.isFinite(marks.from) && Number.isFinite(marks.to)
+      ? { from: Math.max(0, Math.round(Math.min(marks.from, marks.to))), to: Math.max(0, Math.round(Math.max(marks.from, marks.to))) } : null);
+    head.multiMarks = tidy(head.multiMarks);
+    head.onionMarks = tidy(head.onionMarks);
+    // Before the markers, "All Frames" was the default (and dragged markers were kept under it): now the markers round the playhead are.
+    // Version 3: Edit multiple frames starts on "Selected frames" (the 7 frames round the playhead selected), Onion skin on its markers
+    // (its "Selected frames" used to mean the selected layers only, which showed nothing with no part picked).
+    if ((head.rangeV ?? 0) < 3) {
+      head.multiFrames = "selected";
+      head.onionFrames = "around";
+      head.multiMarks = null;
+      head.onionMarks = null;
+      head.rangeV = 3;
+    }
+    const kinds: HeadFrames[] = ["all", "selected", "around"];
+    if (!kinds.includes(head.multiFrames)) head.multiFrames = "around";
+    if (!kinds.includes(head.onionFrames)) head.onionFrames = "around";
     return head;
   } catch { return DEFAULT_HEAD; }
 }
@@ -229,17 +250,18 @@ export const HeadSwitches = memo(function HeadSwitches({ state, onChange, loopOn
       {loop}
       <i className="cb-head-sep cb-head-sep-short" aria-hidden="true" />
       <HeadSwitch className="cb-head-onion" on={state.onion} label="Onion skin" title={state.onion ? "Onion skin: on" : "Onion skin: off"}
-        onToggle={() => onChange({ onion: !state.onion })} art={<OnionArt />} menuLabel="Onion skin options"
+        // Switched on, the markers come back round the playhead (7 frames); All Frames or a dragged marker changes them (Animate).
+        onToggle={() => onChange(state.onion ? { onion: false } : { onion: true, onionMarks: null })} art={<OnionArt />} menuLabel="Onion skin options"
         menu={(close) => <HeadMenu onClose={close} items={[
-          { label: "All Frames", checked: state.onionFrames === "all", onPick: () => onChange({ onionFrames: "all" }) },
-          { label: "Selected frames", checked: state.onionFrames === "selected", onPick: () => onChange({ onionFrames: "selected" }) },
+          { label: "All Frames", checked: state.onionFrames === "all", onPick: () => onChange({ onionFrames: state.onionFrames === "all" ? "around" : "all", onionMarks: null }) },
+          { label: "Selected frames", checked: state.onionFrames === "selected", onPick: () => onChange({ onionFrames: state.onionFrames === "selected" ? "around" : "selected" }) },
           { label: "Skin Setting", onPick: () => setSkinOpen(true) },
         ]} />} />
       {!noMulti && <HeadSwitch className="cb-head-multi" on={state.multi} label="Edit multiple frames" title={state.multi ? "Edit multiple frames: on" : "Edit multiple frames: off"}
-        onToggle={() => onChange({ multi: !state.multi })} art={<MultiArt />} menuLabel="Edit multiple frames options"
+        onToggle={() => onChange(state.multi ? { multi: false } : { multi: true, multiMarks: null })} art={<MultiArt />} menuLabel="Edit multiple frames options"
         menu={(close) => <HeadMenu onClose={close} items={[
-          { label: "All Frames", checked: state.multiFrames === "all", onPick: () => onChange({ multiFrames: "all", multiMarks: null }) },
-          { label: "Selected frames", checked: state.multiFrames === "selected", onPick: () => onChange({ multiFrames: "selected" }) },
+          { label: "All Frames", checked: state.multiFrames === "all", onPick: () => onChange({ multiFrames: state.multiFrames === "all" ? "selected" : "all", multiMarks: null }) },
+          { label: "Selected frames", checked: state.multiFrames === "selected", onPick: () => onChange({ multiFrames: state.multiFrames === "selected" ? "around" : "selected", multiMarks: null }) },
         ]} />} />}
       {skinOpen && <OnionSkinDialog state={state} onChange={onChange} onClose={() => setSkinOpen(false)} />}
     </div>

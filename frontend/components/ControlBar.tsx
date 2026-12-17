@@ -34,7 +34,9 @@ export type ControlBarProps = {
   /** Mirrors the selection: 90 left to right, 0 upside down. */
   onFlip?: (angle: 0 | 90) => void;
   /** A pose is open: the part picked in it. */
-  pose?: { linked: boolean; onLinked: (linked: boolean) => void; onStrokePanel?: () => void; onNote?: (text: string) => void };
+  pose?: { linked: boolean; onLinked: (linked: boolean) => void; onStrokePanel?: () => void; onNote?: (text: string) => void;
+    /** The weight typed or chosen, as the Stroke panel sets it (a picked fill outline with no line gets one). */
+    onWeight?: (w: number) => void };
 };
 
 /** What goes when there is no room, the farthest from the corner first. 1: X Y W H become the word Transform; 2: the paragraph icons, a shorter font name, the
@@ -147,6 +149,7 @@ function PosePart({ linked, onLinked }: NonNullable<ControlBarProps["pose"]>) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   if (!part) return <span className="cb-ctl-hint">Select a part of the pose</span>;
+  if (part.paths) return <span className="cb-ctl-hint">{part.label}</span>;
   if (part.count > 1) return <span className="cb-ctl-hint">{part.count} parts selected</span>;
   const { numbers, locked } = part;
   const boxes = numbers && <TransformBoxes values={numbers} percent linked={linked} onLinked={onLinked} rotation disabled={locked} change={(field, value) => {
@@ -218,14 +221,14 @@ export default function ControlBar({ label, target, size, fill, stroke, weight, 
   const of = pose ? part?.label || "" : target;
   // In a pose: the weight of the picked drawn shapes' lines (blank when they differ), set on all of them.
   const lineWeight: { value: number | null; disabled?: boolean; title: string; onChange: (value: number) => void; onPanel?: () => void } | undefined = pose
-    ? (part?.stroke ? { value: part.stroke.w, disabled: part.locked, title: "Stroke weight of the picked shapes", onChange: (w) => { const why = changePoseStroke({ w }); if (why) pose.onNote?.(why); }, onPanel: pose.onStrokePanel } : undefined)
+    ? (part?.stroke ? { value: part.stroke.w, disabled: part.locked, title: "Stroke weight of the picked shapes", onChange: (w) => { if (pose.onWeight) { pose.onWeight(w); return; } const why = changePoseStroke({ w }); if (why) pose.onNote?.(why); }, onPanel: pose.onStrokePanel } : undefined)
     : weight;
   return (
     <div ref={bar} className="cb-control-bar" role="toolbar" aria-label={`Control bar: ${pose ? part?.label || "pose" : label}`} data-text-ui>
       <Aligns align={align} />
       <div className="cb-ctl-group cb-ctl-stroke" key={`w-${of}`}>
         {lineWeight?.onPanel ? <button type="button" className="cb-ctl-word cb-ctl-text" title="Open the Stroke panel" onClick={lineWeight.onPanel}>Stroke</button> : <span className={`cb-ctl-text ${lineWeight ? "" : "off"}`}>Stroke</span>}
-        <SwatchButton swatch={stroke || NONE} ring />
+        <SwatchButton swatch={pose ? (part?.paths && part.strokeColour ? { colour: part.strokeColour, title: "Stroke colour of the picked paths: open the Stroke panel", disabled: part.locked, onClick: () => pose.onStrokePanel?.() } : NONE) : stroke || NONE} ring />
         <Num label={lineWeight?.title || "Stroke weight"} unit="pt" value={lineWeight?.value ?? null} min={0} max={200} step={0.1} disabled={!lineWeight || lineWeight.disabled} onChange={(value) => lineWeight?.onChange(value)} />
         <Presets label="Stroke weights" values={WEIGHTS} unit="pt" current={lineWeight?.value ?? null} disabled={!lineWeight || lineWeight.disabled} onPick={(value) => lineWeight?.onChange(value)} />
       </div>

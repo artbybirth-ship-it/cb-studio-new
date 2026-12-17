@@ -1,5 +1,6 @@
 "use client";
 
+import { knowWords } from "@/lib/spell";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import { cleanCharacterName, cleanLibraryNames } from "@/lib/characterNames";
@@ -48,7 +49,10 @@ export function CharacterLibraryProvider({ children }: { children: React.ReactNo
     try {
       const response = await api.listCharacterLibraries();
       // Display names only ("Onethirdcopy5" → "One third 5"); ids and files are untouched.
-      setCharacters(Array.isArray(response.characters) ? cleanLibraryNames(response.characters) : []);
+      const list = Array.isArray(response.characters) ? cleanLibraryNames(response.characters) : [];
+      setCharacters(list);
+      // Character and pose names are never misspelled (lib/spell).
+      knowWords("characters", list.flatMap((one) => [one.name, ...(one.actions || []).map((action) => action.actionName)]).filter((n): n is string => typeof n === "string"));
       setPackages(Array.isArray(response.packages) ? response.packages.map((pkg) => ({ ...pkg, name: pkg.userNamed ? pkg.name : cleanCharacterName(pkg.name) })) : []);
       setError("");
     } catch (cause) {

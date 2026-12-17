@@ -33,7 +33,10 @@ export type RenderStats = { shapes: number; instances: number; masks: number; mo
 
 type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 /** A shape found under a point: its original colour, whether it was an outline, and the instances it sits inside. */
-export type ShapeHit = { color: string; stroke: boolean; trail: Trail; part?: string };
+export type ShapeHit = { color: string; stroke: boolean; trail: Trail; part?: string;
+  /** The drawn shape hit (not for pictures or shape tweens), the point in its own units, and its units per device pixel (the Colour Dropper
+   *  reads that one object's own fill and stroke). */
+  shape?: ShapeElement; at?: { x: number; y: number }; unit?: number };
 /** A top-level rig part (the player's discoverNamed): its key, label, library symbol and the instance names leading to it. */
 export type RigPart = { key: string; label: string; item: string; path: string };
 /**
@@ -187,8 +190,18 @@ export class NativeRenderer {
       return;
     }
     const part = this.partOf(this.inside[0], this.trail);
-    if (inside && (!probe.partsOnly || part) && scopeMatches(probe.scope, this.trail, part)) probe.hit = { color, stroke, trail: this.trail.map((t) => ({ ...t })), part };
+    if (inside && (!probe.partsOnly || part) && scopeMatches(probe.scope, this.trail, part)) {
+      // Its trail from the character's own root (a symbol stepped into sits inside the pose): what its colour rules match.
+      probe.hit = { color, stroke, trail: this.fullTrail().map((t) => ({ ...t })), part };
+      const shape = this.probeShape;
+      if (shape) {
+        const back = ctx.getTransform().invertSelf(), at = back.transformPoint({ x: probe.x, y: probe.y }), next = back.transformPoint({ x: probe.x + 1, y: probe.y });
+        Object.assign(probe.hit, { shape, at: { x: at.x, y: at.y }, unit: Math.hypot(next.x - at.x, next.y - at.y) || 1 });
+      }
+    }
   }
+  /** The drawn shape whose fills and lines are being tested against the probe now (null for pictures and shape tweens). */
+  private probeShape: ShapeElement | null = null;
   /**
    * The top-most shape under one point, as the Animate player's colour picker finds it: its original
    * colour (the file's, before any colour rule), whether it was an outline, and where in the pose it
@@ -242,20 +255,22 @@ export class NativeRenderer {
   private collecting: ((at: string) => void) | null = null;
   /** Every shape of the pose (all frames, every symbol inside it), once each, with where it sits when `scope` names a part; the whole character when scope is empty. */
   eachShape(item: string, scope: string, fn: (shape: ShapeElement, trail: Trail, owner: string, part?: string) => void) {
+    // A symbol stepped into: what it sits inside comes first (its colour rules).
+    const outer = this.levelTrails.get(item) ?? [];
     if (!scope) {
       const seenItems = new Set<string>(), seenShapes = new Set<ShapeElement>();
       const visit = (name: string) => {
         if (seenItems.has(name)) return;
         seenItems.add(name);
         for (const layer of this.timelineOf(name)?.layers ?? []) for (const key of layer.frames) for (const el of key.elements) {
-          if (el.k === "shape") { if (!seenShapes.has(el)) { seenShapes.add(el); fn(el, [], name); } } else if (el.k === "instance") visit(el.item);
+          if (el.k === "shape") { if (!seenShapes.has(el)) { seenShapes.add(el); fn(el, outer, name); } } else if (el.k === "instance") visit(el.item);
         }
       };
       visit(item);
       return;
     }
     let budget = 400000;
-    const trail: Trail = [];
+    const trail: Trail = [...outer];
     const walk = (name: string, depth: number) => {
       const timeline = this.timelineOf(name);
       if (!timeline || depth > 14) return;
@@ -265,7 +280,7 @@ export class NativeRenderer {
         const lkey = layerKey(timeline.layers, li);
         for (const key of layer.frames) key.elements.forEach((el, e) => {
           if (budget-- < 0) return;
-          if (el.k === "shape") { const part = this.partOf(item, trail);
+          if (el.k === "shape") { const part = this.partOf(item, outer.length ? trail.slice(outer.length) : trail);
             if (scopeMatches(scope, trail, part)) fn(el, trail, name, part);
             return;
           }
@@ -339,13 +354,40 @@ export class NativeRenderer {
    *  otherwise the same set of rules is the same array too, so what they make of each fill is kept (colour.ts recolourFill). */
   private rulesHere() {
     if (!this.rules.length || this.rulesWhole) return this.rules;
-    const found = rulesAt(this.rules, this.trail, this.partOf(this.inside[0], this.trail));
+    const found = rulesAt(this.rules, this.fullTrail(), this.partOf(this.inside[0], this.trail));
     const key = found.map((rule) => this.rules.indexOf(rule)).join(",");
     let kept = this.rulesSets.get(key);
     if (!kept) this.rulesSets.set(key, kept = found);
     return kept;
   }
   private rulesWhole = false;
+  /**
+   * Where a symbol stepped into sits in the character: the instances from the pose down to it (NativePoseEditor sets them for each level
+   * open). When that symbol is drawn as the root, the colour rules see them first, so a rule made on the stage for "every use of" it, or
+   * for a part round it, shows inside it too (Animate's Edit in Place).
+   */
+  private levelTrails = new Map<string, Trail>();
+  setLevelTrail(item: string, trail: Trail | null) { if (trail?.length) this.levelTrails.set(item, trail); else this.levelTrails.delete(item); this.rulesSets.clear(); }
+  clearLevelTrails() { this.levelTrails.clear(); this.rulesSets.clear(); }
+  /** The instances passed through from `root` by `steps` (each: the frame, layer and element index of an instance in the level above), as
+   *  the drawing itself names them: what NativePoseEditor hands to setLevelTrail for a symbol stepped into. */
+  trailOf(root: string, steps: Array<{ frame: number; layer: number; el: number }>): Trail {
+    const out: Trail = [];
+    let name = root;
+    for (const step of steps) {
+      const timeline = this.timelineOf(name), layer = timeline?.layers[step.layer];
+      const key = layer ? layerStateAt(layer, step.frame)?.key : undefined, el = key?.elements[step.el];
+      if (!timeline || !layer || !key || !el || el.k !== "instance") break;
+      out.push({ cls: this.classFor(name), name: this.nameAt(name, this.namesOf(name), layerKey(timeline.layers, step.layer), layer, step.layer, key, step.el), item: el.item });
+      name = el.item;
+    }
+    return out;
+  }
+  /** The trail of what is drawn now, from the character's own root (with the instances round a symbol stepped into). */
+  private fullTrail(): Trail {
+    const outer = this.inside.length ? this.levelTrails.get(this.inside[0]) : undefined;
+    return outer?.length ? [...outer, ...this.trail] : this.trail;
+  }
   private rulesSets = new Map<string, PreparedRule[]>();
 
   private partEdits = new Map<string, PartEdit>();
@@ -877,8 +919,11 @@ export class NativeRenderer {
     if (this.probe) {
       ctx.save();
       ctx.transform(...el.m);
-      el.fills.forEach((f, i) => this.probeTest(ctx, cached!.fills[i], f.style, false, "evenodd"));
-      el.strokes.forEach((s, i) => { strokeSetup(ctx, s.style); this.probeTest(ctx, cached!.strokes[i], s.style.fill, true); });
+      this.probeShape = el;
+      try {
+        el.fills.forEach((f, i) => this.probeTest(ctx, cached!.fills[i], f.style, false, "evenodd"));
+        el.strokes.forEach((s, i) => { strokeSetup(ctx, s.style); this.probeTest(ctx, cached!.strokes[i], s.style.fill, true); });
+      } finally { this.probeShape = null; }
       ctx.restore();
       return;
     }

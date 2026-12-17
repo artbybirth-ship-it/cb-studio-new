@@ -13,7 +13,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from "react-dom";
 import { BOX_H, BOX_W, colourAtPoint, paletteOf, relativesOf, type Fit } from "../lib/native/character";
 import type { Cmd, Ease, Fill, FlaDocument, FlaElement, Keyframe, Layer, Matrix, Path, ShapeElement, Stroke, Timeline } from "../lib/fla/xfl";
-import type { NativeRenderer } from "../lib/native/render";
+import { styleColour, type NativeRenderer } from "../lib/native/render";
 import { blankKeyframes, clearKeyframe, commit, copyFrames, moveFrames, reverseFrames, setTween, cutFrames, deleteLayers, duplicateLayers, pasteFrames, type FrameClip, history, insertBlankKeyframe, insertLayer, renameLayer, setLayerLocked, insertFrames, insertKeyframe, moveKeyframe, redo, removeFrames, resolveElements, setEase, setElement, setKeyElements, setLayerOff, setMatrix, swapSymbol, undo, type History } from "../lib/native/ops";
 import { addAnchor, bendEdge, convertAnchor, curvedAt, pullAnchor, deleteAnchors, edgeAt, moveAnchors, movePoint, samePoint, shapeOutlines, shapePoints, type EdgeRef, type PointRef, type Pt } from "../lib/native/points";
 import { innerFrame, layerStateAt } from "../lib/native/evaluate";
@@ -42,9 +42,9 @@ import { BOX_BLUE, BOX_ROTATE_ZONE, BOX_SKEW_STRIP, BOX_SQUARE, PIVOT_GRAB, ROTA
 import PenOverlay, { type PenMode, type ShapeBox, type ShapeDrag } from "./PenOverlay";
 import { NativePreview, type NativeLibrary } from "./LibraryPanel";
 import DirectOverlay, { directCopyNow, pickAllPointsOf, pickPointAt } from "./DirectOverlay";
-import { useTimelineHead } from "./TimelineHead";
+import { headSpan, useTimelineHead } from "./TimelineHead";
 import { CURSORS } from "../lib/drawCursors";
-import { canvasAt, ghostsAround, laySkin, type OnionGhost } from "../lib/scene/onion";
+import { canvasAt, ghostsBetween, laySkin, laySkinsOver, type OnionGhost } from "../lib/scene/onion";
 import { onPoseChange, onPoseStroke, showPoseNumbers, type PoseNumbers, type PoseStrokeChange } from "@/lib/poseNumbers";
 import { PLAIN_DRAWING, showPickedSymbols } from "@/lib/pickedSymbols";
 import { symbolPlayer } from "@/lib/native/symbolPlayer";
@@ -58,12 +58,15 @@ import { cutFill, cutStroke, divideFill, sameOutline, spotsAlong, type CutShape,
 import { eraseShape } from "../lib/native/eraseShape";
 import { eraserTrail, type EraseMode, type EraserTrail } from "../lib/eraser";
 import { eraserDrag } from "./EraserCursor";
-import { classOf } from "../lib/native/colour";
+import { classOf, hexOf, parseColour } from "../lib/native/colour";
 import { enclosedRegion } from "../lib/fillRegion";
-import { hitSegment, deleteAnchorsSplit, pathD, shiftAnchor, hitAnchor, deleteAnchor, insertAnchor, convertAnchor as convertDrawAnchor } from "../lib/drawing";
+import { hitSegment, deleteAnchorsSplit, pathD, shiftAnchor, hitAnchor, deleteAnchor, insertAnchor, convertAnchor as convertDrawAnchor, snapMove45 } from "../lib/drawing";
 import RigOverlay, { type RigScan, type RigTag, type RigWalk } from "./RigOverlay";
 import { applyFix, cannotMoveUp, fixDocument, fixesOf, settleFixes, unfixDocument, withoutFixes, type PartFix } from "../lib/native/fixes";
 import { forgetKeptDoc } from "../lib/native/loadDoc";
+import { knowWords } from "../lib/spell";
+import { loadMemory, onMemory, rememberNames, type NameRecord } from "../lib/memory";
+import { bitsFrom, closeName, encodeBits, namesFor, type PartLook } from "../lib/nameMemory";
 import { autoNamePose, centredIn, matchInner, microCount, nameFromFile, namesOfPose, placeKey, sideless, oppositeName, pairsOf, partsAt, partsLeft, usedByPose, wrappedOf, withEnding, withName, withoutEnding, wrongSides, type PartBox } from "../lib/rig";
 import type { RigNames } from "../lib/html5CharacterCatalog";
 
@@ -272,6 +275,8 @@ export type NativeTransform = {
   shapes?: () => number;
   /** The picked drawn shapes' fill, or their line, become this colour (one undo step). False when none is picked. */
   paintShapes?: (hex: string, which: "fill" | "stroke") => boolean;
+  /** The Colour Dropper onto the picked drawn shapes: a fill and a stroke at once (either may be left out), one undo step. */
+  paintShapesLook?: (fill: string | null, stroke: string | null) => boolean;
 };
 /**
  * A scene tool working inside the open pose. Rotate (R), Scale (S), Reflect (O) as in Illustrator: a click sets the transformation point
@@ -281,6 +286,8 @@ export type NativeTransform = {
 export type NativeStageTool =
   | { kind: "rotate" | "scale" | "reflect"; onDialog?: () => void }
   | { kind: "bucket"; fill: string; stroke: string; within: "symbol" | "selection";
+      /** Paint Bucket options: All (a fill clicked takes the Fill colour, a line the Stroke colour), only fills, or only lines. */
+      works?: "all" | "fill" | "stroke";
       /** "Fill in current selection" on a part inside the open level: the character's colour rule for that use of it (lib/native/colour). */
       onRule?: (rule: { from: string; to: string; target: "fill" | "stroke"; scope: string }) => void }
   | { kind: "cut" }
@@ -404,6 +411,17 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   // the open one are drawn dimmed as they stood, without it).
   const [stack, setStack] = useState<Array<{ item: string; m: Matrix; at?: { frame: number; layer: number; el: number } }>>(() => [{ item: poses[0]?.item || "", m: IDENTITY }]);
   const symbol = stack[stack.length - 1].item;
+  // A symbol stepped into is drawn in the character's colours as it is on the stage: the drawing is told where each open level sits
+  // (the instances from the pose down to it), so a colour rule for "every use of" that symbol, or a part round it, matches inside it too.
+  // Before the editor's own redraw (a layout effect runs before every passive one).
+  useLayoutEffect(() => {
+    renderer.clearLevelTrails();
+    for (let k = 1; k < stack.length; k += 1) {
+      const steps = stack.slice(1, k + 1).map((level) => level.at);
+      if (steps.every(Boolean)) renderer.setLevelTrail(stack[k].item, renderer.trailOf(stack[0].item, steps as Array<{ frame: number; layer: number; el: number }>));
+    }
+    return () => renderer.clearLevelTrails();
+  }, [stack, renderer]);
   const [frame, setFrame] = useState(0);
   const [range, setRange] = useState<[number, number]>([0, 0]);
   const [layerIndex, setLayerIndex] = useState(0);
@@ -493,6 +511,12 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
 
   const working = hist.present;
   const base = working.get(symbol) ?? doc.symbols.get(symbol)?.timeline;
+  // The file's own words (its symbols and layers: "Aicb", "Nexk") are never misspelled (lib/spell).
+  useEffect(() => {
+    const words: string[] = [];
+    for (const [item, one] of doc.symbols) { words.push(item.split("/").pop() || item); one.timeline?.layers.forEach((layer) => words.push(layer.fileName ?? layer.name)); }
+    knowWords("file", words);
+  }, [doc]);
 
   // A part in a group (⌘G inside a keyframe): picking it picks the whole group.
   useEffect(() => {
@@ -1559,7 +1583,9 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       const level = working.get(symbol) ?? doc.symbols.get(symbol)?.timeline;
       const hit = level && pickAt(level, landed.frame, landed.at[0], landed.at[1], 4);
       setFrame(landed.frame);
-      if (hit) { setLayerIndex(hit.layer); setElIndex(hit.el); }
+      // Stepped in, nothing is selected (Illustrator's isolation mode, Animate): the layer of what was double-clicked becomes the current
+      // one, so the colour tools never change it unasked.
+      if (hit) setLayerIndex(hit.layer);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layoutKey, renderer]);
@@ -1702,9 +1728,10 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     window.addEventListener("cb-pose-frames", heard);
     return () => window.removeEventListener("cb-pose-frames", heard);
   }, []);
-  const poseMultiRange = timelineHead.multi && !playing
-    ? (timelineHead.multiFrames === "selected" ? poseFrameSel : timelineHead.multiMarks ?? { from: 0, to: Infinity })
-    : null;
+  // The frames between the ruler's markers (components/TimelineHead headSpan): round the frame on screen, as dragged, every frame or the
+  // frames selected on the pose's timeline.
+  const poseMultiRange = playing ? null : headSpan(timelineHead, "multi", frame, Infinity, poseFrameSel);
+  const poseOnionRange = playing ? null : headSpan(timelineHead, "onion", frame, Infinity, poseFrameSel);
   const poseMultiRangeRef = useRef(poseMultiRange);
   poseMultiRangeRef.current = poseMultiRange;
   const multiFrom = poseMultiRange?.from, multiTo = poseMultiRange?.to;
@@ -1725,16 +1752,17 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   }, [multiFrom, multiTo, shown, frame]);
 
   const poseOnion = useMemo((): { ghosts: OnionGhost[]; timeline: Timeline; outline: boolean; key: string } | null => {
-    if (!timelineHead.onion || playing || !shown || timelineHead.multi) return null;
-    const picked = new Set([layerIndex, ...others.map((o) => o.layer)]);
-    const skinned = shown.layers.map((layer, i) => layer.type !== "folder" && layer.type !== "guide" && layer.type !== "mask" && !layer.locked && !layer.off
-      && (timelineHead.onionFrames !== "selected" || picked.has(i)));
-    const frames = shown.layers.flatMap((layer, i) => (skinned[i] ? layer.frames.map((key) => key.i) : []));
-    const ghosts = ghostsAround(frames, frame, { range: timelineHead.onionRange, colors: timelineHead.onionColors, opacity: timelineHead.onionOpacity });
+    // Every unlocked, shown layer (Animate), laid over the frame (paintPose); with Edit multiple frames on too, its keyframes lie under it.
+    if (!poseOnionRange || !shown) return null;
+    const skinned = shown.layers.map((layer) => layer.type !== "folder" && layer.type !== "guide" && layer.type !== "mask" && !layer.locked && !layer.off);
+    if (!skinned.some(Boolean)) return null;
+    // Every frame between the markers (Animate), up to where the pose's timeline ends.
+    const span = { from: poseOnionRange.from, to: Math.min(poseOnionRange.to, Math.max(0, shown.length - 1)) };
+    const ghosts = ghostsBetween(frame, span, { range: timelineHead.onionRange, colors: timelineHead.onionColors, opacity: timelineHead.onionOpacity });
     if (!ghosts.length) return null;
     const timeline: Timeline = { ...shown, layers: shown.layers.map((layer, i) => (skinned[i] || layer.type === "folder" || layer.type === "mask" ? layer : { ...layer, off: true })) };
     return { ghosts, timeline, outline: timelineHead.onionOutline, key: `${ghosts.map((g) => `${g.frame}:${g.color}:${g.alpha}`).join(",")}|${timelineHead.onionOutline}|${skinned.join("")}` };
-  }, [timelineHead, playing, shown, frame, layerIndex, others]);
+  }, [timelineHead, poseOnionRange?.from, poseOnionRange?.to, shown, frame]);
 
   /** Paints the open level as `v` places it on `ctx` (a canvas `cw` × `ch` pixels): the pose with its edits, and inside a part the rest of
    *  the pose dimmed around it. This editor's canvas, or the scene engine's (Stage C4d-3). */
@@ -1770,16 +1798,6 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       : null;
     const fade = (layer: OffscreenCanvas) => { ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = DIMMED; ctx.drawImage(layer, 0, 0); ctx.restore(); };
     if (around) fade(around.below);
-    if (poseOnion) {
-      renderer.overrides.set(symbol, poseOnion.timeline);
-      for (const ghost of poseOnion.ghosts) {
-        const { canvas: skin, ctx: g } = canvasAt(0, cw, ch);
-        g.setTransform(v.m[0], v.m[1], v.m[2], v.m[3], v.m[4], v.m[5]);
-        renderer.drawSymbol(g, symbol, ghost.frame);
-        laySkin(ctx, skin, g, ghost, { outline: poseOnion.outline }, 1.25 * density);
-      }
-      renderer.overrides.set(symbol, shown);
-    }
     if (poseMulti) {
       for (const ghost of poseMulti.ghosts) {
         renderer.overrides.set(symbol, ghost.timeline);
@@ -1791,7 +1809,17 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       renderer.overrides.set(symbol, shown);
     }
     ctx.setTransform(v.m[0], v.m[1], v.m[2], v.m[3], v.m[4], v.m[5]);
-    renderer.drawSymbol(ctx, symbol, frame);
+    // Past the open timeline's last frame the stage shows nothing of it (Animate): the renderer would loop back to frame 1.
+    if (frame < Math.max(1, shown.length)) renderer.drawSymbol(ctx, symbol, frame);
+    // Onion skin over the frame, see-through, so the whole pose takes the tint (Animate; lib/scene/onion laySkinsOver).
+    if (poseOnion) {
+      renderer.overrides.set(symbol, poseOnion.timeline);
+      laySkinsOver(ctx as CanvasRenderingContext2D, poseOnion.ghosts, (g, ghost) => {
+        g.setTransform(v.m[0], v.m[1], v.m[2], v.m[3], v.m[4], v.m[5]);
+        renderer.drawSymbol(g, symbol, ghost.frame);
+      }, { outline: poseOnion.outline }, 1.25 * density);
+      renderer.overrides.set(symbol, shown);
+    }
     if (around) fade(around.above);
   };
   const paintPoseRef = useRef(paintPose);
@@ -2280,6 +2308,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     setDrag({ kind: "part", start: [cx, cy], held });
   };
   const onStageMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.currentTarget === canvas.current) lastStageMove.current = { clientX: e.clientX, clientY: e.clientY, altKey: e.altKey };
     const moving = panDrag.current;
     if (moving) {
       onViewPan?.(e.clientX - moving.x, e.clientY - moving.y);
@@ -2308,11 +2337,13 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     // A press that hardly moves is a click, not a drag (about 4 screen pixels): a part, or picked points, are not nudged by picking
     // them. Once it moves, it moves by the whole way from the press, so nothing jumps.
     const still = (start: [number, number], preview: unknown) => !preview && Math.hypot(cx - start[0], cy - start[1]) < DRAG_START * density;
+    // Shift held while moving parts or points keeps the move to a straight line: across, up and down, or 45° (Illustrator, Animate).
+    const straight = (dx: number, dy: number): [number, number] => (e.shiftKey ? snapMove45(dx, dy) : [dx, dy]);
     if (drag.kind === "anchors") {
       if (still(drag.start, drag.preview)) return;
       const ps = pointShape(base);
       if (!ps) return;
-      const d = ps.delta(...levelMove(viewOf(canvas.current.width, canvas.current.height), cx - drag.start[0], cy - drag.start[1]));
+      const d = ps.delta(...levelMove(viewOf(canvas.current.width, canvas.current.height), ...straight(cx - drag.start[0], cy - drag.start[1])));
       const to = drag.from.map((p): Pt => [p[0] + d[0], p[1] + d[1]]);
       const moved = setElement(base!.layers[drag.layer], frame, drag.el, (el) => (el.k === "shape" ? moveAnchors(el, drag.from, to) : el));
       setDrag({ ...drag, to, preview: new Map([[drag.layer, moved]]) });
@@ -2343,7 +2374,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     }
     if (drag.kind !== "part") return;
     if (still(drag.start, drag.preview)) return;
-    const [dx, dy] = levelMove(viewOf(canvas.current.width, canvas.current.height), cx - drag.start[0], cy - drag.start[1]);
+    const [dx, dy] = levelMove(viewOf(canvas.current.width, canvas.current.height), ...straight(cx - drag.start[0], cy - drag.start[1]));
     const preview = new Map<number, Layer>();
     if (e.altKey) {
       // Option/Alt + drag (Animate, Illustrator): the parts stay where they were and a copy of them is dragged, on top of their layer
@@ -2373,6 +2404,25 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     for (const h of drag.held) preview.set(h.layer, setMatrix(preview.get(h.layer) ?? base!.layers[h.layer], frame, h.el, [h.m[0], h.m[1], h.m[2], h.m[3], h.m[4] + dx, h.m[5] + dy]));
     setDrag({ ...drag, preview, copies: undefined });
   };
+  // Pressing or letting go of Shift while parts or points are dragged straightens or frees the move at once (the pointer need not move).
+  const lastStageMove = useRef<{ clientX: number; clientY: number; altKey: boolean } | null>(null);
+  const onStageMoveRef = useRef(onStageMove);
+  onStageMoveRef.current = onStageMove;
+  const draggingMove = drag?.kind === "part" || drag?.kind === "anchors";
+  useEffect(() => {
+    if (!draggingMove) return;
+    const key = (event: KeyboardEvent) => {
+      const last = lastStageMove.current;
+      if ((event.key !== "Shift" && event.key !== "Alt") || !last || !canvas.current) return;
+      // Option/Alt the same (Illustrator): pressing it mid-drag leaves the parts where they were and drags a copy, letting go moves them again.
+      if (event.key === "Alt") { event.preventDefault(); last.altKey = event.type === "keydown"; }
+      const down = event.type === "keydown";
+      onStageMoveRef.current({ ...last, shiftKey: event.key === "Shift" ? down : event.shiftKey, altKey: last.altKey, currentTarget: canvas.current } as unknown as React.PointerEvent<HTMLCanvasElement>);
+    };
+    window.addEventListener("keydown", key);
+    window.addEventListener("keyup", key);
+    return () => { window.removeEventListener("keydown", key); window.removeEventListener("keyup", key); };
+  }, [draggingMove]);
   /** Edit multiple frames: a part moved at this frame moves by as much in every other keyframe of its layer between the markers (the same
    *  symbol there, or the drawing at the same place in the keyframe). */
   const spreadMove = (preview: Map<number, Layer>, held: Array<Sel & { m: Matrix }>, range: { from: number; to: number }) => {
@@ -2538,11 +2588,13 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const pickedShapes = () => selected().filter((sel) => { const l = base?.layers[sel.layer]; return Boolean(l && !l.locked && resolveElements(l, frame)[sel.el]?.k === "shape"); });
   const colourApi = {
     shapes: () => pickedShapes().length,
-    paintShapes: (hex: string, which: "fill" | "stroke") => {
+    paintShapes: (hex: string, which: "fill" | "stroke") => colourApi.paintShapesLook!(which === "fill" ? hex : null, which === "stroke" ? hex : null),
+    paintShapesLook: (fill: string | null, stroke: string | null) => {
       const picks = pickedShapes();
-      if (!base || !picks.length) return false;
+      if (!base || !picks.length || (!fill && !stroke)) return false;
       let layers = base.layers.slice();
-      for (const p of picks) layers[p.layer] = setElement(layers[p.layer], frame, p.el, (el) => (el.k === "shape" ? paintShape(el, hex, which) : el));
+      const paint = (el: ShapeElement) => { let out = el; if (fill) out = paintShape(out, fill, "fill"); if (stroke) out = paintShape(out, stroke, "stroke"); return out; };
+      for (const p of picks) layers[p.layer] = setElement(layers[p.layer], frame, p.el, (el) => (el.k === "shape" ? paint(el) : el));
       const map = new Map(working);
       map.set(symbol, { ...base, layers, length: lengthOf(layers) });
       setHist((h) => commit(h, map));
@@ -2665,12 +2717,17 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const tool = stageTool?.kind === "bucket" ? stageTool : null;
     const at = levelPoint(clientX, clientY);
     if (!tool || !at || !base) return;
-    const hex = shift ? tool.stroke : tool.fill;
-    if (!hex || hex === "none") { say(shift ? "The Stroke is None: choose a Stroke colour first" : "The Fill is None: choose a Fill colour first"); return; }
+    // Shift+click: always a line, with the Stroke colour.
+    const works = shift ? "stroke" : tool.works || "all";
+    const colourFor = (line: boolean) => {
+      const hex = line ? tool.stroke : tool.fill;
+      if (!hex || hex === "none") { say(line ? "The Stroke is None: choose a Stroke colour first" : "The Fill is None: choose a Fill colour first"); return null; }
+      return hex;
+    };
     const world = { x: at[0], y: at[1] }, unit = levelPerPixel(clientX, clientY);
     const nested = (entry: DeepShape) => entry.ctx >= 0 && tool.within === "selection" && tool.onRule;
     /** A part's colour clicked with "Fill in current selection": a rule for that colour in that use of the part. */
-    const ruleFor = (target: "fill" | "stroke") => {
+    const ruleFor = (target: "fill" | "stroke", hex: string) => {
       const el = canvas.current, st = colourState.current;
       if (!el || !st) return false;
       renderer.overrides.clear();
@@ -2687,20 +2744,29 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       const { box } = artOf(entry);
       if (world.x < box[0] || world.x > box[2] || world.y < box[1] || world.y > box[3]) continue;
       const local = applyM(invertM(entry.m), at), spot = { x: local[0], y: local[1] }, grow = Math.sqrt(Math.abs(entry.m[0] * entry.m[3] - entry.m[1] * entry.m[2])) || 1;
-      if (shift) {
+      // A line is drawn over the fills of its shape: with All it is looked for first; Fill Only clicks through it.
+      if (works !== "fill") {
         const line = lineAt(entry.shape, spot, (4 * unit) / grow);
-        if (!line) continue;
-        if (nested(entry)) { if (!ruleFor("stroke")) say("No colour of the part there"); return; }
-        if (!editDeepShape(entry, (shape) => lineColour(shape, line.stroke, line.path, hex))) say("That layer is locked");
-        return;
+        if (line) {
+          const hex = colourFor(true);
+          if (!hex) return;
+          if (nested(entry)) { if (!ruleFor("stroke", hex)) say("No colour of the part there"); return; }
+          if (!editDeepShape(entry, (shape) => lineColour(shape, line.stroke, line.path, hex))) say("That layer is locked");
+          return;
+        }
+        if (works === "stroke") continue;
       }
       const region = fillAt(entry.shape, spot);
       if (!region) continue;
-      if (nested(entry)) { if (!ruleFor("fill")) say("No colour of the part there"); return; }
+      const hex = colourFor(false);
+      if (!hex) return;
+      if (nested(entry)) { if (!ruleFor("fill", hex)) say("No colour of the part there"); return; }
       if (!editDeepShape(entry, (shape) => fillRegion(shape, region.fill, region.paths, hex))) say("That layer is locked");
       return;
     }
-    if (shift) { say("Shift+click a line to colour it with the Stroke colour"); return; }
+    if (works === "stroke") { say(shift ? "Shift+click a line to colour it with the Stroke colour" : "Click a line: the Paint Bucket is set to Stroke Only"); return; }
+    const hex = colourFor(false);
+    if (!hex) return;
     // No fill there: an empty area the lines close in gets a new fill, in the top shape round it (under its lines).
     let all: [number, number, number, number] | null = null;
     const live = deep.shapes.filter((entry) => !entry.mask);
@@ -3034,6 +3100,38 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const same = <T,>(values: T[]) => (values.every((v) => v === values[0]) ? values[0] : null);
     return { w: same(lines.map((st) => Math.round(st.w * 100) / 100)), caps: same(lines.map((st) => st.caps)), joints: same(lines.map((st) => st.joints)) };
   })();
+  /**
+   * The lines picked with Direct Selection (A), at any depth, as the Control bar shows them: weight as seen in the open level (blank when
+   * they differ), cap, corner and colour (null when they differ); `paths`: how many paths are picked (fill outlines too).
+   */
+  const directLook = (() => {
+    // As the Stroke panel's changes go (restroke): with Direct Selection in hand.
+    if (!embedded || !directIds.length || !base || drawTool?.mode !== "direct") return null;
+    const lines: Array<{ w: number; caps: string; joints: string; colour: string | null }> = [];
+    let paths = 0, locked = false;
+    for (const id of directIds) {
+      const ref = shapeRefOf(id);
+      if (!ref) continue;
+      paths += 1;
+      if (ref.kind !== "s") continue;
+      const part = ref.ctx >= 0 ? deep.parts[ref.ctx] : null;
+      if (ref.ctx >= 0 && !part) continue;
+      const timeline = part ? working.get(part.item) ?? doc.symbols.get(part.item)?.timeline : base;
+      const layer = timeline?.layers[ref.layer], element = layer && resolveElements(layer, part ? part.frame : frame)[ref.el];
+      if (!layer || !element || element.k !== "shape") continue;
+      if (layer.locked) locked = true;
+      const st = element.strokes[ref.style]?.style;
+      if (!st) continue;
+      const placed = deep.shapes.find((entry) => entry.ctx === ref.ctx && entry.layer === ref.layer && entry.el === ref.el)?.m;
+      const k = placed ? Math.sqrt(Math.abs(placed[0] * placed[3] - placed[1] * placed[2])) || 1 : 1;
+      const raw = styleColour(st.fill);
+      lines.push({ w: Math.round(st.w * k * 100) / 100, caps: st.caps, joints: st.joints, colour: raw ? hexOf(parseColour(raw) ?? { r: 0, g: 0, b: 0, a: 1 }) : null });
+    }
+    if (!paths) return null;
+    const same = <T,>(values: T[]) => (values.length && values.every((v) => v === values[0]) ? values[0] : null);
+    return { paths, locked, stroke: lines.length ? { w: same(lines.map((l) => l.w)), caps: same(lines.map((l) => l.caps)), joints: same(lines.map((l) => l.joints)) } : { w: null, caps: null, joints: null },
+      colour: same(lines.map((l) => l.colour)) };
+  })();
   /** A stroke style as the Stroke panel changes it: weight, cap, corner and the extras (Stroke.line). */
   /**
    * A stroke style as the Stroke panel changes it: weight, cap, corner and the extras (Stroke.line). `k`: how much the shape is scaled
@@ -3054,6 +3152,21 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (want.arrowStart) { if (want.arrowStart === "none") delete next.arrowStart; else next.arrowStart = want.arrowStart; }
     if (want.arrowEnd) { if (want.arrowEnd === "none") delete next.arrowEnd; else next.arrowEnd = want.arrowEnd; }
     if (Object.keys(next).length) out.line = next; else delete out.line;
+    return out;
+  };
+  /**
+   * Edit multiple frames: the same drawn shape (element `el`) in each other keyframe of `layer` between the markers gets `update` too,
+   * so a Stroke panel change reaches every frame being edited in one go (one undo step with the frame on screen).
+   */
+  const acrossKeys = (layer: Layer, el: number, update: (shape: ShapeElement) => ShapeElement): Layer => {
+    const range = poseMultiRangeRef.current;
+    if (!range || layer.locked) return layer;
+    const edited = layerStateAt(layer, frame)?.key.i;
+    let out = layer;
+    for (const key of layer.frames) {
+      if (key.i === edited || key.i < range.from || key.i > range.to || key.elements[el]?.k !== "shape") continue;
+      out = setElement(out, key.i, el, (x) => (x.k === "shape" ? update(x) : x));
+    }
     return out;
   };
   /**
@@ -3139,7 +3252,14 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       const strokes = kept.map(({ style, paths }) => ({ style, paths }));
       const strokeStyles: Record<number, Stroke> = {};
       strokes.forEach((entry, i) => { strokeStyles[i + 1] = entry.style; });
-      out.set(layer, setElement(now, at, el, () => ({ ...element, strokes, strokeStyles })));
+      const restyled = setElement(now, at, el, () => ({ ...element, strokes, strokeStyles }));
+      // Edit multiple frames (the open level only: inside a part the markers are not its frames): the picked lines' styles change in the
+      // other keyframes too, wherever the same line style is used in that shape.
+      const oldStyles = new Map([...pickedLines.keys()].map((si) => [JSON.stringify(element.strokes[si]?.style), element.strokes[si]?.style] as const));
+      out.set(layer, ctx < 0 && oldStyles.size ? acrossKeys(restyled, el, (shape) => {
+        const swap = (st: Stroke) => (oldStyles.has(JSON.stringify(st)) ? restyleStroke(st, change, k) : st);
+        return { ...shape, strokes: shape.strokes.map((entry) => ({ ...entry, style: swap(entry.style) })), strokeStyles: Object.fromEntries(Object.entries(shape.strokeStyles).map(([n, st]) => [n, swap(st)])) };
+      }) : restyled);
       changed += 1;
     }
     if (!changed) return "The picked paths can't take a line here (a locked layer, or nothing picked).";
@@ -3190,9 +3310,9 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       if (layer.locked) { locked += 1; continue; }
       if (el.k !== "shape") { parts += 1; continue; }
       if (!el.strokes.length) continue;
-      layers[pick.layer] = setElement(layer, frame, pick.el, (x) => (x.k === "shape"
-        ? { ...x, strokes: x.strokes.map((st) => ({ ...st, style: restyle(st.style) })), strokeStyles: Object.fromEntries(Object.entries(x.strokeStyles).map(([k, st]) => [k, restyle(st)])) }
-        : x));
+      const restyleShape = (x: ShapeElement): ShapeElement => ({ ...x, strokes: x.strokes.map((st) => ({ ...st, style: restyle(st.style) })), strokeStyles: Object.fromEntries(Object.entries(x.strokeStyles).map(([k, st]) => [k, restyle(st)])) });
+      // Edit multiple frames: the same shape in the other keyframes between the markers takes the change too.
+      layers[pick.layer] = acrossKeys(setElement(layer, frame, pick.el, (x) => (x.k === "shape" ? restyleShape(x) : x)), pick.el, restyleShape);
       changed += 1;
     }
     if (!changed) return locked ? "This layer is locked: unlock it to change its lines." : parts ? "A part is picked: step into it (double-click) to change its lines, as in Animate." : "The picked shapes have no lines (strokes).";
@@ -3204,7 +3324,10 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   // In place: the scene's Control bar shows and sets them (lib/poseNumbers).
   const numbersNow = embedded && (elIndex != null || others.length) && part && partProps
     ? JSON.stringify({ label: shown?.layers[layerIndex]?.name || "Part", count: 1 + others.length, locked: Boolean(shown?.layers[layerIndex]?.locked),
-      numbers: { x: partProps.x, y: partProps.y, w: partProps.w, h: partProps.h, rotation: partProps.rotation }, alpha: part.k === "instance" ? part.alpha ?? 1 : null, stroke: strokeNow }) : "";
+      numbers: { x: partProps.x, y: partProps.y, w: partProps.w, h: partProps.h, rotation: partProps.rotation }, alpha: part.k === "instance" ? part.alpha ?? 1 : null, stroke: strokeNow })
+    // Paths picked with Direct Selection: their lines' weight and colour (the Stroke panel and the weight box change just those paths).
+    : directLook ? JSON.stringify({ label: `${directLook.paths} path${directLook.paths === 1 ? "" : "s"} picked`, count: 1, locked: directLook.locked, numbers: null, alpha: null,
+      stroke: directLook.stroke, paths: directLook.paths, strokeColour: directLook.colour }) : "";
   useEffect(() => { showPoseNumbers(numbersNow ? JSON.parse(numbersNow) as PoseNumbers : null); }, [numbersNow]);
   useEffect(() => { onPoseChange(setPartValue); onPoseStroke(restroke); });
   useEffect(() => () => { showPoseNumbers(null); onPoseChange(null); onPoseStroke(null); }, []);
@@ -3590,6 +3713,10 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const branches: Branch[] = branch ? (mate ? [branch, mate] : [branch]) : [];
   /** Both sides are one symbol of the file: what is inside has one name for both. */
   const sharedInner = Boolean(branch && mate && branch.symbol === mate.symbol);
+  /** Then the side placed second in the file shows its names with "copy", as Animate names a duplicate (only shown: one name is kept). */
+  const copyBranch = sharedInner && branch && mate ? (rigParts.findIndex((one) => one.place === branch.part.place) > rigParts.findIndex((one) => one.place === mate.part.place) ? 0 : 1) : -1;
+  /** What is typed in a "copy" tag, without its "copy". */
+  const withoutCopy = (typed: string) => withoutEnding(typed).replace(/\s*\bcopy$/i, "").trim();
   const innerKey = (n: number, place: string) => `${IN}${n}:${place}`;
   /** The tag of a branch by its key. */
   const innerOf = (key: string | null | undefined) => {
@@ -3627,6 +3754,73 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     }
     return undefined;
   };
+  // ---- Name memory (lib/nameMemory): every name given is remembered with the part's shape, for everyone; a name box offers the names of
+  // parts that look like its part, and Auto Name uses one that looks almost the same.
+  const [memNames, setMemNames] = useState<NameRecord[]>([]);
+  useEffect(() => {
+    if (!rigging) return;
+    let live = true;
+    void loadMemory().then((memory) => { if (live) setMemNames(memory.names); });
+    const off = onMemory((memory) => setMemNames(memory.names));
+    return () => { live = false; off(); };
+  }, [rigging]);
+  const memByKey = useMemo(() => new Map(memNames.map((record) => [record.key, record])), [memNames]);
+  const charKey = flaUrl || rig?.title || "";
+  /** Inside the head (or a wrapper of it): the face's parts. */
+  const inHeadNow = () => {
+    const isHead = (name: string | undefined) => Boolean(name && /^head\b/i.test(name));
+    for (let i = stack.length - 1; i > 0; i -= 1) {
+      if (isHead(poseNames?.items.get(stack[i].item))) return true;
+      if (wrappedOf(rigTimelineOf, stack[i - 1].item) !== stack[i].item) break;
+    }
+    return false;
+  };
+  const levelKind = (): NameRecord["kind"] => (symbol === poseItem ? "body" : inHeadNow() ? "head" : "inner");
+  /** A part's look: drawn alone into 48 × 48 (to 16 × 16), its shape, and where it is among `all` (the parts of its level). */
+  const lookOf = (part: RigPart, all: RigPart[], timeline: Timeline | undefined, at: number, kind: NameRecord["kind"]): PartLook | null => {
+    const { x0, y0, x1, y1 } = part.box, bw = x1 - x0, bh = y1 - y0;
+    if (!(bw > 0 && bh > 0) || !all.length) return null;
+    const side = 48, k = side / Math.max(bw, bh);
+    const ctx = new OffscreenCanvas(side, side).getContext("2d", { willReadFrequently: true })! as unknown as CanvasRenderingContext2D;
+    drawPartAlone(ctx, part, [k, 0, 0, k, (side - bw * k) / 2 - x0 * k, (side - bh * k) / 2 - y0 * k], timeline, at);
+    const bits = bitsFrom(ctx.getImageData(0, 0, side, side).data, side);
+    const X0 = Math.min(...all.map((one) => one.box.x0)), X1 = Math.max(...all.map((one) => one.box.x1)), Y0 = Math.min(...all.map((one) => one.box.y0)), Y1 = Math.max(...all.map((one) => one.box.y1));
+    const span = Math.max(1, X1 - X0, Y1 - Y0);
+    return { bits, ratio: bw / bh, at: [((x0 + x1) / 2 - (X0 + X1) / 2) / span, ((y0 + y1) / 2 - (Y0 + Y1) / 2) / span], size: Math.max(bw, bh) / span, kind };
+  };
+  const recordOf = (look: PartLook, of: string, place: string, name: string): NameRecord => ({
+    key: `${charKey}|${poseItem}|${of}|${place}`, name, shape: encodeBits(look.bits), ratio: look.ratio, at: look.at, size: look.size, kind: look.kind, character: rig?.title || "", time: Date.now(),
+  });
+  // What has a name in sight (the open level, open branches) is remembered, once a name has settled.
+  useEffect(() => {
+    if (!rigging || !rig || !charKey) return;
+    const timer = window.setTimeout(() => {
+      const out: NameRecord[] = [];
+      const add = (parts: RigPart[], of: string, timeline: Timeline | undefined, at: number, kind: NameRecord["kind"]) => {
+        for (const part of parts) {
+          const name = rig.names[of]?.[part.place];
+          if (!name || memByKey.get(`${charKey}|${poseItem}|${of}|${part.place}`)?.name === name) continue;
+          const look = lookOf(part, parts, timeline, at, kind);
+          if (look) out.push(recordOf(look, of, part.place, name));
+        }
+      };
+      add(rigParts, symbol, base, frame, levelKind());
+      branches.forEach((one) => add(one.parts, one.symbol, one.timeline, one.frame, "inner"));
+      void rememberNames(out);
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [rigging, rig?.names, rigParts, branch, mate, memByKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** The names offered in a name box (by its tag's key): of parts that look like this one, containing what is typed. */
+  const nameSuggestions = (key: string, typed: string): string[] => {
+    if (!memNames.length || !rig || !poseNames) return [];
+    const inner = innerOf(key), part = inner ? inner.part : rigParts.find((one) => one.place === key);
+    if (!part) return [];
+    const of = inner ? inner.of.symbol : symbol;
+    const look = inner ? lookOf(part, inner.of.parts, inner.of.timeline, inner.of.frame, "inner") : lookOf(part, rigParts, base, frame, levelKind());
+    if (!look) return [];
+    const own = `${charKey}|${poseItem}|${of}|${part.place}`;
+    return namesFor(look, memNames.filter((record) => record.key !== own), { character: rig.title, typed, taken: (name) => poseNames.taken(name, of, part.place) });
+  };
   const rigPose = rigging ? working.get(poseItem) ?? doc.symbols.get(poseItem)?.timeline : undefined;
   const rigCount = rigPose ? (stack.length > 1 ? partsAt(rigPose, stack[1].at?.frame ?? 0) : rigParts).length : 0;
   const rigMicro = useMemo(() => (rigging ? microCount(rigTimelineOf, poseItem) : 0), [rigging, working, doc, poseItem]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -3640,23 +3834,38 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     setRigAsk([]);
     const levels: Parameters<typeof autoNamePose>[4] = [];
     const isHead = (name: string | undefined) => Boolean(name && /^head\b/i.test(name));
-    // Inside the head (or a wrapper of it): the face's parts.
-    let inHead = false;
-    for (let i = stack.length - 1; i > 0 && !inHead; i -= 1) {
-      inHead = isHead(poseNames.items.get(stack[i].item));
-      if (wrappedOf(rigTimelineOf, stack[i - 1].item) !== stack[i].item) break;
-    }
+    const inHead = inHeadNow();
     levels.push({ symbol, parts: rigParts.map((part) => ({ place: part.place, box: part.box })), kind: symbol === poseItem ? "body" : inHead ? "head" : null });
+    /** The parts of each level, to be looked at (name memory). */
+    const seen: Array<{ symbol: string; parts: RigPart[]; timeline: Timeline | undefined; frame: number; kind: NameRecord["kind"] }> = [{ symbol, parts: rigParts, timeline: base, frame, kind: levelKind() }];
+    /** Parts without a name that look almost the same as a remembered one (lib/nameMemory closeName): by symbol and place. */
+    const remembered = new Map<string, string>();
+    const recall = (level: (typeof seen)[number]) => {
+      if (!memNames.length) return;
+      for (const part of level.parts) {
+        if (rig.names[level.symbol]?.[part.place]) continue;
+        const look = lookOf(part, level.parts, level.timeline, level.frame, level.kind);
+        const own = `${charKey}|${poseItem}|${level.symbol}|${part.place}`;
+        const name = look && closeName(look, memNames.filter((record) => record.key !== own), rig.title);
+        if (name) remembered.set(`${level.symbol}\n${part.place}`, name);
+      }
+    };
+    recall(seen[0]);
     // At the pose: the face too, once the head is known.
     let names = rig.names;
     if (symbol === poseItem) {
-      const first = autoNamePose(rigTimelineOf, poseItem, names, rig.learned || [], levels);
+      const first = autoNamePose(rigTimelineOf, poseItem, names, rig.learned || [], levels, remembered);
       const head = rigParts.find((part) => isHead(first.names[symbol]?.[part.place]));
       const layer = head && base.layers[head.layer];
       const into = head && layer ? rigInto(resolveElements(layer, frame)[head.el], layerStateAt(layer, frame)?.offset ?? 0).pop() : undefined;
-      if (into) levels.push({ symbol: into.item, parts: rigPartsOf(into.item, into.timeline, into.frame).map((part) => ({ place: part.place, box: part.box })), kind: "head" });
+      if (into) {
+        const face = rigPartsOf(into.item, into.timeline, into.frame);
+        levels.push({ symbol: into.item, parts: face.map((part) => ({ place: part.place, box: part.box })), kind: "head" });
+        seen.push({ symbol: into.item, parts: face, timeline: into.timeline, frame: into.frame, kind: "head" });
+        recall(seen[seen.length - 1]);
+      }
     }
-    const done = autoNamePose(rigTimelineOf, poseItem, names, rig.learned || [], levels);
+    const done = autoNamePose(rigTimelineOf, poseItem, names, rig.learned || [], levels, remembered);
     names = done.names;
     if (done.named) { setRigUndo({ names: rig.names, named: done.named, left: done.left }); rig.onNames(names); }
     else setRigUndo(null);
@@ -3828,7 +4037,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       // Inside an arm or a leg: the same symbol inside the other one.
       const twin = sharedInner ? undefined : innerMate(n, here[index]);
       const had = twin && rig.names[twin.of.symbol]?.[twin.part.place];
-      if (sharedInner) say("Both sides use the same symbol in the Animate file: this name is for both");
+      if (sharedInner) say("Both sides use the same symbol in the Animate file: the other side shows this name with “copy”");
       else if (!twin) say("No match was found inside the other side: name it yourself");
       else if (had !== other && !after.taken(other, twin.of.symbol, twin.part.place)) {
         if (twin.sure && (!had || (before && had === oppositeName(before)))) {
@@ -3915,7 +4124,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   };
   /** The number on a tag: its inner symbols open beside it as a branch (again: closed). */
   const toggleBranch = (place: string) => { const open = branches.some((one) => one.part.place === place); closeBranch(); if (!open) setRigBranch(place); };
-  useEffect(() => { if (sharedInner) say("Both sides use the same symbol in the Animate file: its inner parts have one name for both"); }, [sharedInner, say]);
+  useEffect(() => { if (sharedInner) say("Both sides use the same symbol in the Animate file: the other side shows its names with “copy”"); }, [sharedInner, say]);
   /** From a branch into one of its symbols that has symbols of its own. */
   const rigOpenInner = (branch: Branch, part: RigPart) => {
     const layer = branch.timeline.layers[part.layer], element = layer && resolveElements(layer, branch.frame)[part.el];
@@ -4324,14 +4533,14 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const named = playing ? [] : rigParts;
     const corners = named.flatMap(({ box }) => [css(box.x0, box.y0), css(box.x1, box.y0), css(box.x0, box.y1), css(box.x1, box.y1)]);
     const pose = corners.length ? { x0: Math.min(...corners.map((c) => c[0])), x1: Math.max(...corners.map((c) => c[0])) } : { x0: 0, x1: stageCss.w };
-    const tagsOf = (parts: RigPart[], of: string, m: Matrix | null, head: string): RigTag[] => parts.map((part) => {
+    const tagsOf = (parts: RigPart[], of: string, m: Matrix | null, head: string, copy = false): RigTag[] => parts.map((part) => {
       const at = m ? applyM(m, [part.x, part.y]) : [part.x, part.y];
-      const [x, y] = css(at[0], at[1]), name = tagName(part, of);
+      const [x, y] = css(at[0], at[1]), name = copy ? `${tagName(part, of)} copy` : tagName(part, of);
       return { key: head + part.place, name: withEnding(name, rig.ending), base: name, inside: part.inside, x, y,
         box: [part.box.x0, part.box.y0, part.box.x1, part.box.y1].map(Math.round).join(","), named: Boolean(rig.names[of]?.[part.place]), innerNamed: Boolean(part.inner && Object.keys(rig.names[part.inner] || {}).length) };
     });
     const tags = tagsOf(named, symbol, null, "");
-    const open = playing ? [] : branches.map((of, n) => ({ key: of.part.place, tags: tagsOf(of.parts, of.symbol, of.m, innerKey(n, "")) }));
+    const open = playing ? [] : branches.map((of, n) => ({ key: of.part.place, tags: tagsOf(of.parts, of.symbol, of.m, innerKey(n, ""), n === copyBranch) }));
     const asked = rigAsk[0], askedKey = asked && (asked.symbol === symbol ? asked.place : innerKey(Math.max(0, branches.findIndex((one) => one.symbol === asked.symbol)), asked.place));
     const lit = (askUnused ? undefined : askedKey) ?? rigPick ?? rigOver;
     const litIn = open.length ? innerOf(lit) : null, litMate = litIn && lit !== askedKey ? innerMate(litIn.n, litIn.part) : undefined;
@@ -4343,8 +4552,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
         asking={asked && !askUnused && !moveAsk ? { key: askedKey, name: asked.name, question: asked.question, blue: asked.symbol !== symbol, onAnswer: answerRig } : null}
         unused={askUnused ? { count: rigUnused.length, pose: libraryTitle, onAnswer: answerUnused } : null}
         removed={!askUnused && rigHidden ? { count: rigHidden, onPutBack: putBackUnused } : null}
-        branches={open} matched={litMate ? innerKey(litMate.n, litMate.part.place) : null}
-        onRename={(key, name) => { const inner = innerOf(key); return inner ? rigName(inner.of.symbol, inner.part.place, name) : key.startsWith(IN) ? null : rigName(symbol, key, name); }}
+        branches={open} matched={litMate ? innerKey(litMate.n, litMate.part.place) : null} suggestNames={nameSuggestions}
+        onRename={(key, name) => { const inner = innerOf(key); return inner ? rigName(inner.of.symbol, inner.part.place, inner.n === copyBranch ? withoutCopy(name) : name) : key.startsWith(IN) ? null : rigName(symbol, key, name); }}
         onBranch={toggleBranch}
         onOpen={(key) => {
           if (key.startsWith(IN)) { const inner = innerOf(key); if (inner) rigOpenInner(inner.of, inner.part); return; }

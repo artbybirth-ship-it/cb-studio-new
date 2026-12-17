@@ -1039,6 +1039,14 @@ export const aspectBox = (a: Pt, b: Pt, aspect: number | null, fromCentre: boole
   }
   return fromCentre ? { x0: a.x - dx, y0: a.y - dy, x1: a.x + dx, y1: a.y + dy } : { x0: a.x, y0: a.y, x1: a.x + dx, y1: a.y + dy };
 };
+/** A move dragged with Shift held (Illustrator, Animate): kept to the nearest 45° line, as far as the pointer went. */
+export const snapMove45 = (dx: number, dy: number): [number, number] => {
+  const length = Math.hypot(dx, dy);
+  if (!length) return [0, 0];
+  const step = Math.PI / 4, angle = Math.round(Math.atan2(dy, dx) / step) * step;
+  const x = length * Math.cos(angle), y = length * Math.sin(angle);
+  return [Math.abs(x) < 1e-9 ? 0 : x, Math.abs(y) < 1e-9 ? 0 : y];
+};
 /** A Line-tool drag: from the press to the pointer; Shift keeps it to 45° steps, Option draws it out both ways from the press (Illustrator). */
 export const lineBox = (a: Pt, b: Pt, snap: boolean, fromCentre: boolean): Box => {
   let dx = b.x - a.x, dy = b.y - a.y;

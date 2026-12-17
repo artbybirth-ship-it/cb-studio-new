@@ -21,6 +21,7 @@ from .character_library import CHARACTER_BRIDGE_VERSION, FLA_TIMELINE_VERSION, P
 from .character_rig import set_rig_code, set_rig_fixes, set_rig_names, without_code
 from .media_library import LIBRARY_ASSET_KIND, LIBRARY_TYPES, delete_media_library_files, install_media_library_zip
 from .admin_auth import is_admin_authenticated
+from .memory import add_to_memory, read_memory
 
 
 class ProjectViewSet(viewsets.ModelViewSet):
@@ -493,6 +494,17 @@ class AssetViewSet(viewsets.ModelViewSet):
             seen.add(key)
             fonts.append({"url": asset.url, **{field: meta.get(field, "") for field in FONT_FIELDS}})
         return Response(fonts)
+
+    @action(detail=False, methods=["get", "post"], parser_classes=[JSONParser], url_path="memory")
+    def memory(self, request):
+        """What CB Studio remembers (projects/memory.py): { word } adds a word to the spelling dictionary, { names: [...] } remembers names
+        given to parts. Same answers as the Next.js /api/assets/memory."""
+        if request.method == "GET":
+            return Response(read_memory())
+        if not isinstance(request.data, dict):
+            return Response({"error": "Send JSON"}, status=status.HTTP_400_BAD_REQUEST)
+        memory, error = add_to_memory(request.data)
+        return Response({"error": error}, status=status.HTTP_400_BAD_REQUEST) if error else Response(memory)
 
 
 class RenderJobViewSet(viewsets.ReadOnlyModelViewSet):

@@ -9,7 +9,8 @@ import { canShareLayer, isGroupRow } from "@/lib/layerRows";
 import { holdHeadSlot } from "@/lib/headSlot";
 import { useSqueeze } from "@/lib/squeeze";
 import type { PlaybackClock } from "@/lib/playbackClock";
-import { DEFAULT_HEAD, HeadSwitches, TransportControls, ZoomControl, fitZoom, type TimelineHeadState } from "@/components/TimelineHead";
+import { stagePressedLast } from "@/lib/pressFocus";
+import { DEFAULT_HEAD, HeadSwitches, MARKS_AROUND, TransportControls, ZoomControl, fitZoom, headSpan, type TimelineHeadState } from "@/components/TimelineHead";
 
 /** Frames selected on one or more layers (inclusive, 0-based frame indexes). layerId is the
  *  layer the selection started on; layerIds lists every selected layer, top to bottom. */
@@ -75,6 +76,11 @@ type Props = {
   /** Frames dragged up or down onto another layer (from..to of the source layer, moved `shift` frames). */
   onMoveFramesToLayer?: (sourceId: string, from: number, to: number, shift: number, target: LayerDropTarget) => void;
   onDeleteLayer?: (id: string) => void;
+  /** Duplicate Layers (Animate): a copy of each of these layers, with its frames, just above it. */
+  onDuplicateLayers?: (ids: string[]) => void;
+  /** The frame selection the yellow markers follow on "Selected frames" (the scene leaves out frames selected by picking an object on
+   *  the canvas, which are a whole layer, not a range); undefined: `frameSelection`. */
+  markSelection?: FrameSelection;
   onUpdateLayerTiming?: (id: string, patch: { startTime?: number; actionDurationMs?: number }) => void;
   /** Animate symbol looping: toggles a layer between Loop and Play Once. */
   onToggleLayerLoop?: (id: string) => void;
@@ -84,7 +90,8 @@ type Props = {
   onClipDragChange?: (active: boolean) => void;
   /** Animate frame selection on the frame grid. */
   frameSelection?: FrameSelection;
-  onSelectFrames?: (selection: FrameSelection) => void;
+  /** `quiet`: only the frames are selected (Edit multiple frames' own 7 frames): not the layers' objects or parts, the playhead stays. */
+  onSelectFrames?: (selection: FrameSelection, options?: { quiet?: boolean }) => void;
   onFrameAction?: (action: FrameAction, layerIds: string[], from: number, to: number) => void;
   onAddLayer?: () => void;
   onToggleLayerHidden?: (id: string) => void;
@@ -143,7 +150,15 @@ export type PoseActions = {
   onStepInto: (id: string, frame: number) => void;
   onRestore: (id: string) => void;
   onEase: (id: string, frame: number, value: number) => void;
+  /** Duplicate Layers (Animate): a copy of these layers, just above them. */
+  onDuplicate?: (ids: string[]) => void;
 };
+
+/** Two overlapping squares: the pose timeline's Duplicate layer icon (components/PoseTimeline). */
+const DuplicateIcon = () => (
+  <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8" height="8" rx="1.2" fill="none" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M3 10.5V4a1 1 0 0 1 1-1h6.5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
+);
 
 const LoopIcon = () => (
   <svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
@@ -607,7 +622,7 @@ type LayerDrag = { id: string; originY: number; active: boolean; gap: number | n
 /** How the timeline header makes room (.cb-head[data-squeeze] in globals.css), tried in this order. */
 const HEAD_SQUEEZE = ["", "1", "1 2", "1 2 3", "1 4", "1 2 4", "1 2 3 4", "1 2 3 4 5", "1 2 3 4 5 6", "1 2 3 4 5 6 7", "1 2 3 4 5 6 7 8"];
 
-export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, layers, selectedObjectId, isPlaying, playhead, activeDuration, onSelectLayer, onSelectLayers, onPlay, onSeek, onReorderLayers, onMoveFramesToLayer, onDeleteLayer, onUpdateLayerTiming, onToggleLayerLoop, sourceDurations = {}, onClipDragChange, frameSelection = null, onSelectFrames, onFrameAction, onAddLayer, onToggleLayerHidden, onSoloLayer, onRenameLayer, onRenameObject, onEnterGroup, onMergeLayers, onSplitLayers, layerMemberCounts = {}, onToggleLayerLocked, onMoveKeyframe, onSetTweenEase, head = DEFAULT_HEAD, onHeadChange, crumbs, headExtra, counter, headLoopOnly, headNoMulti, layerTools, labelFps = FPS, pose, playClock }: Props) {
+export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, layers, selectedObjectId, isPlaying, playhead, activeDuration, onSelectLayer, onSelectLayers, onPlay, onSeek, onReorderLayers, onMoveFramesToLayer, onDeleteLayer, onDuplicateLayers, markSelection, onUpdateLayerTiming, onToggleLayerLoop, sourceDurations = {}, onClipDragChange, frameSelection = null, onSelectFrames, onFrameAction, onAddLayer, onToggleLayerHidden, onSoloLayer, onRenameLayer, onRenameObject, onEnterGroup, onMergeLayers, onSplitLayers, layerMemberCounts = {}, onToggleLayerLocked, onMoveKeyframe, onSetTweenEase, head = DEFAULT_HEAD, onHeadChange, crumbs, headExtra, counter, headLoopOnly, headNoMulti, layerTools, labelFps = FPS, pose, playClock }: Props) {
   const frameCount = Math.max(1, Math.ceil(activeDuration * FPS - 1e-6));
   const lastFrame = frameCount - 1;
   // The playhead may stand on the empty frames past the end (Animate); the grid's cells are counted below.
@@ -684,20 +699,29 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
     return () => observer.disconnect();
   }, [layerPanelWidth]);
 
-  // The row of what is picked on the stage scrolls into view, however far down it is (Animate): on the scene the selected object's
-  // layer, inside a pose the lit rows (the layers of the parts picked there). Only when the pick changes, so the panel can still be scrolled.
+  // The row of what is picked scrolls into view, however far down it is (Animate): on the scene the selected object's layer, inside a pose
+  // the lit rows (the layers of the parts picked there). Picked on the stage, the row comes to the middle of the layer panel, so it is
+  // there to edit without looking for it (inside a pose the rows just lit, if another layer stays selected); picked on the timeline, the
+  // panel only moves if the row is out of sight. Only when the pick changes, so the panel can still be scrolled.
   const revealKey = pose ? timelineLayers.filter((layer) => layer.poseRow?.lit).map((layer) => layer.id).join(",") : selectedObjectId || "";
+  const revealedBefore = useRef<string[]>([]);
   useEffect(() => {
-    if (!revealKey) return;
+    const picked = revealKey ? revealKey.split(",") : [];
+    const fresh = picked.filter((id) => !revealedBefore.current.includes(id));
+    revealedBefore.current = picked;
     const tracks = tracksRef.current;
-    if (!tracks) return;
-    const ids = new Set(revealKey.split(","));
+    if (!picked.length || !tracks) return;
+    const ids = new Set(fresh.length ? fresh : picked);
     const rows = [...tracks.querySelectorAll<HTMLElement>("[data-pose-row], [data-layer-row]")].filter((row) => ids.has(row.dataset.poseRow ?? row.dataset.layerRow ?? ""));
     if (!rows.length) return;
     const box = tracks.getBoundingClientRect();
     const top = Math.min(...rows.map((row) => row.getBoundingClientRect().top)), bottom = Math.max(...rows.map((row) => row.getBoundingClientRect().bottom));
     const viewTop = box.top + RULER_HEIGHT, viewBottom = box.top + tracks.clientHeight;
-    if (top < viewTop) tracks.scrollTop -= viewTop - top;
+    if (stagePressedLast()) {
+      const under = box.top + (tracks.querySelector<HTMLElement>(":scope > .cb-timeline-ruler-grid")?.offsetHeight ?? RULER_HEIGHT);
+      const middle = tracks.scrollTop + ((top + bottom) / 2 - under) - (viewBottom - under) / 2;
+      tracks.scrollTo({ top: Math.max(0, middle), behavior: "smooth" });
+    } else if (top < viewTop) tracks.scrollTop -= viewTop - top;
     else if (bottom > viewBottom) tracks.scrollTop += Math.min(bottom - viewBottom, top - viewTop);
   }, [revealKey]);
 
@@ -774,24 +798,51 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
     onSeek(target / FPS);
   };
 
-  // Edit multiple frames (Animate): two markers on the ruler hold the frames edited together, shaded between them. "Selected frames": the
-  // frames selected on the timeline; else the markers as last dragged, or the whole timeline. Dragging a marker sets them (All Frames).
-  const multiSpan = head.multi && !isPlaying
-    ? (head.multiFrames === "selected"
-      ? (frameSelection ? { from: Math.min(frameSelection.from, frameSelection.to), to: Math.max(frameSelection.from, frameSelection.to) } : null)
-      : head.multiMarks ? { from: Math.min(head.multiMarks.from, cells - 1), to: Math.min(head.multiMarks.to, cells - 1) } : { from: 0, to: lastFrame })
-    : null;
-  const dragMultiMark = (event: ReactPointerEvent<HTMLElement>, end: "from" | "to") => {
-    if (event.button !== 0 || !multiSpan || !onHeadChange) return;
+  // Edit multiple frames and Onion skin (Animate): two markers on the ruler hold the frames edited together (or skinned), shaded between
+  // them: 3 frames either side of the playhead, moving with it, until a marker is dragged; All Frames: the whole timeline; Edit multiple
+  // frames on "Selected frames": the frames selected on the timeline. Dragging a marker sets them where it is let go (TimelineHead headSpan).
+  const marked = markSelection === undefined ? frameSelection : markSelection;
+  const pickedSpan = marked ? { from: marked.from, to: marked.to } : null;
+  const multiSpan = isPlaying ? null : headSpan(head, "multi", playheadFrame, lastFrame, pickedSpan);
+  const onionSpan = isPlaying ? null : headSpan(head, "onion", playheadFrame, lastFrame, pickedSpan);
+  /**
+   * "Selected frames": frames `from`…`to` selected on the timeline (the layers of the frame selection there is, else the selected layer,
+   * else every layer), the playhead staying where it is. False when there is nothing to select on.
+   */
+  const selectSpan = (from: number, to: number) => {
+    if (!onSelectFrames || !timelineLayers.length) return false;
+    const ids = frameSelection ? selectionLayerIds(frameSelection) : selectedObjectId ? [selectedObjectId] : timelineLayers.map((layer) => layer.id);
+    const rows = ids.map((id) => timelineLayers.findIndex((layer) => layer.id === id)).filter((row) => row >= 0);
+    const block = rows.length ? blockSelection(Math.min(...rows), Math.max(...rows), from, to) : null;
+    if (!block) return false;
+    onSelectFrames(block, { quiet: true });
+    return true;
+  };
+  // Edit multiple frames switched on (or set to "Selected frames"): the 7 frames round the playhead are selected, to be changed by hand.
+  const headChange = (patch: Partial<TimelineHeadState>) => {
+    onHeadChange?.(patch);
+    const multiOn = patch.multi ?? head.multi, multiKind = patch.multiFrames ?? head.multiFrames;
+    const onionOn = patch.onion ?? head.onion, onionKind = patch.onionFrames ?? head.onionFrames;
+    const multiNow = multiOn && multiKind === "selected" && (patch.multi === true || patch.multiFrames === "selected");
+    const onionNow = onionOn && onionKind === "selected" && (patch.onion === true || patch.onionFrames === "selected");
+    if (multiNow || onionNow) selectSpan(Math.max(0, playheadFrame - MARKS_AROUND), playheadFrame + MARKS_AROUND);
+  };
+  const dragMark = (event: ReactPointerEvent<HTMLElement>, kind: "multi" | "onion", end: "from" | "to") => {
+    const span = kind === "multi" ? multiSpan : onionSpan;
+    if (event.button !== 0 || !span || !onHeadChange) return;
     event.preventDefault();
     event.stopPropagation();
     const ruler = event.currentTarget.closest<HTMLElement>(".cb-frame-ruler");
     if (!ruler) return;
-    const start = multiSpan, releaseSelection = blockTextSelection();
+    const start = span, releaseSelection = blockTextSelection();
     const move = (moveEvent: PointerEvent) => {
       const at = Math.max(0, Math.min(cells - 1, frameAt(moveEvent.clientX, ruler)));
       const from = end === "from" ? Math.min(at, start.to) : start.from, to = end === "to" ? Math.max(at, start.from) : start.to;
-      onHeadChange({ multiFrames: "all", multiMarks: { from, to } });
+      // On "Selected frames" a marker drags the frame selection's edge.
+      if ((kind === "multi" ? head.multiFrames : head.onionFrames) === "selected" && selectSpan(from, to)) return;
+      if (kind === "multi") onHeadChange({ multiFrames: head.multiFrames === "all" ? "selected" : head.multiFrames, multiMarks: { from, to } });
+      // Onion skin keeps its "Selected frames" (the selected layers) with markers of its own.
+      else onHeadChange({ onionFrames: head.onionFrames === "all" ? "around" : head.onionFrames, onionMarks: { from, to } });
     };
     const up = () => {
       releaseSelection();
@@ -800,6 +851,18 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+  };
+  /** One switch's two markers and the shade between them; `half`: both switches are on, so each keeps to half the ruler's height. */
+  const marks = (kind: "multi" | "onion", span: { from: number; to: number }, half: "" | "top" | "bottom") => {
+    const name = kind === "multi" ? "Edit multiple frames" : "Onion skin";
+    return (
+      <div className={`cb-multi-marks ${kind} ${half}`} style={{ left: `${span.from * cell}px`, width: `${(span.to - span.from + 1) * cell}px` }}>
+        <b className="cb-multi-mark from" role="slider" aria-label={`${name}: first frame`} aria-valuenow={span.from + 1}
+          title={`${name}: drag to set the first frame`} onPointerDown={(event) => dragMark(event, kind, "from")} />
+        <b className="cb-multi-mark to" role="slider" aria-label={`${name}: last frame`} aria-valuenow={span.to + 1}
+          title={`${name}: drag to set the last frame`} onPointerDown={(event) => dragMark(event, kind, "to")} />
+      </div>
+    );
   };
 
   // Drag along the ruler to scrub, also past the last frame (Animate).
@@ -1385,7 +1448,7 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
         <ZoomControl zoom={timelineZoom} setZoom={setTimelineZoom} defaultZoom={DEFAULT_ZOOM} onFit={fitFrames} />
         <i className="cb-head-sep cb-head-sep-short" aria-hidden="true" />
         <div className="cb-head-middle">
-          {onHeadChange && <HeadSwitches state={head} onChange={onHeadChange} loopOnly={headLoopOnly} noMulti={headNoMulti} />}
+          {onHeadChange && <HeadSwitches state={head} onChange={headChange} loopOnly={headLoopOnly} noMulti={headNoMulti} />}
         </div>
         <TransportControls playing={isPlaying} onFirst={() => goToFrame(0)} onPrev={() => goToFrame(playheadFrame - 1)}
           onPlay={() => { clearFrameSelection(); onPlay(); }} onNext={() => goToFrame(playheadFrame + 1)} onLast={() => goToFrame(lastFrame)}>{counter}</TransportControls>
@@ -1406,6 +1469,8 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
             <button type="button" title="Layer menu" aria-label="Layer menu"><ToolIcon kind="menu" /></button>
             <button type="button" title="Project files" aria-label="Project files"><ToolIcon kind="folder" /></button>
             <button type="button" title="New layer (empty, with a blank keyframe)" aria-label="New layer" onClick={onAddLayer}><ToolIcon kind="add" /></button>
+            {onDuplicateLayers && <button type="button" title="Duplicate layer (a copy of the selected layers, just above them)" aria-label="Duplicate layer" disabled={!selectedLayer}
+              onClick={() => selectedLayer && onDuplicateLayers(selectedFrameLayers.size > 1 ? [...selectedFrameLayers] : [selectedLayer.id])}><DuplicateIcon /></button>}
             <button type="button" className={selectedLayer?.hidden ? "active" : ""} title="Hide / show the selected layer in the editor" aria-label="Hide layer" aria-pressed={Boolean(selectedLayer?.hidden)} disabled={!selectedLayer} onClick={() => selectedLayer && onToggleLayerHidden?.(selectedLayer.id)}><ToolIcon kind="hide" /></button>
             <button type="button" className={selectedLayer?.locked ? "active" : ""} title="Lock / unlock the selected layer" aria-label="Lock layer" aria-pressed={Boolean(selectedLayer?.locked)} disabled={!selectedLayer} onClick={() => selectedLayer && onToggleLayerLocked?.(selectedLayer.id)}><ToolIcon kind="lock" /></button>
             <button type="button" title="Remove the selected layer from the scene (the library keeps it)" aria-label="Remove layer" onClick={() => selectedLayer && onDeleteLayer?.(selectedLayer.id)} disabled={!selectedLayer}><ToolIcon kind="trash" /></button>
@@ -1416,14 +1481,8 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
               <span key={`${label.frame}-${label.text}`} className={label.second ? "second" : ""} style={{ left: `${(label.frame - 1) * cell + cell / 2}px` }}>{label.text}</span>
             ))}
             {labels.filter((label) => label.second).map((label) => <b key={`tab-${label.frame}`} className="cb-second-tab" style={{ left: `${(label.frame - 1) * cell}px`, width: `${cell}px` }} aria-hidden="true" />)}
-            {multiSpan && (
-              <div className="cb-multi-marks" style={{ left: `${multiSpan.from * cell}px`, width: `${(multiSpan.to - multiSpan.from + 1) * cell}px` }}>
-                <b className="cb-multi-mark from" role="slider" aria-label="Edit multiple frames: first frame" aria-valuenow={multiSpan.from + 1}
-                  title="Edit multiple frames: drag to set the first frame edited" onPointerDown={(event) => dragMultiMark(event, "from")} />
-                <b className="cb-multi-mark to" role="slider" aria-label="Edit multiple frames: last frame" aria-valuenow={multiSpan.to + 1}
-                  title="Edit multiple frames: drag to set the last frame edited" onPointerDown={(event) => dragMultiMark(event, "to")} />
-              </div>
-            )}
+            {onionSpan && marks("onion", onionSpan, multiSpan ? "top" : "")}
+            {multiSpan && marks("multi", multiSpan, onionSpan ? "bottom" : "")}
             <i ref={rulerHeadRef} className="cb-ruler-head" style={{ transform: `translateX(${playheadFrame * cell}px)`, width: `${cell}px` }} />
           </div>
         </div>
@@ -1474,6 +1533,10 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
             <button type="button" role="menuitem" disabled={!pose.canPaste} onClick={() => run("paste")}>Paste Frames<kbd>⌥⌘V</kbd></button>
             <span className="cb-frame-menu-sep" aria-hidden="true" />
             <button type="button" role="menuitem" onClick={() => run("reverse")} title="Reverse the order of the keyframes in the selected frames (Animate: Modify › Timeline › Reverse Frames)">Reverse Frames</button>
+            {pose.onDuplicate && <>
+              <span className="cb-frame-menu-sep" aria-hidden="true" />
+              <button type="button" role="menuitem" onClick={() => { pose.onDuplicate?.(menu.layerIds); setMenu(null); }} title="A copy of these layers, with their frames, just above them">Duplicate Layers</button>
+            </>}
           </div>
         );
       })()}
@@ -1497,6 +1560,8 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
           <span className="cb-frame-menu-sep" aria-hidden="true" />
           <button type="button" role="menuitem" disabled={!onRenameLayer || menu.layerIds.length !== 1}
             onClick={() => { setRenaming(menu.layerIds[0]); setMenu(null); }}>Rename Layer…<kbd>double-click</kbd></button>
+          <button type="button" role="menuitem" disabled={!onDuplicateLayers || !menu.layerIds.length}
+            onClick={() => { onDuplicateLayers?.(menu.layerIds); setMenu(null); }} title="A copy of these layers, with their frames, just above them">Duplicate Layers</button>
         </div>
       )}
     </section>
