@@ -14,10 +14,13 @@
  * waits for the app to close, swaps the app bundle for the new one (the old one is put back if that fails) and, after "Restart Now",
  * opens it again. Downloaded by the app itself, the new bundle carries no quarantine flag, so macOS opens it without asking.
  *
+ * While an update downloads, the app's Dock icon shows a progress bar; after "Check for Updates…" a small window beside the app also shows
+ * it (per cent, MB, then "Checking the download…" / "Unpacking…"), with Hide (the download goes on). Background checks show only the bar.
+ *
  * CB_UPDATE_URL overrides the server (checks); CB_UPDATE_OFF=1 turns updates off; CB_UPDATE_TEST=1 installs and restarts without asking,
  * CB_UPDATE_SOON=1 checks 3 s after start (checks).
  */
-const { app, dialog } = require("electron");
+const { app, dialog, BrowserWindow, screen } = require("electron");
 const crypto = require("crypto");
 const fs = require("fs");
 const http = require("http");
@@ -84,6 +87,39 @@ function run(file, args) {
   return new Promise((resolve, reject) => execFile(file, args, { maxBuffer: 1 << 20 }, (error, stdout, stderr) => (error ? reject(new Error(`${file}: ${stderr || error.message}`)) : resolve(stdout))));
 }
 
+/** The progress window's page: the app's dialog look (dark header, grey body, blue bar), filled in by show(state). */
+const PROGRESS_PAGE = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Updating CharacterBazaar Studio</title><style>
+html,body{margin:0;height:100%;background:transparent;font:13px/1.35 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;color:#e6e6e6;-webkit-user-select:none;overflow:hidden}
+.box{position:absolute;inset:6px;border-radius:14px;overflow:hidden;background:#616161;box-shadow:0 4px 18px rgba(0,0,0,.45)}
+header{height:40px;display:flex;align-items:center;justify-content:center;background:#424242;color:#fff;font-weight:600;font-size:14px;-webkit-app-region:drag}
+main{padding:14px 20px 0}
+#line{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.track{height:8px;margin:10px 0 6px;border-radius:4px;background:#3a3a3a;overflow:hidden}
+.fill{height:100%;width:0;border-radius:4px;background:#2b67da;transition:width .15s linear}
+.busy .fill{width:30%!important;animation:busy 1.1s ease-in-out infinite alternate}
+@keyframes busy{from{transform:translateX(-40%)}to{transform:translateX(280%)}}
+#amount{color:#c9c9c9;font-size:12px;min-height:16px}
+.error #line{color:#ffb4b0;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.error .track{display:none}
+footer{position:absolute;right:16px;bottom:12px}
+button{height:26px;min-width:80px;padding:0 16px;border:0;border-radius:13px;background:#3a3a3a;color:#fff;font:inherit;cursor:pointer}
+button:hover{background:#333}
+</style></head><body><div class="box" id="box"><header>Updating CharacterBazaar Studio</header><main>
+<div id="line">Looking for the update…</div><div class="track"><div class="fill" id="fill"></div></div><div id="amount"></div></main>
+<footer><button id="hide" type="button" title="The download goes on; the app's Dock icon still shows it" onclick="window.close()">Hide</button></footer></div>
+<script>
+function show(s){
+  var box=document.getElementById('box'), fill=document.getElementById('fill');
+  document.getElementById('line').textContent=s.line;
+  document.getElementById('amount').textContent=s.amount||'';
+  box.className='box'+(s.busy?' busy':'')+(s.error?' error':'');
+  fill.style.width=(s.fraction>=0?Math.round(s.fraction*1000)/10:0)+'%';
+  document.getElementById('hide').textContent=s.error?'Close':'Hide';
+}
+</script></body></html>`;
+const PROGRESS_W = 380, PROGRESS_H = 152;
+const mb = (bytes) => `${Math.round(bytes / 1048576)} MB`;
+
 /** The .app bundle this app runs from (…/CharacterBazaar Studio.app). */
 function bundlePath() {
   return path.resolve(process.execPath, "..", "..", "..");
@@ -99,6 +135,67 @@ function createUpdater({ log, window }) {
   let checking = null;
   let installOnQuit = false;
   let restartAfter = false;
+
+  // ---- Progress: the Dock icon's bar always, the small window after "Check for Updates…" (Hide closes it, the download goes on).
+  /** What the update is doing now (null: nothing): { line, amount, fraction (0–1, -1: not known), busy, error }. */
+  let progress = null;
+  let progressWindow = null;
+  let lastSent = 0;
+  const dockBar = (fraction) => {
+    const w = window();
+    if (!w || w.isDestroyed()) return;
+    // -1 takes the bar away; above 1 the bar runs without an end (checking, unpacking).
+    w.setProgressBar(fraction == null ? -1 : fraction < 0 ? 2 : fraction);
+  };
+  const sendProgress = (force = false) => {
+    const w = progressWindow;
+    if (!w || w.isDestroyed() || !progress) return;
+    const now = Date.now();
+    if (!force && now - lastSent < 120) return;
+    lastSent = now;
+    w.webContents.executeJavaScript(`show(${JSON.stringify(progress)})`).catch(() => undefined);
+  };
+  /** Where the window opens: beside the app window (right of it, else left), never over the middle of the screen. */
+  const besideApp = () => {
+    const main = window();
+    const bounds = main && !main.isDestroyed() ? main.getBounds() : null;
+    const area = (bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay()).workArea;
+    if (!bounds) return { x: area.x + area.width - PROGRESS_W - 24, y: area.y + 24 };
+    const y = Math.max(area.y + 8, Math.min(bounds.y + 60, area.y + area.height - PROGRESS_H - 8));
+    if (bounds.x + bounds.width + 12 + PROGRESS_W <= area.x + area.width) return { x: bounds.x + bounds.width + 12, y };
+    if (bounds.x - 12 - PROGRESS_W >= area.x) return { x: bounds.x - 12 - PROGRESS_W, y };
+    // The app fills the screen: its own top right corner, under the title bar.
+    return { x: bounds.x + bounds.width - PROGRESS_W - 16, y };
+  };
+  function openProgress() {
+    if (progressWindow && !progressWindow.isDestroyed()) { progressWindow.show(); return; }
+    const at = besideApp();
+    const w = new BrowserWindow({
+      ...at, width: PROGRESS_W, height: PROGRESS_H, frame: false, transparent: true, resizable: false, minimizable: false, maximizable: false,
+      fullscreenable: false, alwaysOnTop: true, show: false, skipTaskbar: true, hasShadow: false, title: "Updating CharacterBazaar Studio",
+      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, javascript: true },
+    });
+    progressWindow = w;
+    w.on("closed", () => { if (progressWindow === w) progressWindow = null; });
+    w.webContents.on("did-finish-load", () => { sendProgress(true); w.showInactive(); });
+    w.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(PROGRESS_PAGE)}`);
+  }
+  function closeProgress() {
+    if (progressWindow && !progressWindow.isDestroyed()) progressWindow.close();
+    progressWindow = null;
+  }
+  /** A new step: the window (when open) and the Dock bar follow it. */
+  function setProgress(next) {
+    const force = !progress || progress.line !== next.line || Boolean(next.error) !== Boolean(progress.error);
+    progress = next;
+    dockBar(next.error ? null : next.fraction);
+    sendProgress(force);
+  }
+  function endProgress() {
+    progress = null;
+    dockBar(null);
+    closeProgress();
+  }
 
   async function manifest() {
     const url = `${base}/${channel}/latest.json`;
@@ -120,18 +217,24 @@ function createUpdater({ log, window }) {
     for (const name of fs.readdirSync(folder)) fs.rmSync(path.join(folder, name), { recursive: true, force: true });
     const zipFile = path.join(folder, `${data.version}.zip`);
     let shown = -1;
+    const title = `Downloading CharacterBazaar Studio ${data.version}`;
+    setProgress({ line: title, amount: zip.size ? `0% · 0 of ${mb(zip.size)}` : "", fraction: 0 });
     const got = await get(new URL(zip.url, url).toString(), {
       toFile: zipFile,
       onProgress: (done, total) => {
-        const percent = total ? Math.floor((done / total) * 100) : -1;
+        const whole = total || Number(zip.size) || 0;
+        const percent = whole ? Math.floor((done / whole) * 100) : -1;
         if (percent >= 0 && percent % 10 === 0 && percent !== shown) { shown = percent; log("Update download", data.version, `${percent}%`); }
+        setProgress({ line: title, amount: whole ? `${percent}% · ${mb(done)} of ${mb(whole)}` : mb(done), fraction: whole ? Math.min(1, done / whole) : -1 });
       },
     });
+    setProgress({ line: "Checking the download…", amount: "", fraction: -1, busy: true });
     if (got.sha512 !== zip.sha512 || (zip.size && got.size !== zip.size)) {
       fs.rmSync(zipFile, { force: true });
       throw new Error("The downloaded update is not the one signed: not installed");
     }
     const unpacked = path.join(folder, data.version);
+    setProgress({ line: "Unpacking…", amount: "", fraction: -1, busy: true });
     await run("/usr/bin/ditto", ["-x", "-k", zipFile, unpacked]);
     fs.rmSync(zipFile, { force: true });
     const appName = fs.readdirSync(unpacked).find((name) => name.endsWith(".app"));
@@ -145,7 +248,8 @@ function createUpdater({ log, window }) {
 
   /** Looks for a newer version; `asked` (the menu): tells the user what it found. */
   async function check(asked = false) {
-    if (checking) return checking;
+    // Asked while a background download runs: its progress is shown.
+    if (checking) { if (asked && progress) openProgress(); return checking; }
     checking = (async () => {
       try {
         if (staged) { if (asked) await offer(); return; }
@@ -156,13 +260,27 @@ function createUpdater({ log, window }) {
           return;
         }
         log("Update found", { channel, from: app.getVersion(), to: found.data.version });
+        if (asked) openProgress();
         staged = await download(found);
         installOnQuit = true;
         log("Update ready", staged);
+        endProgress();
         await offer();
       } catch (error) {
         log("Update check failed", error);
-        if (asked) await box({ type: "warning", message: "Could not check for updates", detail: String(error && error.message ? error.message : error) });
+        const why = String(error && error.message ? error.message : error);
+        // The progress window open: it says what went wrong (Close); else, when asked, the usual message.
+        if (progressWindow && !progressWindow.isDestroyed() && progress) {
+          progress = null;
+          dockBar(null);
+          // Short enough to read in the window: without the address the server was asked for.
+          progress = { line: `The update could not be downloaded: ${why.replace(/ for https?:\/\/\S+/, "")}`, amount: "", fraction: 0, error: true };
+          sendProgress(true);
+          progress = null;
+        } else {
+          endProgress();
+          if (asked) await box({ type: "warning", message: "Could not check for updates", detail: why });
+        }
       } finally {
         checking = null;
       }
