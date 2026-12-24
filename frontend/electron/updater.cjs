@@ -14,8 +14,9 @@
  * waits for the app to close, swaps the app bundle for the new one (the old one is put back if that fails) and, after "Restart Now",
  * opens it again. Downloaded by the app itself, the new bundle carries no quarantine flag, so macOS opens it without asking.
  *
- * While an update downloads, the app's Dock icon shows a progress bar; after "Check for Updates…" a small window beside the app also shows
- * it (per cent, MB, then "Checking the download…" / "Unpacking…"), with Hide (the download goes on). Background checks show only the bar.
+ * While an update downloads, a small window beside the app shows it (per cent, MB, then "Checking the download…" / "Unpacking…"), with
+ * Hide (the download goes on), for background checks too; the Dock icon shows a progress bar and a per cent badge. The window is solid
+ * (not see-through) and shown even if its page is slow to load, so it also appears on macOS 10.15–12.
  *
  * CB_UPDATE_URL overrides the server (checks); CB_UPDATE_OFF=1 turns updates off; CB_UPDATE_TEST=1 installs and restarts without asking,
  * CB_UPDATE_SOON=1 checks 3 s after start (checks).
@@ -89,8 +90,8 @@ function run(file, args) {
 
 /** The progress window's page: the app's dialog look (dark header, grey body, blue bar), filled in by show(state). */
 const PROGRESS_PAGE = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Updating CharacterBazaar Studio</title><style>
-html,body{margin:0;height:100%;background:transparent;font:13px/1.35 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;color:#e6e6e6;-webkit-user-select:none;overflow:hidden}
-.box{position:absolute;inset:6px;border-radius:14px;overflow:hidden;background:#616161;box-shadow:0 4px 18px rgba(0,0,0,.45)}
+html,body{margin:0;height:100%;background:#616161;font:13px/1.35 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;color:#e6e6e6;-webkit-user-select:none;overflow:hidden}
+.box{position:absolute;top:0;right:0;bottom:0;left:0;overflow:hidden;background:#616161}
 header{height:40px;display:flex;align-items:center;justify-content:center;background:#424242;color:#fff;font-weight:600;font-size:14px;-webkit-app-region:drag}
 main{padding:14px 20px 0}
 #line{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -117,7 +118,7 @@ function show(s){
   document.getElementById('hide').textContent=s.error?'Close':'Hide';
 }
 </script></body></html>`;
-const PROGRESS_W = 380, PROGRESS_H = 152;
+const PROGRESS_W = 368, PROGRESS_H = 140;
 const mb = (bytes) => `${Math.round(bytes / 1048576)} MB`;
 
 /** The .app bundle this app runs from (…/CharacterBazaar Studio.app). */
@@ -136,12 +137,16 @@ function createUpdater({ log, window }) {
   let installOnQuit = false;
   let restartAfter = false;
 
-  // ---- Progress: the Dock icon's bar always, the small window after "Check for Updates…" (Hide closes it, the download goes on).
+  // ---- Progress: the small window beside the app (Hide closes it, the download goes on), the Dock icon's bar and per cent badge.
   /** What the update is doing now (null: nothing): { line, amount, fraction (0–1, -1: not known), busy, error }. */
   let progress = null;
   let progressWindow = null;
   let lastSent = 0;
+  let lastBadge = "";
   const dockBar = (fraction) => {
+    // The badge ("42%") shows on every macOS, also when the bar is not drawn or the app has no window.
+    const badge = fraction != null && fraction >= 0 ? `${Math.floor(Math.min(1, fraction) * 100)}%` : "";
+    if (badge !== lastBadge && app.dock) { lastBadge = badge; try { app.dock.setBadge(badge); } catch (_) { /* no Dock */ } }
     const w = window();
     if (!w || w.isDestroyed()) return;
     // -1 takes the bar away; above 1 the bar runs without an end (checking, unpacking).
@@ -149,7 +154,7 @@ function createUpdater({ log, window }) {
   };
   const sendProgress = (force = false) => {
     const w = progressWindow;
-    if (!w || w.isDestroyed() || !progress) return;
+    if (!w || w.isDestroyed() || !progress || w.webContents.isLoading()) return;
     const now = Date.now();
     if (!force && now - lastSent < 120) return;
     lastSent = now;
@@ -170,14 +175,19 @@ function createUpdater({ log, window }) {
   function openProgress() {
     if (progressWindow && !progressWindow.isDestroyed()) { progressWindow.show(); return; }
     const at = besideApp();
+    // Solid, not see-through: transparent windows are the part most likely not to draw on older macOS.
     const w = new BrowserWindow({
-      ...at, width: PROGRESS_W, height: PROGRESS_H, frame: false, transparent: true, resizable: false, minimizable: false, maximizable: false,
-      fullscreenable: false, alwaysOnTop: true, show: false, skipTaskbar: true, hasShadow: false, title: "Updating CharacterBazaar Studio",
+      ...at, width: PROGRESS_W, height: PROGRESS_H, frame: false, transparent: false, backgroundColor: "#616161", roundedCorners: true,
+      resizable: false, minimizable: false, maximizable: false, fullscreenable: false, alwaysOnTop: true, show: false, skipTaskbar: true,
+      hasShadow: true, title: "Updating CharacterBazaar Studio",
       webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, javascript: true },
     });
     progressWindow = w;
-    w.on("closed", () => { if (progressWindow === w) progressWindow = null; });
-    w.webContents.on("did-finish-load", () => { sendProgress(true); w.showInactive(); });
+    const reveal = () => { if (!w.isDestroyed() && !w.isVisible()) w.showInactive(); };
+    // Shown when its page has loaded, or after 1.5 s whatever happens (the page then fills in when it loads).
+    const fallback = setTimeout(reveal, 1500);
+    w.on("closed", () => { clearTimeout(fallback); if (progressWindow === w) progressWindow = null; });
+    w.webContents.on("did-finish-load", () => { sendProgress(true); reveal(); });
     w.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(PROGRESS_PAGE)}`);
   }
   function closeProgress() {
@@ -260,7 +270,8 @@ function createUpdater({ log, window }) {
           return;
         }
         log("Update found", { channel, from: app.getVersion(), to: found.data.version });
-        if (asked) openProgress();
+        // Background checks too: the window says the app is updating (Hide closes it, the download goes on).
+        openProgress();
         staged = await download(found);
         installOnQuit = true;
         log("Update ready", staged);
