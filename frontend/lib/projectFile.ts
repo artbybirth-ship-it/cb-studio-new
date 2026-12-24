@@ -1,5 +1,6 @@
 import { api } from "@/lib/api";
 import { cleanFps } from "@/lib/frameRate";
+import { desktopBridge, desktopFileOf, desktopProjectOf, forgetDesktopFile, rememberDesktopFile, type DesktopOpenedFile } from "@/lib/desktopFiles";
 import type { EditorData, Project, Scene } from "@/types";
 
 // ".cb" project files: the project's scenes, layers and settings as JSON. Characters and media
@@ -59,6 +60,13 @@ const fileNameFor = (title: string) => `${(title || "Untitled Project").replace(
  */
 export async function saveProjectFile(projectId: string, file: CbProjectFile, saveAs = false): Promise<{ status: "saved" | "downloaded" | "cancelled"; name: string }> {
   const text = JSON.stringify(file, null, 2);
+  // Desktop app, a project opened from a .cb in Finder: Save writes that file again.
+  const bridge = desktopBridge();
+  const desktopPath = saveAs ? null : desktopFileOf(projectId);
+  if (bridge && desktopPath) {
+    const written = await bridge.writeProjectFile(desktopPath, text);
+    return { status: "saved", name: written.name };
+  }
   const picker = (window as PickerWindow).showSaveFilePicker;
   if (picker) {
     let handle = saveAs ? undefined : fileHandles.get(projectId);
@@ -74,6 +82,7 @@ export async function saveProjectFile(projectId: string, file: CbProjectFile, sa
     await writable.write(text);
     await writable.close();
     fileHandles.set(projectId, handle);
+    forgetDesktopFile(projectId);
     return { status: "saved", name: handle.name };
   }
   const url = URL.createObjectURL(new Blob([text], { type: "application/x-cb-studio" }));
@@ -116,15 +125,41 @@ export async function openProjectFileAsNew(beforeCreate?: () => Promise<void>): 
   const picked = await pickProjectFile();
   if (!picked) return null;
   await beforeCreate?.();
-  const { file } = picked;
+  const createdId = await createProjectFromFile(picked.file);
+  if (picked.handle) rememberProjectFile(createdId, picked.handle);
+  return createdId;
+}
+
+/** A new project (all scenes) made from a .cb file's contents. Returns its id. */
+async function createProjectFromFile(file: CbProjectFile): Promise<string> {
   const created = await api.createProject(file.project.title || "Untitled Project", file.project.width, file.project.height, cleanFps(file.project.fps));
   const scenes = [...file.scenes].sort((a, b) => a.order - b.order);
   for (let index = 0; index < scenes.length; index += 1) {
     const target = index === 0 && created.scenes[0] ? created.scenes[0] : await api.addScene(created.id);
     await api.updateScene(target.id, { name: scenes[index].name, duration_seconds: scenes[index].duration_seconds, editor_data: scenes[index].editor_data });
   }
-  if (picked.handle) rememberProjectFile(created.id, picked.handle);
   return created.id;
+}
+
+/**
+ * Desktop app: a .cb double-clicked in Finder. The same file opened again in this window goes back
+ * to its project (like Animate); otherwise it becomes a new project that Save writes back to.
+ * beforeCreate runs first (the open editor saves its last changes). Returns the project id.
+ */
+export async function openDesktopProjectFile(opened: DesktopOpenedFile, beforeCreate?: () => Promise<void>): Promise<string> {
+  if (opened.error || opened.text == null) throw new Error(opened.error || `Could not read ${opened.name}`);
+  const known = desktopProjectOf(opened.path);
+  if (known) {
+    try { await api.getProject(known); return known; } catch { forgetDesktopFile(known); }
+  }
+  let file: CbProjectFile;
+  try { file = parseProjectFile(opened.text); } catch (cause) {
+    throw new Error(`${opened.name}: ${cause instanceof Error ? cause.message : "not a CB Studio project file."}`);
+  }
+  await beforeCreate?.();
+  const createdId = await createProjectFromFile(file);
+  rememberDesktopFile(createdId, opened.path);
+  return createdId;
 }
 
 /** "Edited 2 h ago" style label for project lists. */

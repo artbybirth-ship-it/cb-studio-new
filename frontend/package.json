@@ -1,6 +1,6 @@
 {
   "name": "characterbazaarstudio-frontend",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -53,8 +53,20 @@
         "to": "nextapp"
       }
     ],
+    "fileAssociations": [
+      {
+        "ext": "cb",
+        "name": "CB Studio project",
+        "description": "CB Studio project",
+        "mimeType": "application/x-cb-studio",
+        "role": "Editor",
+        "rank": "Owner",
+        "icon": "build/cb-file.icns"
+      }
+    ],
     "mac": {
       "category": "public.app-category.graphics-design",
+      "icon": "build/icon.icns",
       "minimumSystemVersion": "10.15",
       "hardenedRuntime": true,
       "gatekeeperAssess": false,
@@ -69,7 +81,28 @@
         }
       ],
       "mergeASARs": true,
-      "x64ArchFiles": "{**/node_modules/@img/**/*.{node,dylib},**/node_modules/@next/swc-darwin-*/*.node}"
+      "x64ArchFiles": "{**/node_modules/@img/**/*.{node,dylib},**/node_modules/@next/swc-darwin-*/*.node}",
+      "extendInfo": {
+        "UTExportedTypeDeclarations": [
+          {
+            "UTTypeIdentifier": "com.characterbazaar.studio.cb",
+            "UTTypeDescription": "CB Studio project",
+            "UTTypeConformsTo": [
+              "public.data",
+              "public.content"
+            ],
+            "UTTypeIconFile": "cb-file.icns",
+            "UTTypeTagSpecification": {
+              "public.filename-extension": [
+                "cb"
+              ],
+              "public.mime-type": [
+                "application/x-cb-studio"
+              ]
+            }
+          }
+        ]
+      }
     },
     "dmg": {
       "title": "CharacterBazaar Studio ${version}",

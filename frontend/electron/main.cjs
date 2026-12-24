@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell, dialog, utilityProcess } = require("electron");
+const { app, BrowserWindow, Menu, shell, dialog, utilityProcess, ipcMain } = require("electron");
 const net = require("net");
 const path = require("path");
 const http = require("http");
@@ -14,6 +14,61 @@ let mainWindow = null;
 let updater = null;
 let packagedUiPromise = null;
 let uiServerProcess = null;
+let windowPromise = null;
+
+// ---- .cb project files opened from Finder (double-click, "Open With", a drop on the Dock icon).
+// macOS sends "open-file", which can come before the app is ready: the paths wait here until the
+// page takes them (preload.cjs → cbDesktop.takeOpenFiles). Only these files, and the ones the
+// page saved through it, may be read or written by the page.
+const pendingOpenFiles = [];
+const desktopFiles = new Set();
+const isCbFile = (file) => typeof file === "string" && path.extname(file).toLowerCase() === ".cb";
+
+function queueOpenFile(file) {
+  if (!isCbFile(file)) return;
+  const resolved = path.resolve(file);
+  log("Open .cb file", resolved);
+  desktopFiles.add(resolved);
+  if (!pendingOpenFiles.includes(resolved)) pendingOpenFiles.push(resolved);
+  try { app.addRecentDocument(resolved); } catch (_) {}
+  if (!app.isReady()) return;
+  ensureWindow().then((win) => {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    // The page asks for the waiting files when it loads; a page already open is told to ask now.
+    if (!win.webContents.isLoading()) win.webContents.send("cb:open-files-waiting");
+  }).catch((error) => log("Could not show the window for an opened file", error));
+}
+
+app.on("open-file", (event, file) => {
+  event.preventDefault();
+  queueOpenFile(file);
+});
+// Windows / Linux pass the file on the command line (the Mac uses open-file).
+const cbFilesIn = (argv) => (argv || []).slice(app.isPackaged ? 1 : 2).filter((arg) => isCbFile(arg) && fs.existsSync(arg));
+
+ipcMain.handle("cb:take-open-files", () => {
+  const files = pendingOpenFiles.splice(0);
+  return files.map((file) => {
+    try {
+      return { path: file, name: path.basename(file), text: fs.readFileSync(file, "utf8") };
+    } catch (error) {
+      return { path: file, name: path.basename(file), error: `Could not read ${path.basename(file)}: ${error.message}` };
+    }
+  });
+});
+
+ipcMain.handle("cb:write-project-file", (_event, file, text) => {
+  const resolved = typeof file === "string" ? path.resolve(file) : "";
+  if (!desktopFiles.has(resolved) || !isCbFile(resolved)) throw new Error("This file can't be saved from here. Use Save As.");
+  if (typeof text !== "string") throw new Error("Nothing to save.");
+  // Write beside it, then swap in: a failed save never leaves half a file.
+  const temp = path.join(path.dirname(resolved), `.${path.basename(resolved)}.${process.pid}.saving`);
+  fs.writeFileSync(temp, text, "utf8");
+  fs.renameSync(temp, resolved);
+  return { name: path.basename(resolved) };
+});
 
 function logPath() {
   return path.join(os.homedir(), "Library", "Logs", "CharacterBazaar Studio", "main.log");
@@ -211,6 +266,14 @@ function createApplicationMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+function ensureWindow() {
+  if (mainWindow && !mainWindow.isDestroyed()) return Promise.resolve(mainWindow);
+  if (!windowPromise) {
+    windowPromise = createWindow().then(() => mainWindow).finally(() => { windowPromise = null; });
+  }
+  return windowPromise;
+}
+
 async function createWindow() {
   const url = app.isPackaged
     ? await startPackagedNext()
@@ -233,6 +296,8 @@ async function createWindow() {
     },
   });
 
+  const win = mainWindow;
+  win.on("closed", () => { if (mainWindow === win) mainWindow = null; });
   mainWindow.once("ready-to-show", () => mainWindow.show());
   mainWindow.webContents.setWindowOpenHandler(({ url: target }) => {
     if (/^https?:/i.test(target)) shell.openExternal(target);
@@ -249,7 +314,9 @@ async function createWindow() {
 const singleInstance = app.requestSingleInstanceLock();
 if (!singleInstance) app.quit();
 else {
-  app.on("second-instance", () => {
+  app.on("second-instance", (_event, argv) => {
+    const files = cbFilesIn(argv);
+    if (files.length) { files.forEach(queueOpenFile); return; }
     if (!mainWindow) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.focus();
@@ -257,7 +324,12 @@ else {
 
   app.whenReady().then(async () => {
     createApplicationMenu();
-    await createWindow();
+    // Unpackaged (development) runs show Electron's own icon in the Dock; the packaged app gets build/icon.icns from its bundle.
+    if (!app.isPackaged && process.platform === "darwin" && app.dock) {
+      try { app.dock.setIcon(path.join(__dirname, "..", "build", "icon.png")); } catch { /* the icon file is optional in development */ }
+    }
+    cbFilesIn(process.argv).forEach(queueOpenFile);
+    await ensureWindow();
     // Updates from the CB server (electron/updater.cjs): the packaged app only.
     if (app.isPackaged) {
       updater = createUpdater({ log, window: () => mainWindow });
@@ -284,5 +356,5 @@ app.on("window-all-closed", () => {
 });
 
 app.on("activate", () => {
-  if (BrowserWindow.getAllWindows().length === 0) createWindow().catch((error) => log("Reopen failed", error));
+  if (BrowserWindow.getAllWindows().length === 0) ensureWindow().catch((error) => log("Reopen failed", error));
 });

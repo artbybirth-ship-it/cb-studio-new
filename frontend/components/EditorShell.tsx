@@ -35,6 +35,7 @@ import { changePoseStroke } from "@/lib/poseNumbers";
 import StageCanvas, { type CharacterPartsAccess, type PosePainter, type StageViewApi, type TransformPatch } from "./StageCanvas";
 import { readOpenProjects, recentProjectsOf, removeOpenProject, upsertOpenProject, type OpenProjectTab } from "@/lib/openProjects";
 import { buildProjectFile, formatEditedAgo, openProjectFileAsNew, saveProjectFile } from "@/lib/projectFile";
+import { setBeforeLeave } from "@/lib/desktopFiles";
 import type { FlaSymbol } from "./poseTimelineParts";
 import PoseTimeline from "./PoseTimeline";
 import Timeline, { selectionLayerIds, type FrameAction, type FrameSelection, type LayerDropTarget } from "./Timeline";
@@ -2800,6 +2801,12 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     savingRef.current = run;
     try { await run; } finally { savingRef.current = null; }
   }, [refreshScene]);
+
+  // A .cb double-clicked in Finder (components/DesktopFileOpener) waits for the last changes to be saved, like File › Open.
+  useEffect(() => {
+    setBeforeLeave(flushAutosave);
+    return () => setBeforeLeave(null);
+  }, [flushAutosave]);
 
   useEffect(() => {
     if (!dirty || !scene || !draft) return;
