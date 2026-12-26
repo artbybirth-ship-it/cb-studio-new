@@ -1,6 +1,7 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useAppRouter } from "@/lib/mobile/appRouter";
+import { useSharedStageView } from "@/lib/mobile/stageView";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { useHeadSlot } from "@/lib/headSlot";
@@ -572,7 +573,7 @@ const SPACE_TAP_MS = 400;
 const NO_RIG_NAMES: RigNames = {};
 
 export default function EditorShell({ projectId }: { projectId: string }) {
-  const router = useRouter();
+  const router = useAppRouter();
   const { project, scene, selectedObjectId, selectedObjectIds, isPlaying, setProject, setScene, selectObject, setSelection, setPlaying, refreshScene } = useEditorStore();
   const { findCharacter, actions: characterLibraryActions, characters: characterLibraryCharacters, refresh: refreshCharacterLibrary } = useCharacterLibrary();
   const [draft, setDraft] = useState<EditorData | null>(null);
@@ -637,6 +638,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   /** The canvas's zoom and pan, for a native pose open in place: it is drawn on the canvas in the character's place (Animate's Edit in
    *  Place), so ⌘+ / ⌘− / ⌘0 / ⌘1 and the zoom box zoom the canvas with it, and the wheel, the Zoom tool and Space-drag over it go here. */
   const stageViewRef = useRef<StageViewApi | null>(null);
+  useSharedStageView(stageViewRef);
   const setViewZoom = (next: number | ((value: number) => number)) => setCanvasZoom((value) => clampCanvasZoom(typeof next === "function" ? next(value) : next));
   const fitView = () => resetCanvasView();
   // Actual Size (100%): Cmd/Ctrl+1 or a double-click on the Zoom tool, as in Illustrator.
@@ -1963,6 +1965,26 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if ((event?.detail || 0) < 2) return;
     if (fillStrokeUsesDraw) setDrawPicker(part);
     else openFillStroke(part);
+  };
+  /** Phone app: a tool in the bottom bar tapped again is put down (back to Select, nothing highlighted), its panels closed. A panel that
+   *  closed with nothing picked in it gives the highlight back to the tool in use. */
+  const unselectRail = (group: NonNullable<typeof railHighlight>) => (why: "again" | "idle", event?: React.MouseEvent<HTMLButtonElement>) => {
+    const inUse = activeTool === null || activeTool === "select" ? null
+      : activeTool === "text" ? "text"
+      : activeTool === "tone" || activeTool === "eyedropper" || activeTool === "bucket" ? "colour"
+      : activeTool === "pen" || activeTool === "pencil" || activeTool === "brush" || activeTool === "cut" || isShapeTool(activeTool) ? "draw"
+      : "edit";
+    if (why === "again") {
+      // Fill / Stroke: a tap on the other box, or the swap arrow, keeps its own job.
+      const part = group === "colour" ? (event?.target as Element | null)?.closest?.("[data-fs]")?.getAttribute("data-fs") : null;
+      if (part && part !== activeBox) return false;
+      if (group === "text") setTextPanelOpen(false);
+      if (group === "edit") setTransformOpen(false);
+      if (group === "draw") { setShapesOpen(false); setStrokeOpen(false); setLibraryOpen(false); }
+      if (inUse === group) { setActiveTool("select"); setRailHighlight(null); return true; }
+    }
+    setRailHighlight(inUse);
+    return true;
   };
   drawModeRef.current = drawMode;
   defaultDrawColoursRef.current = defaultDrawColours;
@@ -9126,7 +9148,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       }}>
         <aside className="cb-tool-rail">
           {/* Tool groups (Illustrator): a corner mark means more inside — hold, or click the mark. */}
-          <ToolGroup label="File" panelTitle="File" panelClassName="cb-vflyout" icon={<FileIcon />} buttonRef={openButtonRef} active={railHighlight === "file"} onPress={() => setRailHighlight("file")} title="New, open, save or export the project"
+          <ToolGroup label="File" panelTitle="File" panelClassName="cb-vflyout" icon={<FileIcon />} buttonRef={openButtonRef} active={railHighlight === "file"} onPress={() => setRailHighlight("file")} onUnselect={unselectRail("file")} title="New, open, save or export the project"
             items={[
               { id: "save", label: "Save", shortcut: "⌘ S", icon: <SaveIcon />, title: "Save to a .cb file on this device", onSelect: () => void save() },
               { id: "import", label: "Import", shortcut: "⌘ I", icon: <ImportIcon />, title: "Import to the stage or the library",
@@ -9143,7 +9165,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             ]} />
           <ToolGroup label="Edit" panelTitle="Edit" panelClassName="cb-edit-flyout cb-vflyout" openOnClick
             icon={lastEditTool === "scale" ? <ScaleIcon /> : lastEditTool === "rotate" ? <RotateIcon /> : lastEditTool === "reflect" ? <ReflectIcon /> : lastEditTool === "erase" ? <EraserIcon /> : lastEditTool === "direct" ? <DirectSelectIcon /> : <SelectIcon />}
-            active={railHighlight === "edit"} onPress={() => setRailHighlight("edit")}
+            active={railHighlight === "edit"} onPress={() => setRailHighlight("edit")} onUnselect={unselectRail("edit")}
             title={lastEditTool === "direct" ? "Direct Selection (A): click a point or segment of a drawn path to edit it, drag to move points, handles and segments; a marquee picks points" : lastEditTool === "scale" ? "Scale tool (S), then Enter for the Scale dialog" : lastEditTool === "rotate" ? "Rotate tool (R): drag to turn the selection; Enter for the Rotate dialog" : lastEditTool === "erase" ? "Eraser tool (E): drag over drawings to erase them; [ and ] change its size; Enter for its options" : lastEditTool === "reflect" ? "Reflect tool (O), then Enter for the Reflect dialog" : "Selection tool (V): click to select (Shift+click adds), drag to move; handles scale, rotate, stretch and skew"}
             onPrimary={() => setActiveTool(lastEditTool)}
             items={[
@@ -9156,11 +9178,11 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               { id: "reflect", label: "Reflect", shortcut: "O", icon: <ReflectIcon />, active: !transformOpen && activeTool === "reflect", title: "Reflect tool (O): Enter for the Reflect dialog", onSelect: () => setActiveTool("reflect") },
               { id: "erase", label: "Eraser tool", shortcut: "E", icon: <EraserIcon />, active: !transformOpen && activeTool === "erase", title: "Eraser tool (E): drag over drawings to erase them (drawings selected: only those). [ makes it smaller, ] bigger. Double-click, or E then Return, to choose fills, lines or both", onSelect: () => setActiveTool("erase"), onDoubleClick: () => setEraserOptionsOpen(true) },
             ]} />
-          <ToolGroup label="Text" icon={<TextIcon />} active={railHighlight === "text"} onPress={() => setRailHighlight("text")} buttonRef={textRailRef}
+          <ToolGroup label="Text" icon={<TextIcon />} active={railHighlight === "text"} onPress={() => setRailHighlight("text")} onUnselect={unselectRail("text")} buttonRef={textRailRef}
             title="Text tool (T): click the canvas to type; double-click, hold, or T then Return, for the Text panel"
             onPrimary={() => setActiveTool("text")} onOpenPanel={() => setTextPanelOpen((open) => !open)} panelOpen={textPanelOpen} />
           <ToolGroup label="Colour" panelTitle="Colour" panelClassName="cb-colour-flyout" icon={<ColourStateIcon fill={railFill} stroke={railStroke} front={activeBox} />} active={railHighlight === "colour"}
-            onPrimary={fillStrokeRailClick} primaryDoubleClick buttonClassName="cb-colour-rail" moreHint="click+hold, or click the corner mark, for the Colour tools" onPress={() => setRailHighlight("colour")} title="Fill / Stroke: click the square (fill) or the ring (stroke) to make it active, double-click it for its colour; the arrow swaps (Shift+X). X switches, D = white fill / black stroke, / = None"
+            onPrimary={fillStrokeRailClick} primaryDoubleClick buttonClassName="cb-colour-rail" moreHint="click+hold, or click the corner mark, for the Colour tools" onPress={() => setRailHighlight("colour")} onUnselect={unselectRail("colour")} title="Fill / Stroke: click the square (fill) or the ring (stroke) to make it active, double-click it for its colour; the arrow swaps (Shift+X). X switches, D = white fill / black stroke, / = None"
             items={[
               { id: "light-dark", label: "Light/Dark", shortcut: "⇧⌘ L", icon: <LightDarkIcon />, active: activeTool === "tone", title: "Light/Dark: click colours of a character, a drawing or a text layer to make them lighter or darker, nothing need be selected (Option reverses)", onSelect: () => { setActiveTool("tone"); setRailHighlight("colour"); } },
               { id: "find-replace", label: "Find/Replace", shortcut: "⇧⌘F", icon: <FindReplaceIcon />, active: findReplaceOpen, title: "Find and Replace: colour, text or font", onSelect: () => setFindReplaceOpen(true) },
@@ -9169,7 +9191,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               { id: "bucket", label: "Paint Bucket", shortcut: "K", icon: <PaintBucketIcon />, active: activeTool === "bucket", title: "Paint Bucket (K): click a fill to give it the Fill colour, or a line to give it the Stroke colour, on a character or a drawing, nothing need be selected (an empty area closed in by lines gets a new fill); Shift+click always colours a line. Double-click (or K then Return) for Paint Bucket options: All, Fill Only, Stroke Only", onSelect: () => { setActiveTool("bucket"); setRailHighlight("colour"); }, onDoubleClick: () => { setActiveTool("bucket"); setRailHighlight("colour"); setBucketOptionsOpen(true); } },
             ]}>
           </ToolGroup>
-          <ToolGroup label="Draw" panelTitle="Draw" panelClassName="cb-colour-flyout cb-draw-flyout" icon={<DrawIcon />} active={railHighlight === "draw"} onPress={() => setRailHighlight("draw")} title="Draw: pen, pencil, brush, shapes, stroke and library"
+          <ToolGroup label="Draw" panelTitle="Draw" panelClassName="cb-colour-flyout cb-draw-flyout" icon={<DrawIcon />} active={railHighlight === "draw"} onPress={() => setRailHighlight("draw")} onUnselect={unselectRail("draw")} title="Draw: pen, pencil, brush, shapes, stroke and library"
             items={[
               { id: "pen", label: "Pen tool", shortcut: "P", icon: <PenToolIcon />, active: activeTool === "pen", title: "Pen tool (P): click to place points, drag to curve them; Return or double-click ends the path, a click on the first point closes it", onSelect: () => { setActiveTool("pen"); setPenMode("pen"); setRailHighlight("draw"); setQuietPanel(null); } },
               { id: "pencil", label: "Pencil tool", shortcut: "N", icon: <PencilToolIcon />, active: activeTool === "pencil", title: "Pencil tool (N): drag to draw a smooth line; drag from the end of a line to carry it on, or across a line to reshape it. Picking it here opens Pencil Tool Options (also N then Return)", onSelect: () => { setActiveTool("pencil"); setRailHighlight("draw"); setPencilOptionsOpen(true); } },
@@ -9180,7 +9202,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               { id: "stroke", label: "Stroke", shortcut: "alt+S", icon: <StrokeToolIcon />, active: strokeOpen, title: "Stroke (alt+S): the stroke shape, Round edge, Weight, Arrowheads and Dashed Line for new lines and the selected drawing", onSelect: () => setStrokeOpen((open) => !open) },
               { id: "library", label: "Library", shortcut: "⌘L", icon: <LibraryToolIcon />, active: libraryOpen, title: "Library (⌘L): the project's symbols — F8 makes one from the selected drawings; drag one onto the canvas to place it", onSelect: () => { setLibraryOpen((open) => !open); setRailHighlight("draw"); } },
             ]} />
-          <ToolGroup label="Align" panelTitle="Align" panelClassName="cb-align-flyout" icon={<AlignIcon />} active={railHighlight === "align"} onPress={() => setRailHighlight("align")} title="Align and distribute the selected layers">
+          <ToolGroup label="Align" panelTitle="Align" panelClassName="cb-align-flyout" icon={<AlignIcon />} active={railHighlight === "align"} onPress={() => setRailHighlight("align")} onUnselect={unselectRail("align")} title="Align and distribute the selected layers">
             <AlignPanel run={runAlign} alignToStage={alignToStage} setAlignToStage={setAlignToStage} />
           </ToolGroup>
         </aside>

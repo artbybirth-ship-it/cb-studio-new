@@ -22,6 +22,31 @@ import { resolvePoseSource, type PoseSource } from "./resolve";
 import { exportShapes, type ExportShapes } from "./pieces";
 
 export const BOX_W = 720, BOX_H = 960;
+
+/** What a whole-stage pose's library item is (lib/native/resolve PoseSource.stage): not a symbol of the file. */
+const STAGE_POSE = "stage";
+/**
+ * A character that is its Animate export's own page (PoseSource.stage) shows the whole stage, stretched over the character's box as that
+ * page stretches it (its W × H onto the box). Added to the document as library item `source.item` ("Scene 1"): one layer holding the
+ * stage's own timeline, scaled onto the 720 × 960 box, so the pose fits its box as drawn (fit 1, 0, 0) and plays frame for frame with it.
+ * False when the file has a symbol of that name of its own.
+ */
+export function stagePose(loaded: NativeLoaded, source: PoseSource): boolean {
+  const doc = loaded.doc, item = source.item;
+  const have = doc.symbols.get(item);
+  if (have) return have.type === STAGE_POSE;
+  const inner = `${item} · stage`, length = Math.max(1, doc.stage.length);
+  const width = source.width || doc.width, height = source.height || doc.height;
+  doc.symbols.set(inner, { name: inner, type: "graphic", timeline: doc.stage, warnings: doc.warnings });
+  doc.symbols.set(item, {
+    name: item, type: STAGE_POSE, warnings: [],
+    timeline: { name: item, length, layers: [{ name: item, type: "normal", parent: null, hidden: false, frames: [{ i: 0, d: length, elements: [
+      { k: "instance", item: inner, symbolType: "graphic", m: [BOX_W / width, 0, 0, BOX_H / height, 0, 0], pivot: [0, 0], loop: "loop", first: 0 },
+    ] }] }] },
+  });
+  return true;
+}
+const isStagePose = (loaded: NativeLoaded, item: string) => loaded.doc.symbols.get(item)?.type === STAGE_POSE;
 /** A part of the character's box, as 0..1 of it. */
 /** The most pixels one character canvas may have (about 32 million: a 5K screen's worth with a margin). */
 const MAX_CANVAS_PIXELS = 32_000_000;
@@ -45,6 +70,8 @@ export const artworkFit = (flaUrl: string, loaded: NativeLoaded, item: string): 
 function fitOf(key: string, loaded: NativeLoaded, item: string) {
   const cached = fitCache.get(key);
   if (cached) return cached;
+  // A whole-stage pose is already laid over its box as its page shows it.
+  if (isStagePose(loaded, item)) { const fit = { s: 1, tx: 0, ty: 0 }; fitCache.set(key, fit); return fit; }
   const SIZE = 1400, S = 0.5;
   const scratch = new OffscreenCanvas(SIZE, SIZE), ctx = scratch.getContext("2d", { willReadFrequently: true })!;
   const plain = new NativeRenderer(loaded.doc, loaded.renderer.assets);
@@ -246,6 +273,7 @@ export function createNativeCharacter(object: NativeCharacterSource): NativeChar
       const source = object.assetUrl ? await resolvePoseSource(object.assetUrl) : null;
       if (!source) return false;
       const loaded = await loadNativeDoc(source.flaUrl);
+      if (source.stage && !stagePose(loaded, source)) return false;
       for (const edit of edits) await registerLibrary(loaded, edit.library);
       // This character's own renderer over the shared document: its edits are laid over the pose, other placed characters keep theirs.
       const renderer = new NativeRenderer(loaded.doc, loaded.renderer.assets);

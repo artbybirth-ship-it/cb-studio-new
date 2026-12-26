@@ -53,6 +53,9 @@ type Props = {
   buttonRef?: RefObject<HTMLButtonElement | null>;
   /** Any press on the button (click, hold or the corner mark): the rail highlights this group. */
   onPress?: () => void;
+  /** Phone app only: the highlighted button was tapped again ("again"; false: the tap has its usual job), or its panel closed with
+   *  none of its tools in use ("idle"). The desktop's rail works as in Illustrator, where a second click does not unselect. */
+  onUnselect?: (why: "again" | "idle", event?: MouseEvent<HTMLButtonElement>) => boolean | void;
   /** The group's panel is the editor's own (Text panel): hold or the corner mark call this instead. */
   onOpenPanel?: () => void;
   panelOpen?: boolean;
@@ -67,8 +70,9 @@ type Props = {
 };
 
 const LONG_PRESS_MS = 500;
+const onPhone = () => document.documentElement.classList.contains("cb-phone"); // lib/mobile/PhoneControls.tsx
 
-export default function ToolGroup({ label, icon, title, active = false, onPrimary, items = [], children, panelTitle, panelClassName = "", buttonRef, onPress, onOpenPanel, panelOpen = false, openOnClick = false, primaryDoubleClick = false, buttonClassName = "", moreHint }: Props) {
+export default function ToolGroup({ label, icon, title, active = false, onPrimary, items = [], children, panelTitle, panelClassName = "", buttonRef, onPress, onUnselect, onOpenPanel, panelOpen = false, openOnClick = false, primaryDoubleClick = false, buttonClassName = "", moreHint }: Props) {
   const ownRef = useRef<HTMLButtonElement>(null);
   const anchorRef = buttonRef || ownRef;
   const [open, setOpen] = useState(false);
@@ -80,6 +84,15 @@ export default function ToolGroup({ label, icon, title, active = false, onPrimar
   // An item with a double-click: after its first click the panel stays open a moment for the second.
   const itemClick = useRef<{ id: string; timer: number } | null>(null);
   useEffect(() => () => { if (itemClick.current) window.clearTimeout(itemClick.current.timer); }, []);
+  // Whether the group was highlighted when the press began (onPress highlights it before the click).
+  const wasActive = useRef(false);
+  const wasOpen = useRef(false);
+  const inUse = items.some((item) => item.active);
+  useEffect(() => {
+    if (wasOpen.current && !open && active && !inUse && onPhone()) onUnselect?.("idle");
+    wasOpen.current = open;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
   const hasPanel = items.length > 1 || Boolean(children) || Boolean(onOpenPanel);
   const openPanel = () => (onOpenPanel ? onOpenPanel() : setOpen(true));
 
@@ -98,6 +111,7 @@ export default function ToolGroup({ label, icon, title, active = false, onPrimar
         title={hasPanel ? `${title} · ${moreHint || "double-click, hold, or click the corner mark, for more"}` : title}
         onPointerDown={(event) => {
           if (event.button !== 0) return;
+          wasActive.current = active;
           onPress?.();
           if (!hasPanel) return;
           longPressed.current = false;
@@ -113,6 +127,9 @@ export default function ToolGroup({ label, icon, title, active = false, onPrimar
           // The second click of a double-click opens the panel (never closes it); the first one has
           // already done its usual job (the group's tool, or opening the panel).
           const onMark = (event.target as HTMLElement).closest?.(".cb-tool-group-mark");
+          // The corner mark still opens the panel where a tap on the button does something else (Colour, Text).
+          const markOpens = Boolean(onMark) && Boolean(onPrimary) && !openOnClick && !open && !panelOpen;
+          if (onUnselect && wasActive.current && onPhone() && !markOpens && !(primaryDoubleClick && event.detail >= 2) && onUnselect("again", event) !== false) { setOpen(false); return; }
           if (primaryDoubleClick && !onMark && onPrimary) { onPrimary(event); return; }
           if (hasPanel && event.detail >= 2) { if (onOpenPanel) { if (!panelOpen) onOpenPanel(); } else setOpen(true); return; }
           if (hasPanel && (onMark || !onPrimary)) { if (onOpenPanel) onOpenPanel(); else setOpen((value) => !value); return; }
@@ -150,7 +167,7 @@ export default function ToolGroup({ label, icon, title, active = false, onPrimar
                     item.onSelect?.();
                   }}>
                   {item.icon}
-                  <span>{item.label}{item.shortcut ? ` (${item.shortcut})` : ""}</span>
+                  <span>{item.label}{item.shortcut ? <data className="cb-tool-shortcut" value={item.shortcut}>{` (${item.shortcut})`}</data> : null}</span>
                 </button>
               ))}
             </div>
@@ -163,7 +180,7 @@ export default function ToolGroup({ label, icon, title, active = false, onPrimar
                   <button key={entry.id} type="button" role="menuitem" disabled={entry.disabled} title={entry.title || entry.note}
                     onClick={() => { setOpen(false); entry.onSelect(); }}>
                     <span>{entry.label}</span>
-                    {(entry.note || entry.shortcut) && <kbd>{entry.note || entry.shortcut}</kbd>}
+                    {(entry.note || entry.shortcut) && <kbd className={entry.note ? "cb-tool-note" : "cb-tool-shortcut"}>{entry.note || entry.shortcut}</kbd>}
                   </button>
                 ))}
               </div>

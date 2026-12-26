@@ -23,6 +23,7 @@ import { drawingShapes, MITER_LIMIT } from "../drawStroke";
 import { pathsBounds } from "../drawing";
 import { matchDrawings, morphDrawing } from "../drawTween";
 import { backgroundBox } from "./backgroundBox";
+import type { GestureSprites } from "./sprites";
 import { fontCss } from "../fonts";
 import { BOX_H, BOX_W, createNativeCharacter, hasNativePose, type CoverageSource, type Fit, type NativeCharacter } from "../native/character";
 import { exportFitOf } from "../native/exportFit";
@@ -105,7 +106,8 @@ export async function loadCharacter(o: EditorObject): Promise<CharacterEntry | s
   const legacy = hasNativePose(o) ? undefined : legacyFieldsOf(o);
   if (legacy) {
     const source = await resolvePoseSource(o.assetUrl);
-    if (source) {
+    // A whole-stage pose (lib/native/resolve) has no pose-view edits to convert: its page's own edits stay with the page.
+    if (source && !source.stage) {
       const made = await convertLegacyEdits(await loadNativeDoc(source.flaUrl), legacy, source.flaUrl, source.item, source.js).catch(() => null);
       if (made?.edits) drawn = { ...o, nativePose: { [source.js]: { ...made.edits, pose: source.item } } };
       else return `old pose-view edits that do not convert${made?.left.length ? `: ${made.left.join("; ")}` : ""}`;
@@ -305,7 +307,7 @@ function characterBoxToStage(element: SceneElement, seconds: number, live?: Live
   return m.translate(-w / 2, -h / 2).scale(w / BOX_W, h / BOX_H);
 }
 
-function drawCharacter(ctx: Ctx, entry: CharacterEntry, element: SceneElement, base: DOMMatrix, seconds: number, extra: { alpha: number; filter: string }, live?: LivePatch) {
+function drawCharacter(ctx: Ctx, entry: CharacterEntry, element: SceneElement, base: DOMMatrix, seconds: number, extra: { alpha: number; filter: string }, live?: LivePatch, sprites?: GestureSprites) {
   const o = element.source;
   const { handle, fit } = entry;
   const partEdits = live?.partEdits ?? (o.partOverrides || o.partKeyframes ? resolvePartOverridesAtTime(o, seconds) : null);
@@ -318,6 +320,15 @@ function drawCharacter(ctx: Ctx, entry: CharacterEntry, element: SceneElement, b
     o.characterBrightness != null && o.characterBrightness !== 100 ? `brightness(${o.characterBrightness}%)` : "", extra.filter].filter(Boolean).join(" ");
   const alpha = Number(o.opacity ?? 1) * extra.alpha;
   const focus = live?.focus ? live.focus.split("|").filter(Boolean) : [];
+  if (sprites && !focus.length) {
+    const stamp = `${handle.frameAt(seekMs)}|${parts}|${JSON.stringify([o.colorReplacements, o.onlyParts, fit])}`;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    if (filters) ctx.filter = filters;
+    const done = sprites.draw(ctx, handle, base.multiply(boxToStage), seekMs, fit, stamp);
+    ctx.restore();
+    if (done) return;
+  }
   if (!filters && alpha >= 1 && !focus.length) {
     // Straight onto the scene: no measuring, no extra canvas, the scene's own sharpness.
     handle.drawInto(ctx, base.multiply(boxToStage), seekMs, fit);
@@ -376,6 +387,8 @@ export type DrawOptions = {
   /** Characters something else paints in their place in the stack (a pose open in place, Stage C4d-3): called with the character's
    *  box (BOX_W × BOX_H units) -> canvas pixels, where the character itself would have been drawn. */
   drawOver?: ReadonlyMap<string, (ctx: Ctx, boxToCanvas: DOMMatrix) => void>;
+  /** Characters shown as pictures painted once, while a gesture moves things (phone app, lib/scene/sprites.ts). */
+  sprites?: GestureSprites;
 };
 
 const FADE_ALPHA = 0.28, FADE_FILTER = "saturate(50%)";
@@ -404,11 +417,11 @@ function veilFor(ctx: Ctx) {
   return layer;
 }
 
-function drawElement(ctx: Ctx, prepared: PreparedScene, element: SceneElement, base: DOMMatrix, seconds: number, stage: { width: number; height: number }, away: boolean, patch?: LivePatch) {
+function drawElement(ctx: Ctx, prepared: PreparedScene, element: SceneElement, base: DOMMatrix, seconds: number, stage: { width: number; height: number }, away: boolean, patch?: LivePatch, sprites?: GestureSprites) {
   ctx.save();
   if (element.k === "character") {
     const entry = prepared.characters.get(element.id);
-    if (entry) drawCharacter(ctx, entry, element, base, seconds, { alpha: away ? FADE_ALPHA : 1, filter: away ? FADE_FILTER : "" }, patch);
+    if (entry) drawCharacter(ctx, entry, element, base, seconds, { alpha: away ? FADE_ALPHA : 1, filter: away ? FADE_FILTER : "" }, patch, sprites);
   } else {
     // A drawing in a shape tween: its see-through blends into the next keyframe's too.
     const tween = element.k === "drawing" && !patch?.paths && !patch?.transform ? shapeTweenAt(prepared, element, seconds) : null;
@@ -616,8 +629,8 @@ export function drawSceneWith(ctx: Ctx, prepared: PreparedScene, stage: { width:
     }
     const patch = live?.get(element.id);
     // Option/Alt + drag: the original stays drawn where it was, and the copy being dragged goes on just above it.
-    if (patch?.keepOriginal) drawElement(ctx, prepared, element, base, seconds, stage, Boolean(faded?.(element)), patch.partEdits ? { partEdits: patch.partEdits } : undefined);
-    drawElement(ctx, prepared, element, base, seconds, stage, Boolean(faded?.(element)), patch);
+    if (patch?.keepOriginal) drawElement(ctx, prepared, element, base, seconds, stage, Boolean(faded?.(element)), patch.partEdits ? { partEdits: patch.partEdits } : undefined, options.sprites);
+    drawElement(ctx, prepared, element, base, seconds, stage, Boolean(faded?.(element)), patch, options.sprites);
   }
   if (!underDrawn) drawUnder();
   if (options.over) {

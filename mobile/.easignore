@@ -1,0 +1,31 @@
+# What EAS Build does NOT upload. Builds run with EAS_NO_VCS=1 and EAS_PROJECT_ROOT=mobile (npm run eas:android:dev),
+# so only this mobile/ folder is uploaded, never the rest of the repository (frontend/, .env, ...).
+# This file replaces .gitignore for EAS: keep it in step with it, except assets/editor/ and frontend-copy/, which builds need.
+
+node_modules/
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+eas-archive/
+
+# Native
+.kotlin/
+*.orig.*
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.pem
+/ios
+/android
+
+# Metro, debug, macOS
+.metro-health-check*
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+.DS_Store
+.env*.local
+*.tsbuildinfo

@@ -28,6 +28,8 @@ import DirectOverlay from "@/components/DirectOverlay";
 import TextBaselines from "@/components/TextBaselines";
 import { LiveScene } from "@/lib/scene/live";
 import { drawSceneWith, paintsWithin, pickAt, type LivePatch } from "@/lib/scene/render";
+import { GestureSprites } from "@/lib/scene/sprites";
+import { isPinching } from "@/lib/mobile/stageView";
 import { backgroundBox } from "@/lib/scene/backgroundBox";
 import { drawOnionOver, drawOnionSkin, skinsOver, skinsUnder, type OnionSkin } from "@/lib/scene/onion";
 import { pivotAt as nativePivotAt, skewAt as nativeSkewAt } from "@/lib/native/partMath";
@@ -1264,6 +1266,12 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
   const engineDirtyRef = useRef(true);
   const engineFrameRef = useRef(0);
   const enginePressedRef = useRef(false);
+  // Phone app: while a finger moves something or the view, characters are painted once and shown as pictures.
+  const spritesRef = useRef<GestureSprites | null>(null);
+  const playSpritesRef = useRef<GestureSprites | null>(null);
+  const spritesTimerRef = useRef(0);
+  const lastBaseRef = useRef<DOMMatrix | null>(null);
+  useEffect(() => () => { window.clearTimeout(spritesTimerRef.current); spritesRef.current?.clear(); spritesRef.current = null; playSpritesRef.current?.clear(); playSpritesRef.current = null; }, []);
   const engineDrawRef = useRef<() => void>(() => undefined);
   // Multi-core steps 2-4: frame workers (lib/scene/framePool.ts), for scenes heavy enough to need them. Off with ?cbpool=0 or
   // localStorage "cb-pool" = "off"; ?cbpool=1 uses them for any scene (checks).
@@ -1284,6 +1292,8 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
   }, []);
   const framePool = () => {
     const mode = poolModeRef.current;
+    // Not on the phone: giving the workers a character's whole file holds the page still for seconds, often in the middle of a drag.
+    if (mode === "auto" && document.documentElement.classList.contains("cb-phone")) return null;
     if (mode === "off" || typeof Worker === "undefined" || typeof OffscreenCanvas === "undefined") return null;
     if (!framePoolRef.current) {
       // A light scene draws at once; the workers pay off when drawing takes a good part of a 60 Hz screen frame.
@@ -1620,6 +1630,22 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     // the engine draws all of it; else the page draws it, as before.
     const view: FrameView = { width: cw, height: ch, base: [base.a, base.b, base.c, base.d, base.e, base.f], fillStage: !s.grid, stage: s.stage };
     const frame = Math.round(seconds * sceneFps);
+    // A gesture (phone app): an object's preview, or the view under two fingers or a dragging one.
+    const before = lastBaseRef.current;
+    lastBaseRef.current = base;
+    const viewMoves = before != null && (before.a !== base.a || before.d !== base.d || before.e !== base.e || before.f !== base.f);
+    const gesture = !playing && document.documentElement.classList.contains("cb-phone")
+      && ([...live.values()].some((patch) => patch.transform) || ((enginePressedRef.current || isPinching()) && (viewMoves || spritesRef.current != null)));
+    window.clearTimeout(spritesTimerRef.current);
+    if (gesture) {
+      spritesRef.current ??= new GestureSprites();
+      // Once the fingers have lifted everything is painted properly (a saved drag does so by itself, at once).
+      const settle = () => { if (enginePressedRef.current || isPinching()) spritesTimerRef.current = window.setTimeout(settle, 80); else scheduleEngineDraw(); };
+      spritesTimerRef.current = window.setTimeout(settle, 80);
+    } else if (spritesRef.current) { spritesRef.current.clear(); spritesRef.current = null; }
+    // Playing (phone app): characters that hold still are not painted again for every frame.
+    if (playing && document.documentElement.classList.contains("cb-phone")) playSpritesRef.current ??= new GestureSprites(1.2, true);
+    else if (playSpritesRef.current) { playSpritesRef.current.clear(); playSpritesRef.current = null; }
     const plain = !onion && !pose && !s.focus && !s.isolating && !s.penLive && live.size === 0 && Math.abs(frame / sceneFps - seconds) < 1e-9
       && Boolean(engineCoversNow());
     let pool = plain ? framePool() : null;
@@ -1653,6 +1679,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
       faded: (element) => s.isolating && (!element || !s.inFocus(element.source)),
       live,
       drawOver: pose ? new Map([[pose.objectId, pose.paint]]) : undefined,
+      sprites: spritesRef.current ?? playSpritesRef.current ?? undefined,
     });
     const ms = performance.now() - started;
     (window as unknown as { __CBS_ENGINE_MS__?: number }).__CBS_ENGINE_MS__ = ms;
@@ -2247,9 +2274,14 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
   const lastViewKeyRef = useRef<Map<string, string>>(new Map());
   const lastNativeKeyRef = useRef<Map<string, string>>(new Map());
   const lastViewSentRef = useRef<Map<string, Record<string, unknown>>>(new Map());
+  const viewsTimerRef = useRef(0);
+  useEffect(() => () => window.clearTimeout(viewsTimerRef.current), []);
   const postCharacterViews = useCallback(() => {
     const host = hostRef.current;
     if (!host) return;
+    // Two fingers on the canvas (phone app): the players, hidden under the engine's picture, are told the view once they lift.
+    window.clearTimeout(viewsTimerRef.current);
+    if (isPinching()) { viewsTimerRef.current = window.setTimeout(() => postCharacterViewsRef.current(), 100); return; }
     const hostRect = host.getBoundingClientRect();
     const dpr = Math.max(0.25, Number(window.devicePixelRatio || 1));
     for (const object of characterObjects) {
@@ -2442,6 +2474,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
         }
         const rawBounds = isCameraFrame ? event.data?.sourceContentBounds : event.data?.contentBounds;
         const contentBounds = applyContentBounds(object, rawBounds);
+        restPlayerRef.current(object);
         // The player (re)loaded: send it the current sharp-render view again.
         lastViewKeyRef.current.delete(object.id);
         window.requestAnimationFrame(() => postCharacterViewsRef.current());
@@ -2679,6 +2712,21 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     }
   }, [characterObjects, isPlaying, renderMode]);
 
+  // Phone app: the player of a character the engine paints is out of sight, yet its page redraws it at every tick, all the time. It rests
+  // until it is what is on screen; meanwhile it still redraws itself whenever it is told something (a seek, an edit, a view).
+  const restPlayer = (object: EditorObject) => {
+    if (renderMode || !document.documentElement.classList.contains("cb-phone")) return;
+    try {
+      const player = frameRefs.current.get(object.id)?.contentWindow as unknown as { stage?: object; createjs?: { Ticker?: { addEventListener(type: "tick", target: object): void; removeEventListener(type: "tick", target: object): void } } } | null | undefined;
+      const ticker = player?.createjs?.Ticker;
+      if (!ticker || !player?.stage) return;
+      if (enginePaints(object)) ticker.removeEventListener("tick", player.stage); else ticker.addEventListener("tick", player.stage);
+    } catch { /* a player on another origin keeps its own time */ }
+  };
+  const restPlayerRef = useRef(restPlayer);
+  restPlayerRef.current = restPlayer;
+  useEffect(() => { for (const object of characterObjects) restPlayerRef.current(object); }, [characterObjects, engineDrawn, engineSkipKey, engineOn, readyCharacterIds]);
+
   useEffect(() => {
     // Exact frame synchronization is used while paused, while playing, and by the
     // headless renderer. The player converts this time to its native source frame.
@@ -2784,7 +2832,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
         showLive(mover.item.id, { x: mover.x, y: mover.y });
         if (mover.item.type === "character") {
           const frame = frameRefs.current.get(mover.item.id);
-          if (frame) postCharacterEdits(frame, mover.item, undefined, { ...mover.start, x: mover.x, y: mover.y });
+          if (frame) postCharacterEdits(frame, mover.item, undefined, { ...mover.start, x: mover.x, y: mover.y }, true);
         }
       }
       if (onDuplicateMoved) showCopying(alt);
@@ -2946,7 +2994,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     if (object.type === "character") {
       Object.assign(element.style, characterBoxCss((object.sourceWidth || 1920) * scale * stretchX, (object.sourceHeight || 1920) * scale * stretchY));
       const frame = frameRefs.current.get(object.id);
-      if (frame) postCharacterEdits(frame, object, undefined, { ...start, x, y, scale });
+      if (frame) postCharacterEdits(frame, object, undefined, { ...start, x, y, scale }, true);
     } else {
       element.style.transform = layerTransformCss(object, start.rotation, scale, stretchX, stretchY);
     }
@@ -3237,7 +3285,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
       if (object.type === "character") {
         element.style.transform = characterTransformCss(object, rotation);
         const frame = frameRefs.current.get(object.id);
-        if (frame) postCharacterEdits(frame, object, undefined, { ...start, ...latest });
+        if (frame) postCharacterEdits(frame, object, undefined, { ...start, ...latest }, true);
       } else {
         element.style.transform = layerTransformCss(object, rotation, start.scale, stretch.x, stretch.y);
       }
@@ -3406,7 +3454,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
         if (object.type === "character") {
           element.style.transform = characterTransformCss(object, rotation);
           const frame = frameRefs.current.get(object.id);
-          if (frame) postCharacterEdits(frame, object, undefined, { ...start, x, y, rotation });
+          if (frame) postCharacterEdits(frame, object, undefined, { ...start, x, y, rotation }, true);
         } else {
           element.style.transform = layerTransformCss(object, rotation, start.scale, stretch.x, stretch.y);
         }

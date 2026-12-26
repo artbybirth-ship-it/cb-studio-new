@@ -1,6 +1,7 @@
 import type { AnimationPlanResponse, Asset, ColorReplacement, EditorData, EditorObject, Project, RenderJob, Scene } from "@/types";
 import type { Html5CharacterLibraryCharacter } from "@/lib/html5CharacterCatalog";
 import type { MediaLibraryItem, MediaLibraryPackage, MediaLibraryResponse, MediaLibraryType } from "@/lib/mediaLibrary";
+import { isPhoneApp, phoneRequest } from "@/lib/mobile/bridge";
 
 // Same-origin URLs are intentional. The browser always talks to the Next.js host
 // (localhost or LAN IP), and Next rewrites these requests to Docker services.
@@ -25,6 +26,15 @@ const API = process.env.NEXT_PUBLIC_API_URL || "/api";
 const AI = process.env.NEXT_PUBLIC_AI_URL || "/ai-api";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  // Inside the phone app the phone answers instead of a server (lib/mobile/bridge.ts).
+  if (isPhoneApp()) {
+    const reply = await phoneRequest(url, init);
+    if (reply.status >= 400) {
+      const payload = reply.body as { detail?: string; error?: string } | undefined;
+      throw new Error(payload?.detail || payload?.error || `Request failed (${reply.status})`);
+    }
+    return (reply.status === 204 ? undefined : reply.body) as T;
+  }
   const headers = new Headers(init?.headers || {});
   if (!(init?.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");

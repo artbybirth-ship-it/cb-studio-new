@@ -1,0 +1,64 @@
+{
+  "expo": {
+    "name": "CharacterBazaar Studio",
+    "slug": "characterbazaar-studio",
+    "version": "0.1.0",
+    "orientation": "default",
+    "icon": "./assets/images/icon.png",
+    "scheme": "cbstudio",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#262626",
+    "platforms": [
+      "ios",
+      "android"
+    ],
+    "ios": {
+      "bundleIdentifier": "com.characterbazaar.studio",
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "com.characterbazaar.studio",
+      "adaptiveIcon": {
+        "backgroundColor": "#262626",
+        "foregroundImage": "./assets/images/android-icon-foreground.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#262626",
+          "image": "./assets/images/splash-icon.png",
+          "imageWidth": 160
+        }
+      ],
+      "expo-sqlite",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
+      ],
+      "expo-asset",
+      "expo-sharing"
+    ],
+    "experiments": {
+      "typedRoutes": true,
+      "reactCompiler": true
+    },
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "477d4777-eeb3-417f-be86-d9e6485d512f"
+      }
+    }
+  }
+}

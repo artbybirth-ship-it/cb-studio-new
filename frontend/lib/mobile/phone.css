@@ -1,0 +1,349 @@
+/*
+ * The editor on a phone (mobile build only; lib/mobile/PhoneControls.tsx adds html.cb-phone).
+ * Upright: header, the tool's options, the canvas, the timeline, and the tools in a bar at the bottom.
+ * Sideways: the tools down the left side instead, to leave the canvas its height.
+ * Libraries and the tool menus open as sheets over the canvas.
+ * Everything is scoped to html.cb-phone, so nothing here reaches the desktop app.
+ */
+html.cb-phone {
+  --pb-top: 48px;
+  --pb-bar: 60px;
+  --pb-side: 0px;
+  --pb-sheet: #2b2b2b;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+html.cb-phone body { overscroll-behavior: none; }
+
+/* ---- Header: Home, the project, and the edit buttons (PhoneControls) ---- */
+.cb-phone .cb-editor-shell {
+  height: 100dvh !important; min-height: 0 !important; overflow: hidden !important; display: flex !important; flex-direction: column;
+}
+.cb-phone .cb-editor-topbar { flex: 0 0 auto; height: var(--pb-top) !important; min-height: 0 !important; padding: 0 8px !important; }
+.cb-phone .cb-editor-topbar .cb-opening-logo,
+.cb-phone .cb-editor-topbar .cb-top-actions { display: none !important; }
+.cb-phone .cb-editor-home-button { height: 34px !important; padding: 0 10px !important; }
+
+.cb-phone-actions { display: none; }
+.cb-phone .cb-phone-actions {
+  position: fixed; top: 0; right: 4px; height: var(--pb-top); z-index: 88;
+  display: flex; align-items: center; gap: 2px;
+}
+.cb-phone .cb-phone-actions button,
+.cb-phone .cb-phone-more button {
+  border: 0; background: transparent; color: #e8e8e8; cursor: pointer;
+}
+.cb-phone .cb-phone-actions button { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; }
+.cb-phone .cb-phone-actions button:active,
+.cb-phone .cb-phone-actions button.open { background: #3a3a3a; }
+
+.cb-phone .cb-phone-scrim { position: fixed; inset: 0; z-index: 80; background: rgba(0, 0, 0, .35); }
+.cb-phone .cb-phone-more {
+  position: fixed; top: calc(var(--pb-top) - 2px); right: 6px; z-index: 90; min-width: 190px;
+  display: flex; flex-direction: column; padding: 6px; border-radius: 12px; background: var(--pb-sheet);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .5);
+}
+.cb-phone .cb-phone-more button { height: 44px; padding: 0 14px; text-align: left; font-size: 15px; border-radius: 8px; }
+.cb-phone .cb-phone-more button:active { background: #3a3a3a; }
+
+/* Layers, from the bottom: the desktop's timeline header is at 60; the bar 70, the sheets 80–84, the edit buttons and
+ * their menu 88–90. */
+
+/* ---- Main area: one column between the header and the bottom bar ----
+ * In the page's flow, not fixed: a fixed box would stack everything in it (the project tab in the header, the sheets)
+ * under the header and the phone buttons. */
+.cb-phone .cb-editor-grid {
+  position: relative !important; flex: 1 1 auto; min-height: 0; margin: 0 0 var(--pb-bar) var(--pb-side) !important;
+  height: auto !important; display: flex !important; flex-direction: column; padding: 0 !important; gap: 0 !important;
+  grid-template-columns: none !important; grid-template-rows: none !important;
+}
+.cb-phone .cb-workspace {
+  flex: 1 1 auto; min-height: 0; display: flex !important; flex-direction: column; grid-template-rows: none !important;
+}
+.cb-phone .cb-panel-border-x,
+.cb-phone .cb-layer-panel-resizer { display: none !important; }
+
+/* The project's tab sits in the header, next to Home; the tool's options are a row of their own. */
+.cb-phone .cb-project-tab-row { z-index: auto !important; height: auto !important; min-height: 0 !important; flex: 0 0 auto; display: block !important; padding: 0 !important; }
+.cb-phone .cb-project-tabs {
+  position: fixed !important; top: 0; left: 84px; right: 172px; height: var(--pb-top) !important; z-index: 72;
+  display: flex; align-items: center; overflow: hidden;
+}
+.cb-phone .cb-project-tab { height: 34px !important; min-width: 0 !important; max-width: 100% !important; border-radius: 9px !important; padding: 0 10px !important; }
+.cb-phone .cb-project-tab button[aria-label^="Close"] { display: none !important; }
+/* ☰ next to the project's name (the other open projects): it opens over the canvas, not cut off inside the header. */
+.cb-phone .cb-open-more-list {
+  position: fixed !important; top: calc(var(--pb-top) - 2px) !important; left: 84px !important; z-index: 90 !important;
+  max-width: calc(100vw - 100px) !important; max-height: calc(100dvh - var(--pb-top) - 12px); overflow-y: auto;
+}
+.cb-phone .cb-open-more-list button { height: 44px !important; }
+.cb-phone .cb-tool-props-bar {
+  width: 100% !important; height: 44px !important; margin: 0 !important; border-radius: 0 !important;
+  overflow-x: auto !important; overflow-y: hidden !important; scrollbar-width: none;
+}
+.cb-phone .cb-tool-props-bar::-webkit-scrollbar { display: none; }
+.cb-phone .cb-tool-props-bar .cb-control-bar { width: max-content !important; min-width: 100%; flex-wrap: nowrap !important; }
+
+.cb-phone .cb-canvas-wrap { flex: 1 1 auto; min-height: 150px !important; height: auto !important; }
+.cb-phone .cb-canvas-wrap .studio-stage-host { min-height: 0 !important; }
+/* Two fingers on the canvas are the editor's (canvasTouch.ts), not the browser's. */
+.cb-phone .cb-canvas-wrap, .cb-phone .cb-canvas-wrap * { touch-action: none; }
+
+/* Timeline: about a third of the height. Its toolbar (~520 px on the desktop) wraps onto two lines rather than scrolling,
+ * which would cut off the scene menu that opens from it; the play buttons get finger-sized. */
+.cb-phone .cb-frame-timeline {
+  flex: 0 0 auto; height: var(--pb-timeline-up, max(160px, min(36dvh, 290px))) !important; min-height: 0 !important;
+  max-height: calc(100dvh - var(--pb-top) - var(--pb-bar) - 214px) !important; /* the options row, 150px of canvas, the handle */
+}
+/* The handle above it (timelineHandle.ts): drag for the height, tap to close the timeline to its play buttons. */
+.cb-phone .cb-panel-border-y {
+  position: relative; order: 1; flex: 0 0 20px; top: auto; height: 20px; background: #232323; border-top: 1px solid #3a3a3a; cursor: pointer;
+}
+.cb-phone .cb-frame-timeline, .cb-phone .cb-native-timeline-host { order: 2; }
+.cb-phone .cb-panel-border-y::before { left: 50%; right: auto; top: 7px; width: 44px; height: 5px; margin-left: -22px; border-radius: 3px; background: #8a8a8a !important; }
+.cb-phone .cb-panel-border-y:active::before { background: #6f87ff !important; }
+/* A finger may land a little above it. */
+.cb-phone .cb-panel-border-y::after { content: ""; position: absolute; left: 25%; right: 25%; top: -10px; bottom: 0; }
+.cb-phone-timeline-closed.cb-phone .cb-frame-timeline { height: auto !important; grid-template-rows: auto 0 !important; }
+.cb-phone-timeline-closed.cb-phone .cb-timeline-tracks { overflow: hidden !important; visibility: hidden; }
+.cb-phone .cb-timeline-toolbar {
+  height: auto !important; min-height: 0 !important; flex-wrap: wrap !important; overflow: visible !important;
+  justify-content: space-between !important; align-items: center !important; row-gap: 2px; padding: 3px 6px !important;
+}
+.cb-phone .cb-timeline-toolbar > * { flex-shrink: 0 !important; }
+.cb-phone:not(.cb-phone-timeline-closed) .cb-frame-timeline { grid-template-rows: auto minmax(0, 1fr) !important; }
+.cb-phone .cb-timeline-toolbar .cb-head-sep,
+.cb-phone .cb-timeline-toolbar .cb-head-zoom,
+.cb-phone .cb-head-view .cb-zoom-stepper { display: none !important; }
+.cb-phone .cb-timeline-toolbar .cb-head-middle { flex: 0 0 auto !important; min-width: 0 !important; }
+.cb-phone .cb-head-view { margin: 0 !important; align-self: center !important; }
+.cb-phone .cb-head-view > .cb-canvas-zoom-toolbar { height: 36px !important; border-radius: 8px !important; padding: 0 4px !important; }
+.cb-phone .cb-head-view .cb-canvas-zoom-value { min-width: 0 !important; gap: 6px !important; }
+/* Order: scene menu, play buttons, onion-skin switches, canvas zoom. Sideways it is one line;
+ * upright the switches and zoom wrap onto a second line. */
+.cb-phone .cb-scene-menu { order: 1; }
+.cb-phone .cb-head-transport { order: 2; flex: 1 1 auto !important; justify-content: space-evenly; gap: 2px !important; }
+.cb-phone .cb-head-transport button { min-width: 34px !important; height: 36px !important; }
+.cb-phone .cb-timeline-toolbar .cb-head-middle { order: 3; }
+.cb-phone .cb-head-view { order: 4; margin-left: auto !important; }
+
+/* ---- Tools: a bar along the bottom ---- */
+.cb-phone .cb-tool-rail {
+  position: fixed !important; left: 0; right: 0; bottom: 0; z-index: 70;
+  width: auto !important; height: var(--pb-bar) !important; max-height: none !important; margin: 0 !important;
+  padding: 4px 78px 4px 4px !important; border-radius: 0 !important; background: #3a3a3a !important;
+  flex-direction: row !important; align-items: center; justify-content: space-around; gap: 0 !important;
+  overflow-x: auto !important; overflow-y: hidden !important;
+  /* The desktop's align-self:start would size the bar to its content and move it to fit the screen. */
+  align-self: auto !important;
+}
+.cb-phone .cb-tool-rail .cb-tool-group { flex-direction: column-reverse !important; gap: 1px !important; min-width: 44px; }
+.cb-phone .cb-tool-rail .cb-tool-group-label { font-size: 10px !important; line-height: 12px; }
+.cb-phone .cb-tool-rail .cb-tool-group-button { width: 36px !important; height: 36px !important; flex-basis: 36px !important; }
+.cb-phone .cb-tool-rail .cb-tool-group-button svg { width: 28px !important; height: 28px !important; }
+.cb-phone .cb-tool-rail .cb-tool-group-button.cb-colour-rail { width: 38px !important; height: 36px !important; flex-basis: 36px !important; }
+.cb-phone .cb-tool-rail .cb-tool-group-button.cb-colour-rail svg.cb-colour-state { width: 30px !important; height: 28px !important; margin: 0 !important; }
+
+/* The chosen tool: the desktop's highlight is the same grey as this bar, so here it is the Library button's blue. */
+.cb-phone .cb-tool-rail .cb-tool-group-button { border-radius: 9px !important; }
+.cb-phone .cb-tool-rail .cb-tool-group-button:is(.active, .open) { background: #4e7afc !important; }
+.cb-phone .cb-tool-rail .cb-tool-group.active .cb-tool-group-label { color: #fff; font-weight: 600; }
+
+/* One blue button at a time: while the Library button's sheet is open, that one. */
+.cb-phone.cb-phone-library-open .cb-tool-rail .cb-tool-group-button:is(.active, .open) { background: transparent !important; }
+.cb-phone.cb-phone-library-open .cb-tool-rail .cb-tool-group.active .cb-tool-group-label { color: #a3a3a3; font-weight: 400; }
+
+.cb-phone-library-button { display: none; }
+.cb-phone .cb-phone-library-button {
+  position: fixed; right: 0; bottom: 0; z-index: 71; width: 76px; height: var(--pb-bar);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  border: 0; border-left: 1px solid #2a2a2a; background: #3a3a3a; color: #fff; font-size: 10px;
+}
+.cb-phone .cb-phone-library-button.open { background: #4e7afc; }
+
+/* ---- Sheets: the side panel and the tool menus slide up from the bottom bar ----
+ * The side panel is Libraries, or, while a character is selected, the character's panel (poses, colours…): the button at
+ * the bottom right opens whichever is there. */
+.cb-phone .cb-library-panel,
+.cb-phone .cb-character-editor-panel {
+  position: fixed !important; left: 0 !important; right: 0 !important; bottom: var(--pb-bar) !important; top: auto !important;
+  width: auto !important; height: min(72dvh, 620px) !important; max-height: none !important; z-index: 82;
+  margin: 0 !important; border-radius: 16px 16px 0 0 !important; grid-column: auto !important;
+  transform: translateY(calc(100% + var(--pb-bar) + 10px)); transition: transform .22s ease; visibility: hidden;
+  box-shadow: 0 -10px 30px rgba(0, 0, 0, .45);
+}
+.cb-phone.cb-phone-library-open .cb-library-panel,
+.cb-phone.cb-phone-library-open .cb-character-editor-panel { transform: none; visibility: visible; }
+.cb-phone .cb-library-panel .cb-library-compact-button,
+.cb-phone .cb-library-panel .cb-ai-tools { display: none !important; }
+.cb-phone .cb-library-panel .cb-library-scroll { flex: 1 1 auto; min-height: 0 !important; overflow-y: auto !important; }
+
+.cb-phone .cb-popover.cb-tool-flyout {
+  top: auto !important; left: var(--pb-side) !important; right: 0 !important; bottom: var(--pb-bar) !important;
+  width: auto !important; max-width: none !important; max-height: 62dvh !important; overflow-y: auto !important;
+  border-radius: 16px 16px 0 0 !important; z-index: 84 !important; box-shadow: 0 -10px 30px rgba(0, 0, 0, .45);
+}
+.cb-phone .cb-popover.cb-tool-flyout .cb-tool-flyout-grid { display: grid !important; grid-template-columns: repeat(4, minmax(0, 1fr)) !important; gap: 4px !important; }
+.cb-phone .cb-popover.cb-tool-flyout .cb-tool-flyout-item { min-height: 64px; }
+.cb-phone .cb-popover .cb-tool-shortcut { display: none !important; }
+.cb-phone .cb-popover.cb-tool-flyout .cb-tool-submenu {
+  position: static !important; width: auto !important; margin-top: 6px; grid-column: 1 / -1;
+}
+
+/* Tool panels (Pen, Brush, Shapes, Stroke, the symbol Library…) open where the desktop's tool rail would leave room,
+ * off a phone's screen: on a phone they are sheets too. Dialogs that ask something stay centred, within the screen. */
+.cb-phone .cb-light-dark[role="dialog"],
+.cb-phone .cb-text-panel-float,
+.cb-phone .cb-symbol-library {
+  position: fixed !important; top: auto !important; left: var(--pb-side) !important; right: 0 !important; bottom: var(--pb-bar) !important;
+  width: auto !important; max-width: none !important; height: auto !important; max-height: 56dvh !important; overflow-y: auto !important;
+  border-radius: 16px 16px 0 0 !important; z-index: 84 !important; box-shadow: 0 -10px 30px rgba(0, 0, 0, .45);
+}
+.cb-phone [role="dialog"][aria-modal="true"] { max-width: calc(100vw - 16px) !important; max-height: calc(100dvh - 16px) !important; overflow: auto; }
+
+/* Colour Picker. The two desktop columns are opened up (display: contents) so that every part sits on one grid:
+ * upright the colour square on top, then the slider, the six values in two columns, code, preview and the buttons;
+ * sideways the square on the left and the rest beside it. The greyed-out "Include stroke/shadow" is hidden. */
+.cb-phone .cb-fs-dialog { width: min(640px, calc(100vw - 16px)) !important; display: flex; flex-direction: column; overflow: hidden !important; }
+.cb-phone .cb-fs-dialog > header { flex: none; height: 42px; }
+.cb-phone .cb-fs-body {
+  min-height: 0; overflow: auto; display: grid !important; grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  align-items: center; gap: 10px 10px !important; padding: 14px !important;
+}
+.cb-phone .cb-fs-left, .cb-phone .cb-fs-right, .cb-phone .cb-fs-foot { display: contents !important; }
+.cb-phone .cb-fs-label, .cb-phone .cb-fs-effects.off { display: none !important; }
+.cb-phone .cb-cp-field { grid-column: 1 / -1; grid-row: 1; justify-self: center; width: min(100%, 34dvh); }
+.cb-phone .cb-cp-strip { grid-column: 1 / -1; grid-row: 2; margin: 4px 0; }
+.cb-phone .cb-fs-row { margin: 0 !important; }
+.cb-phone .cb-fs-row:nth-child(-n + 3) { grid-column: 1 / 3; }
+.cb-phone .cb-fs-row:nth-child(n + 4):nth-child(-n + 6) { grid-column: 3 / 5; }
+.cb-phone .cb-fs-row:nth-child(1), .cb-phone .cb-fs-row:nth-child(4) { grid-row: 3; }
+.cb-phone .cb-fs-row:nth-child(2), .cb-phone .cb-fs-row:nth-child(5) { grid-row: 4; }
+.cb-phone .cb-fs-row:nth-child(3), .cb-phone .cb-fs-row:nth-child(6) { grid-row: 5; }
+.cb-phone .cb-fs-hexrow { grid-column: 1 / 3; grid-row: 6; margin: 0 !important; }
+.cb-phone .cb-fs-compare { grid-column: 3 / 4; grid-row: 6; height: 36px; margin: 0 !important; grid-template-rows: none; grid-template-columns: 1fr 1fr; }
+.cb-phone .cb-fs-dropper { grid-column: 4 / 5; grid-row: 6; justify-self: center !important; width: 36px !important; height: 36px !important; }
+.cb-phone .cb-fs-dropper svg { width: 36px !important; height: 36px !important; }
+.cb-phone .cb-fs-effects { grid-column: 1 / -1; grid-row: 7; display: flex !important; gap: 18px !important; padding: 0 !important; }
+.cb-phone .cb-fs-cancel { grid-column: 1 / 3; grid-row: 8; width: auto !important; height: 40px; margin: 0 !important; }
+.cb-phone .cb-fs-create { grid-column: 3 / 5; grid-row: 8; height: 40px; margin: 0 !important; }
+@media (orientation: landscape) {
+  .cb-phone .cb-fs-body { grid-template-columns: min(300px, calc(100dvh - 150px)) repeat(4, minmax(0, 1fr)) !important; align-items: start; }
+  .cb-phone .cb-cp-field { grid-column: 1; grid-row: 1 / 6; width: 100%; justify-self: stretch; }
+  .cb-phone .cb-cp-strip { grid-column: 1; grid-row: 6 / 8; align-self: start; margin: 4px 0 0; }
+  .cb-phone .cb-fs-row:nth-child(-n + 3) { grid-column: 2 / 4; }
+  .cb-phone .cb-fs-row:nth-child(n + 4):nth-child(-n + 6) { grid-column: 4 / 6; }
+  .cb-phone .cb-fs-row:nth-child(1), .cb-phone .cb-fs-row:nth-child(4) { grid-row: 1; }
+  .cb-phone .cb-fs-row:nth-child(2), .cb-phone .cb-fs-row:nth-child(5) { grid-row: 2; }
+  .cb-phone .cb-fs-row:nth-child(3), .cb-phone .cb-fs-row:nth-child(6) { grid-row: 3; }
+  .cb-phone .cb-fs-hexrow { grid-column: 2 / 4; grid-row: 4; }
+  .cb-phone .cb-fs-compare { grid-column: 4 / 5; grid-row: 4; }
+  .cb-phone .cb-fs-dropper { grid-column: 5 / 6; grid-row: 4; }
+  .cb-phone .cb-fs-effects { grid-column: 2 / -1; grid-row: 5; }
+  .cb-phone .cb-fs-cancel { grid-column: 2 / 4; grid-row: 6; }
+  .cb-phone .cb-fs-create { grid-column: 4 / 6; grid-row: 6; }
+}
+/* Export: no 4K on a phone (slow, and more memory than many phones have); HD and Full HD side by side. */
+.cb-phone .cb-export-sizes { grid-template-columns: repeat(2, 1fr) !important; }
+.cb-phone .cb-export-sizes button:last-child { display: none !important; }
+/* The Align panel is drawn for a fixed width (~400 px): shown a little smaller, all of it fits a phone. */
+.cb-phone .cb-popover .cb-ap { zoom: .84; width: 396px !important; max-width: none !important; margin: 0 auto; }
+
+/* ---- Sideways: tools down the left, Libraries from the right ---- */
+@media (orientation: landscape) {
+  html.cb-phone { --pb-top: 44px; --pb-bar: 0px; --pb-side: 64px; }
+  .cb-phone .cb-tool-rail {
+    top: var(--pb-top) !important; bottom: 0; right: auto; width: var(--pb-side) !important; height: auto !important;
+    flex-direction: column !important; justify-content: flex-start; padding: 6px 2px 58px !important; gap: 2px !important;
+    overflow-x: hidden !important; overflow-y: auto !important;
+  }
+  /* Icons only down the side, so all six fit above the Library button. */
+  .cb-phone .cb-tool-rail .cb-tool-group-label { display: none !important; }
+  .cb-phone .cb-tool-rail .cb-tool-group { min-width: 0; }
+  .cb-phone .cb-tool-rail .cb-tool-group-button { width: 40px !important; height: 40px !important; flex-basis: 40px !important; }
+  .cb-phone .cb-phone-library-button { left: 0; right: auto; width: var(--pb-side); height: 52px; border-left: 0; border-top: 1px solid #2a2a2a; }
+  /* One line at the top: Home and the project, the tool's options, the edit buttons. */
+  .cb-phone .cb-project-tabs { right: auto !important; max-width: 150px; }
+  .cb-phone .cb-tool-props-bar {
+    position: fixed !important; top: 0; left: 240px; right: 172px; z-index: 72; width: auto !important; height: var(--pb-top) !important;
+    background: transparent !important; border: 0 !important; box-shadow: none !important;
+  }
+  /* The timeline fits the screen, with three layers in view; the canvas has the rest. */
+  .cb-phone .cb-canvas-wrap { min-height: 90px !important; }
+  .cb-phone .cb-frame-timeline {
+    height: var(--pb-timeline-side, clamp(120px, 48dvh, 166px)) !important; max-height: calc(100dvh - var(--pb-top) - 110px) !important;
+  }
+  .cb-phone .cb-library-panel,
+  .cb-phone .cb-character-editor-panel {
+    top: var(--pb-top) !important; bottom: 0 !important; left: auto !important; width: min(420px, 60vw) !important; height: auto !important;
+    border-radius: 16px 0 0 16px !important; transform: translateX(calc(100% + 10px));
+  }
+  .cb-phone .cb-popover.cb-tool-flyout,
+  .cb-phone .cb-light-dark[role="dialog"],
+  .cb-phone .cb-text-panel-float,
+  .cb-phone .cb-symbol-library {
+    top: var(--pb-top) !important; bottom: 0 !important; right: auto !important; width: min(360px, 60vw) !important;
+    max-height: none !important; border-radius: 0 16px 16px 0 !important;
+  }
+}
+
+/* Sideways, the menus that are only a list of tools are a narrow strip beside the tools, one under the other, so the canvas stays in
+ * view: File, Edit, Colour, Draw, Align, and the Pen and Shapes panels. Panels with sliders and boxes need the width and keep it. */
+@media (orientation: landscape) {
+  html.cb-phone { --pb-strip: 92px; }
+  .cb-phone .cb-popover.cb-tool-flyout,
+  .cb-phone .cb-light-dark.cb-pen-panel,
+  .cb-phone .cb-light-dark.cb-shapes-dialog {
+    width: var(--pb-strip) !important; min-width: 0 !important; padding: 0 !important; margin: 0 !important; border-radius: 0 12px 12px 0 !important;
+    display: flex !important; flex-direction: column; overflow-x: hidden !important; scrollbar-width: none;
+    box-shadow: 6px 0 18px rgba(0, 0, 0, .4) !important;
+  }
+  .cb-phone .cb-popover.cb-tool-flyout::-webkit-scrollbar,
+  .cb-phone .cb-light-dark.cb-pen-panel::-webkit-scrollbar,
+  .cb-phone .cb-light-dark.cb-shapes-dialog::-webkit-scrollbar { display: none; }
+  /* The name, with the cross where there is one. */
+  .cb-phone .cb-popover.cb-tool-flyout .cb-tool-flyout-head,
+  .cb-phone .cb-light-dark.cb-pen-panel > header,
+  .cb-phone .cb-light-dark.cb-shapes-dialog > header {
+    position: sticky; top: 0; z-index: 1; flex: 0 0 26px; box-sizing: border-box; height: 26px !important; padding: 0 !important; border-radius: 0 12px 0 0 !important;
+    font-size: 13px !important; line-height: 26px !important;
+  }
+  .cb-phone .cb-popover.cb-tool-flyout .cb-tool-flyout-head > .cb-panel-close,
+  .cb-phone .cb-light-dark.cb-pen-panel > header .cb-panel-close,
+  .cb-phone .cb-light-dark.cb-shapes-dialog > header .cb-panel-close { left: 4px !important; }
+  /* Rows share the height; on a very low screen they keep a finger's height and the strip scrolls. */
+  .cb-phone .cb-popover.cb-tool-flyout .cb-tool-flyout-grid,
+  .cb-phone .cb-pen-panel .cb-pen-panel-grid,
+  .cb-phone .cb-shapes-dialog .cb-shapes-grid {
+    flex: 1 0 auto; display: flex !important; flex-direction: column; justify-content: flex-start !important; gap: 0 !important; padding: 2px 0 !important;
+  }
+  .cb-phone .cb-popover.cb-tool-flyout .cb-tool-flyout-item,
+  .cb-phone .cb-pen-panel .cb-pen-panel-grid button,
+  .cb-phone .cb-shapes-dialog .cb-shapes-grid button {
+    flex: 1 0 40px; max-height: 58px; width: 100% !important; min-height: 0 !important; justify-content: center !important; gap: 1px !important; padding: 0 !important;
+  }
+  .cb-phone .cb-popover.cb-tool-flyout .cb-tool-flyout-item svg,
+  .cb-phone .cb-pen-panel .cb-pen-panel-grid button > svg,
+  .cb-phone .cb-shapes-dialog .cb-shapes-tile { flex: none; width: 25px !important; height: 25px !important; }
+  .cb-phone .cb-popover.cb-tool-flyout .cb-tool-flyout-item span,
+  .cb-phone .cb-pen-panel .cb-pen-panel-grid button span,
+  .cb-phone .cb-shapes-dialog .cb-shapes-label {
+    max-width: calc(var(--pb-strip) - 4px) !important; padding: 0 !important; overflow: hidden !important; text-overflow: ellipsis; white-space: nowrap;
+    font-size: 10.5px !important; line-height: 12px !important; color: #c9c9c9 !important;
+  }
+  /* File › Import: its list opens beside the strip. */
+  .cb-phone .cb-popover.cb-tool-flyout .cb-tool-submenu {
+    position: fixed !important; left: calc(var(--pb-side) + var(--pb-strip) + 6px) !important; margin-top: var(--pb-top) !important; min-width: 0;
+    max-width: calc(100vw - var(--pb-side) - var(--pb-strip) - 14px);
+  }
+  .cb-phone .cb-pen-panel .cb-dont-show { flex: none; width: 100%; gap: 5px; padding: 4px 6px 8px !important; font-size: 10px; letter-spacing: 0; white-space: normal; }
+  /* Align: its buttons one under the other too, without those that do nothing yet. */
+  .cb-phone .cb-ap .cb-ap-btn:disabled,
+  .cb-phone .cb-ap .cb-ap-row > div:not(:has(.cb-ap-btn:not(:disabled))) { display: none; }
+  .cb-phone .cb-popover .cb-ap { zoom: 1; width: 100% !important; box-sizing: border-box; padding: 0 16px 8px !important; }
+  .cb-phone .cb-ap .cb-ap-row { display: block; }
+  .cb-phone .cb-ap .cb-ap-label { margin: 5px -14px 3px; font-size: 10px; text-align: center; white-space: nowrap; }
+  .cb-phone .cb-ap .cb-ap-group { flex-direction: column; border-top: 0; }
+  .cb-phone .cb-ap .cb-ap-row .cb-ap-group + .cb-ap-group { margin-top: 6px; }
+  .cb-phone .cb-ap .cb-ap-btn { width: 100%; height: 36px; border-left: 0; border-top: 1px solid #727272; }
+}
