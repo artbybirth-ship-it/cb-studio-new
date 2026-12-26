@@ -1,6 +1,6 @@
 // Swap (Swap.svg): whole-character swap on the scene, and part swap inside a pose. Scratch data, port 3100.
 import { readFileSync, mkdirSync } from "node:fs";
-import { launch, sleep } from "./cdp.mjs";
+import { launch, sleep, pickFromOther } from "./cdp.mjs";
 const S = "/private/tmp/claude-501/s/409846782043/scratchpad/", OUT = S + "shots/swap/", P = "909b76e9-9481-4f15-b53c-fed855234588";
 mkdirSync(OUT, { recursive: true });
 const failed = [];
@@ -79,10 +79,10 @@ try {
     await page.clickSel(".cb-swap-on-part"); await sleep(800);
     await page.wait("document.querySelectorAll('.cb-swap-others .cb-swap-card').length>=7", 300); await sleep(2000);
     const otherTitle = await page.js("document.querySelector('.cb-swap-others .cb-swap-card:not([aria-disabled=true])')?.title||''"); console.log("swapping in", otherTitle);
-    await page.clickSel(".cb-swap-others .cb-swap-card:not([aria-disabled=true])"); await sleep(400);
+    await pickFromOther(page); await sleep(400);
     await page.clickSel(".cb-swap-ok"); await sleep(4000);
     note = await page.js("document.querySelector('[data-testid=native-editor]')?.dataset.note");
-    check("pose: swapped from another character", Boolean(note) && note.includes(otherTitle.split(" — ")[0]), note);
+    check("pose: swapped from another character", Boolean(note) && note.includes(otherTitle.split(/[: ]/)[0]), note);
     await page.move(5, 5); await sleep(1000); await page.shot(OUT + "10_pose_from_other.png");
     await page.clickSel(".cb-swap-on-part"); await sleep(800);
     check("no ask-again line (the popup always asks now)", (await page.count(".cb-swap-ask-again")) === 0);

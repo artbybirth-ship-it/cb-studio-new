@@ -1,7 +1,7 @@
 // More undo paths after Swap: swap → move the linked head → ⌘Z step by step; swap → click empty stage → ⌘Z; swap → Esc to the scene → ⌘Z;
 // and the scene-level swap undone with the pose open afterwards. Checks the saved head and the pixels.
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { launch, sleep } from "./cdp.mjs";
+import { launch, sleep, pickFromOther } from "./cdp.mjs";
 const S = "/private/tmp/claude-501/s/409846782043/scratchpad/", OUT = S + "shots/undo2/", P = "909b76e9-9481-4f15-b53c-fed855234588";
 mkdirSync(OUT, { recursive: true });
 const failed = [];
@@ -22,7 +22,7 @@ try {
   const cx = box[0] + box[2] / 2, cy = box[1] + box[3] * 0.55;
   const open = async () => { await page.click(cx, cy); await sleep(600); await page.click(cx, cy, 2); if (!(await page.wait("!!document.querySelector('[data-testid=native-editor] [data-testid=stage]')", 180))) throw new Error("pose did not open"); await sleep(4000); };
   const pick = async () => { for (const fy of [0.1, 0.14, 0.07]) { await page.click(box[0] + box[2] * 0.5, box[1] + box[3] * fy); await sleep(800); if (await page.count(".cb-swap-on-part")) return true; } return false; };
-  const swap = async (sel) => { await page.clickSel(".cb-swap-on-part"); await sleep(800); await page.wait("document.querySelectorAll('.cb-swap-others .cb-swap-card').length>=7", 300); await sleep(1200); await page.clickSel(sel); await sleep(400); if (await page.count(".cb-swap-ok")) await page.clickSel(".cb-swap-ok"); await sleep(3500); };
+  const swap = async (sel) => { await page.clickSel(".cb-swap-on-part"); await sleep(800); await page.wait("document.querySelectorAll('.cb-swap-others .cb-swap-card').length>=7", 300); await sleep(1200); await (sel === OTHER ? pickFromOther(page) : page.clickSel(sel)); await sleep(400); if (await page.count(".cb-swap-ok")) await page.clickSel(".cb-swap-ok"); await sleep(3500); };
   const OTHER = ".cb-swap-others .cb-swap-card:not([aria-disabled=true])";
   await open();
   const file = await look("0_file");

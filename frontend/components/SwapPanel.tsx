@@ -3,8 +3,11 @@
 /**
  * Swap (the user's Swap.svg, 26 Dec 2026). A picked part (inside a pose) or a picked character (on the scene) shows the round Swap button
  * beside its box; the button opens this panel over the right of the window: a back arrow (closes), "Search your part here", the character's
- * own choices in rows of five cards (their own scroll bar), then "From other Characters" and theirs (their own scroll bar). A card plays its
- * part's own animation while the pointer is on it, or with its play button (which keeps it playing). The panel drags by its top strip and
+ * own choices in rows of five cards (their own scroll bar), then "From other Characters" (their own scroll bar). A card of the upper section
+ * plays its part's own animation while the pointer is on it, or with its play button (which keeps it playing), and is picked to swap. A card
+ * of "From other Characters" does not play and does not swap: clicked, it fills the upper section with that character's own matching parts
+ * (all its heads…), which then swap; it keeps a blue frame while shown, and the back arrow (Esc) goes back to the character's own parts
+ * before it closes the panel (the user, 26 Dec 2026). The panel drags by its top strip and
  * its "From other Characters" line (DialogDragManager). Picking a card dims the panel and asks (the user's "Swap option" design, 26 Dec
  * 2026) "Current selection will Swap:" With Animation / Without Animation, Cancel / OK; the choice is remembered for the next swap.
  */
@@ -24,6 +27,8 @@ export type SwapPanelCard = {
   disabled?: boolean;
   /** Plays the part's own animation on the card. */
   player?: SwapPlayer;
+  /** A card of "From other Characters": the character whose matching parts it shows in the upper section. */
+  characterId?: string;
 };
 
 const ANIMATION_KEY = "cb-swap-with-animation";
@@ -69,14 +74,16 @@ function CardPlayer({ player, on }: { player: SwapPlayer; on: boolean }) {
   return <canvas ref={canvas} className={`cb-swap-card-play ${on ? "on" : ""}`} width={200} height={260} aria-hidden="true" />;
 }
 
-function Card({ card, onPick }: { card: SwapPanelCard; onPick: (card: SwapPanelCard) => void }) {
+/** `browse`: a card of "From other Characters" (no playing; clicked, it shows its character's parts above; `shown`: those are shown now). */
+function Card({ card, onPick, browse = false, shown = false }: { card: SwapPanelCard; onPick: (card: SwapPanelCard) => void; browse?: boolean; shown?: boolean }) {
   const [hover, setHover] = useState(false);
   const [pinned, setPinned] = useState(false);
-  const off = card.disabled || Boolean(card.note) || card.current;
+  if (browse) card = { ...card, player: undefined };
+  const off = browse ? Boolean(card.disabled) : card.disabled || Boolean(card.note) || card.current;
   const moves = Boolean(card.player && card.player.length > 1);
   return (
-    <div role="button" tabIndex={off ? -1 : 0} aria-disabled={off || undefined}
-      className={`cb-swap-card ${card.current ? "current" : ""} ${off && !card.current ? "off" : ""}`}
+    <div role="button" tabIndex={off ? -1 : 0} aria-disabled={off || undefined} aria-pressed={browse ? shown : undefined}
+      className={`cb-swap-card ${card.current || shown ? "current" : ""} ${off && !card.current ? "off" : ""}`}
       title={card.title || card.label} onClick={() => { if (!off) onPick(card); }}
       onKeyDown={(event) => { if (!off && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onPick(card); } }}
       onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
@@ -99,9 +106,9 @@ function Card({ card, onPick }: { card: SwapPanelCard; onPick: (card: SwapPanelC
   );
 }
 
-function Cards({ cards, onPick, empty }: { cards: SwapPanelCard[]; onPick: (card: SwapPanelCard) => void; empty: string }) {
+function Cards({ cards, onPick, empty, browse = false, shown }: { cards: SwapPanelCard[]; onPick: (card: SwapPanelCard) => void; empty: string; browse?: boolean; shown?: string | null }) {
   if (!cards.length) return <div className="cb-swap-empty">{empty}</div>;
-  return <div className="cb-swap-grid">{cards.map((card) => <Card key={card.key} card={card} onPick={onPick} />)}</div>;
+  return <div className="cb-swap-grid">{cards.map((card) => <Card key={card.key} card={card} onPick={onPick} browse={browse} shown={browse && Boolean(shown) && card.characterId === shown} />)}</div>;
 }
 
 /** "Current selection will Swap:" (the user's Swap option design): With Animation / Without Animation, Cancel / OK. */
@@ -137,10 +144,15 @@ function SwapAsk({ onOk, onCancel }: { onOk: (animation: boolean) => void; onCan
   );
 }
 
-export default function SwapPanel({ own, others, busy, what, onPick, onClose, onUndo, onRedo }: {
+export default function SwapPanel({ own, others, busy, what, onPick, onClose, onUndo, onRedo, browsing = null, onBrowse }: {
+  /** The upper section: the character's own choices, or, while `browsing`, the browsed character's. */
   own: SwapPanelCard[]; others: SwapPanelCard[];
   /** Still looking (files loading): said in the empty sections. */
   busy: boolean;
+  /** The other character whose parts the upper section shows (its card's characterId), or null: the character's own. */
+  browsing?: string | null;
+  /** A card of "From other Characters" clicked (its characterId), or back to the character's own parts (null). */
+  onBrowse?: (characterId: string | null) => void;
   /** What the character's own section would list, for its empty message ("No other poses of this character"). */
   what: string;
   /** `animation`: With Animation (the part plays its own animation) or Without (it holds its first drawing). */
@@ -152,7 +164,12 @@ export default function SwapPanel({ own, others, busy, what, onPick, onClose, on
 }) {
   const [search, setSearch] = useState("");
   const [asking, setAsking] = useState<SwapPanelCard | null>(null);
-  useEscClose(true, () => (asking ? setAsking(null) : onClose()));
+  const back = () => { if (browsing && onBrowse) onBrowse(null); else onClose(); };
+  useEscClose(true, () => (asking ? setAsking(null) : back()));
+  const browsedName = browsing ? others.find((card) => card.characterId === browsing)?.label || "this character" : "";
+  const upper = useRef<HTMLDivElement>(null);
+  // Another character's parts (or back to the own ones): from the top.
+  useEffect(() => { upper.current?.scrollTo({ top: 0 }); }, [browsing]);
   const match = useMemo(() => {
     const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return (card: SwapPanelCard) => words.every((word) => `${card.label} ${card.title || ""}`.toLowerCase().includes(word));
@@ -167,7 +184,7 @@ export default function SwapPanel({ own, others, busy, what, onPick, onClose, on
       // Keys typed here stay here (letters go to the search), except Undo / Redo, which go on to the editor.
       onKeyDown={(event) => { if (!isUndoKey(event)) event.stopPropagation(); }}>
       <div className="cb-swap-top" data-drag-handle>
-        <button type="button" className="cb-swap-back" title="Back (Esc)" aria-label="Back" onClick={onClose}>
+        <button type="button" className="cb-swap-back" title={browsing ? "Back to the character's own parts (Esc)" : "Back (Esc)"} aria-label="Back" onClick={back}>
           <svg viewBox="0 0 24 10" aria-hidden="true"><line x1="3.6" y1="5" x2="21" y2="5" stroke="#b6b5b5" strokeWidth="1" /><polygon points="5.6 9.2 6.3 8.4 2.6 5 6.3 1.6 5.6 0.8 1.2 5" fill="#b6b5b5" /></svg>
         </button>
         <label className="cb-swap-search">
@@ -180,12 +197,12 @@ export default function SwapPanel({ own, others, busy, what, onPick, onClose, on
             }} />
         </label>
       </div>
-      <div className="cb-swap-section cb-swap-own">
-        <Cards cards={own.filter(match)} onPick={pick} empty={busy ? "Looking…" : search ? "Nothing matches the search" : `No other ${what}`} />
+      <div ref={upper} className="cb-swap-section cb-swap-own" data-browsing={browsing || undefined}>
+        <Cards cards={own.filter(match)} onPick={pick} empty={busy ? "Looking…" : search ? "Nothing matches the search" : browsing ? `No matching part in the poses of ${browsedName}` : `No other ${what}`} />
       </div>
       <div className="cb-swap-divider" data-drag-handle><span>From other Characters</span><i /></div>
       <div className="cb-swap-section cb-swap-others">
-        <Cards cards={others.filter(match)} onPick={pick} empty={busy ? "Looking in the other characters…" : search ? "Nothing matches the search" : "No other characters in My characters"} />
+        <Cards cards={others.filter(match)} browse={Boolean(onBrowse)} shown={browsing} onPick={(card) => { if (!onBrowse) pick(card); else if (card.characterId && card.characterId !== browsing) onBrowse(card.characterId); }} empty={busy ? "Looking in the other characters…" : search ? "Nothing matches the search" : "No other characters in My characters"} />
       </div>
       {asking && <SwapAsk onCancel={() => setAsking(null)} onOk={(animation) => { const card = asking; setAsking(null); onPick(card, animation); }} />}
     </div>,

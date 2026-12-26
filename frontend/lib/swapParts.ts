@@ -41,6 +41,8 @@ export type SwapCard = {
   player?: SwapPlayer;
   /** How near its part is to the picked one (matchIn). */
   score?: number;
+  /** A card of "From other Characters": the character it stands for (clicked, its own matching parts fill the upper section). */
+  characterId?: string;
 };
 
 const key = (name: string) => withoutEnding(name).toLowerCase();
@@ -487,9 +489,34 @@ export async function findSwaps(context: SwapContext, wanted: SwapWanted,
       card.thumb = partPicture(card.pick!.source.renderer, card.pick!.element); card.title = card.label; card.label = other.name;
       // (A character made from the same file can hold the very part in place.)
       if (card.pick!.source.doc === context.ownDoc && card.pick!.element.item === wanted.current) { card.current = true; card.note = "In use"; delete card.pick; }
+      card.characterId = other.id;
       others.push(card);
     }
     else others.push({ key: `other:${other.id}`, label: other.name, character: other.name, thumb: coverOf(other), note: "No matching part" });
+    tell(true);
+  }
+  tell(false);
+}
+
+/**
+ * Another character's matching parts, one card a pose (poses with no such part left out), for the upper section once its card in "From
+ * other Characters" is clicked: these are the cards that swap. Handed to `show` as they are found.
+ */
+export async function findCharacterSwaps(context: SwapContext, wanted: SwapWanted, characterId: string,
+  show: (cards: SwapCard[], busy: boolean) => void, stopped: () => boolean): Promise<void> {
+  const cards: SwapCard[] = [];
+  const tell = (busy: boolean) => { if (!stopped()) show([...cards], busy); };
+  const other = context.characters.find((item) => item.id === characterId);
+  if (!other) { tell(false); return; }
+  loadAhead(other.actions, stopped);
+  for (const action of other.actions) {
+    if (stopped()) return;
+    const card = await partCard(other, action, context.namesFor(other.id, action.id), wanted, false);
+    await breathe();
+    if (!card?.pick) continue;
+    // (A character made from the same file can hold the very part in place.)
+    if (card.pick.source.doc === context.ownDoc && card.pick.element.item === wanted.current) { card.current = true; card.note = "In use"; delete card.pick; }
+    cards.push(card);
     tell(true);
   }
   tell(false);

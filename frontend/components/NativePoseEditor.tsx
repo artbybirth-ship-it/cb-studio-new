@@ -70,7 +70,7 @@ import { bitsFrom, closeName, encodeBits, namesFor, type PartLook } from "../lib
 import { autoNamePose, centredIn, matchInner, microCount, nameFromFile, namesOfPose, placeKey, sideless, oppositeName, pairsOf, partsAt, partsLeft, usedByPose, wrappedOf, withEnding, withName, withoutEnding, wrongSides, type PartBox } from "../lib/rig";
 import type { RigNames } from "../lib/html5CharacterCatalog";
 import SwapPanel, { SwapIcon, type SwapPanelCard } from "./SwapPanel";
-import { alignsByChin, containerOf, findSwaps, fitMatrix, partNameOf, partsInside, relativeSize, signatureOf, sizeOf, warmSwaps, type SwapCard, type SwapContext } from "../lib/swapParts";
+import { alignsByChin, containerOf, findCharacterSwaps, findSwaps, fitMatrix, partNameOf, partsInside, relativeSize, signatureOf, sizeOf, warmSwaps, type SwapCard, type SwapContext, type SwapWanted } from "../lib/swapParts";
 
 /** Auto rig (lib/rig): the names of the open pose's parts. */
 export type NativeRig = {
@@ -1311,6 +1311,10 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const [swapOpen, setSwapOpen] = useState<{ symbol: string; layer: number; el: number; item: string; name: string } | null>(null);
   const [swapCards, setSwapCards] = useState<{ own: SwapCard[]; others: SwapCard[]; busy: boolean }>({ own: [], others: [], busy: false });
   const swapRun = useRef(0);
+  // A card of "From other Characters" clicked: that character's matching parts, shown in the upper section instead of the own ones.
+  const [swapBrowse, setSwapBrowse] = useState<{ characterId: string; cards: SwapCard[]; busy: boolean } | null>(null);
+  const swapBrowseRun = useRef(0);
+  const swapWanted = useRef<SwapWanted | null>(null);
   const swapTimelineOf = (item: string) => working.get(item) ?? doc.symbols.get(item)?.timeline;
   const openSwap = () => {
     if (!swap || !base || elIndex == null) return;
@@ -1325,15 +1329,32 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const look = signatureOf(renderer, el);
     const size = relativeSize(renderer, doc, stack[0].item, symbol, el, true);
     const run = ++swapRun.current;
+    swapBrowseRun.current += 1;
+    setSwapBrowse(null);
     setSwapOpen({ symbol, layer: layerIndex, el: elIndex, item: el.item, name });
     setSwapCards({ own: [], others: [], busy: true });
-    void findSwaps({ ...swap, ownDoc: doc }, { name, parent: parentName, current: el.item, look, size, inside: partsInside(swapTimelineOf, el.item), container: containerOf(renderer, doc, swapTimelineOf, stack[0].item, symbol, true) }, (cards) => setSwapCards(cards), () => swapRun.current !== run).catch((error: unknown) => {
+    const wanted: SwapWanted = { name, parent: parentName, current: el.item, look, size, inside: partsInside(swapTimelineOf, el.item), container: containerOf(renderer, doc, swapTimelineOf, stack[0].item, symbol, true) };
+    swapWanted.current = wanted;
+    void findSwaps({ ...swap, ownDoc: doc }, wanted, (cards) => setSwapCards(cards), () => swapRun.current !== run).catch((error: unknown) => {
       if (swapRun.current !== run) return;
       setSwapCards((now) => ({ ...now, busy: false }));
       say(`Swap could not look through the characters: ${error instanceof Error ? error.message : "no connection"}`);
     });
   };
-  const closeSwap = () => { swapRun.current += 1; setSwapOpen(null); };
+  const closeSwap = () => { swapRun.current += 1; swapBrowseRun.current += 1; setSwapBrowse(null); setSwapOpen(null); };
+  /** The upper section shows `characterId`'s matching parts (null: the character's own again). */
+  const browseSwap = (characterId: string | null) => {
+    const run = ++swapBrowseRun.current;
+    const wanted = swapWanted.current;
+    if (!characterId || !swap || !wanted) { setSwapBrowse(null); return; }
+    setSwapBrowse({ characterId, cards: [], busy: true });
+    const live = () => swapBrowseRun.current === run;
+    void findCharacterSwaps({ ...swap, ownDoc: doc }, wanted, characterId, (cards, busy) => setSwapBrowse({ characterId, cards, busy }), () => !live()).catch((error: unknown) => {
+      if (!live()) return;
+      setSwapBrowse((now) => (now ? { ...now, busy: false } : now));
+      say(`Swap could not look through that character: ${error instanceof Error ? error.message : "no connection"}`);
+    });
+  };
   // Another part picked (or none, or another level): the panel was for the one before.
   useEffect(() => {
     if (swapOpen && (swapOpen.symbol !== symbol || swapOpen.layer !== layerIndex || swapOpen.el !== elIndex)) closeSwap();
@@ -1372,7 +1393,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       say(error instanceof Error ? `Could not swap: ${error.message}` : "Could not swap");
     }
   };
-  const swapPanelCards = (list: SwapCard[]): SwapPanelCard[] => list.map((card) => ({ key: card.key, label: card.label, thumb: card.thumb, note: card.note, current: card.current, player: card.player, title: card.title ? `${card.label} — ${card.title}` : `${card.label} — ${card.character}` }));
+  const swapPanelCards = (list: SwapCard[], others = false): SwapPanelCard[] => list.map((card) => ({ key: card.key, label: card.label, thumb: card.thumb, note: card.note, current: card.current, player: card.player, title: card.title ? `${card.label} — ${card.title}` : `${card.label} — ${card.character}`,
+    ...(others ? { characterId: card.characterId, disabled: !card.characterId, title: card.characterId ? `${card.label}: click to see its parts above` : `${card.label}: no matching part` } : {}) }));
   copyRef.current = copyPart;
   pasteRef.current = () => void pastePart(embedded ? "above" : "front");
 
@@ -4723,9 +4745,9 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
             {rigEl}
           </div>, embedded.stage)}
         {panelEl && createPortal(panelEl, embedded.timeline)}
-        {swapOpen && swap && <SwapPanel own={swapPanelCards(swapCards.own)} others={swapPanelCards(swapCards.others)} busy={swapCards.busy}
-          what={`poses of ${swap.character.name} with a part named ${swapOpen.name}`}
-          onPick={(picked, animation) => { const card = [...swapCards.own, ...swapCards.others].find((c) => c.key === picked.key); if (card) void doSwap(card, !animation); }} onClose={closeSwap}
+        {swapOpen && swap && <SwapPanel own={swapPanelCards(swapBrowse ? swapBrowse.cards : swapCards.own)} others={swapPanelCards(swapCards.others, true)} busy={swapBrowse ? swapBrowse.busy : swapCards.busy}
+          what={`poses of ${swap.character.name} with a part named ${swapOpen.name}`} browsing={swapBrowse?.characterId ?? null} onBrowse={browseSwap}
+          onPick={(picked, animation) => { const card = (swapBrowse ? swapBrowse.cards : swapCards.own).find((c) => c.key === picked.key); if (card) void doSwap(card, !animation); }} onClose={closeSwap}
           onUndo={doUndo} onRedo={doRedo} />}
         {partMenu && createPortal(<PartMenu x={partMenu.x} y={partMenu.y} hasPart={partMenu.hasPart} canSwap canRig={Boolean(rig)} moveUpFrom={partMenu.hasPart ? moveUpFrom : undefined} putBackInto={partMenu.hasPart ? putBackInto : undefined} onAction={(action) => partActionRef.current(action)} />, document.body)}
       </>

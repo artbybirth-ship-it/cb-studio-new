@@ -1,4 +1,4 @@
-// Swap round 4: matching cards only, unrigged characters pickable, card playback (hover + button), draggable panel, With / Without Animation.
+// Swap round 4 (round 6: other characters' cards show their parts above, those swap): matching cards only, unrigged characters pickable, card playback (hover + button), draggable panel, With / Without Animation.
 import { readFileSync, mkdirSync } from "node:fs";
 import { launch, sleep } from "./cdp.mjs";
 const S = "/private/tmp/claude-501/s/409846782043/scratchpad/", OUT = S + "shots/v2/", P = "909b76e9-9481-4f15-b53c-fed855234588";
@@ -33,7 +33,8 @@ try {
   console.log("own:", JSON.stringify(own)); console.log("others:", JSON.stringify(others));
   await page.shot(OUT + "head_panel.png");
   for (const name of ["Dhruv", "Sharma ji"]) { const c = others.find((x) => x.t.startsWith(name)); check(`${name} card can be picked`, c && !c.off, c); }
-  check("every part card has a play button", [...own, ...others].filter((c) => !/No matching/.test(c.note)).every((c) => c.play));
+  check("every own part card has a play button", own.filter((c) => !c.note).every((c) => c.play));
+  check("other characters' cards have none (round 6)", others.every((c) => !c.play));
   // hover plays
   const firstPick = await page.js("(()=>{const c=[...document.querySelectorAll('.cb-swap-own .cb-swap-card')].find(c=>c.getAttribute('aria-disabled')!=='true');const r=c.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]})()");
   await page.move(firstPick[0], firstPick[1]); await sleep(900);
@@ -58,7 +59,9 @@ try {
   check("and by its top strip", Math.abs(r2[0] - r1[0] - 100) < 3, [r1, r2]);
   // ask: Without Animation, from Dhruv
   const dh = others.findIndex((x) => x.t.startsWith("Dhruv"));
-  await page.clickSel(".cb-swap-others .cb-swap-card", dh); await sleep(500);
+  await page.clickSel(".cb-swap-others .cb-swap-card", dh);
+  await page.wait("document.querySelector('.cb-swap-own')?.dataset.browsing && document.querySelector('.cb-swap-own .cb-swap-card:not([aria-disabled=true])') && !document.querySelector('.cb-swap-own .cb-swap-card-wait')", 300); await sleep(800);
+  await page.clickSel(".cb-swap-own .cb-swap-card:not([aria-disabled=true])"); await sleep(500);
   const ask = await page.js("(()=>{const a=document.querySelector('.cb-swap-ask');return a&&{title:a.querySelector('.cb-swap-ask-title').textContent,p:a.querySelector('p').textContent,opts:[...a.querySelectorAll('label')].map(l=>l.textContent.trim()+(l.classList.contains('on')?'*':'')),btn:[...a.querySelectorAll('.cb-swap-ask-buttons button')].map(b=>b.textContent)}})()");
   check("popup as designed", JSON.stringify(ask) === JSON.stringify({ title: "Swap", p: "Current selection will Swap:", opts: ["With Animation*", "Without Animation"], btn: ["Cancel", "OK"] }), ask);
   await page.shot(OUT + "ask.png");

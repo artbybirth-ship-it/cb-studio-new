@@ -12,6 +12,7 @@ defs["lib/native/character"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.hasNativePose = exports.artworkFit = exports.BOX_H = exports.BOX_W = void 0;
+exports.stagePose = stagePose;
 exports.playerFitOf = playerFitOf;
 exports.drawsNatively = drawsNatively;
 exports.partKeysUsed = partKeysUsed;
@@ -30,6 +31,31 @@ const colour_1 = require("lib/native/colour");
 const resolve_1 = require("lib/native/resolve");
 const pieces_1 = require("lib/native/pieces");
 exports.BOX_W = 720, exports.BOX_H = 960;
+/** What a whole-stage pose's library item is (lib/native/resolve PoseSource.stage): not a symbol of the file. */
+const STAGE_POSE = "stage";
+/**
+ * A character that is its Animate export's own page (PoseSource.stage) shows the whole stage, stretched over the character's box as that
+ * page stretches it (its W × H onto the box). Added to the document as library item `source.item` ("Scene 1"): one layer holding the
+ * stage's own timeline, scaled onto the 720 × 960 box, so the pose fits its box as drawn (fit 1, 0, 0) and plays frame for frame with it.
+ * False when the file has a symbol of that name of its own.
+ */
+function stagePose(loaded, source) {
+    const doc = loaded.doc, item = source.item;
+    const have = doc.symbols.get(item);
+    if (have)
+        return have.type === STAGE_POSE;
+    const inner = `${item} · stage`, length = Math.max(1, doc.stage.length);
+    const width = source.width || doc.width, height = source.height || doc.height;
+    doc.symbols.set(inner, { name: inner, type: "graphic", timeline: doc.stage, warnings: doc.warnings });
+    doc.symbols.set(item, {
+        name: item, type: STAGE_POSE, warnings: [],
+        timeline: { name: item, length, layers: [{ name: item, type: "normal", parent: null, hidden: false, frames: [{ i: 0, d: length, elements: [
+                                { k: "instance", item: inner, symbolType: "graphic", m: [exports.BOX_W / width, 0, 0, exports.BOX_H / height, 0, 0], pivot: [0, 0], loop: "loop", first: 0 },
+                            ] }] }] },
+    });
+    return true;
+}
+const isStagePose = (loaded, item) => loaded.doc.symbols.get(item)?.type === STAGE_POSE;
 /** A part of the character's box, as 0..1 of it. */
 /** The most pixels one character canvas may have (about 32 million: a 5K screen's worth with a margin). */
 const MAX_CANVAS_PIXELS = 32000000;
@@ -52,6 +78,12 @@ function fitOf(key, loaded, item) {
     const cached = fitCache.get(key);
     if (cached)
         return cached;
+    // A whole-stage pose is already laid over its box as its page shows it.
+    if (isStagePose(loaded, item)) {
+        const fit = { s: 1, tx: 0, ty: 0 };
+        fitCache.set(key, fit);
+        return fit;
+    }
     const SIZE = 1400, S = 0.5;
     const scratch = new OffscreenCanvas(SIZE, SIZE), ctx = scratch.getContext("2d", { willReadFrequently: true });
     const plain = new render_1.NativeRenderer(loaded.doc, loaded.renderer.assets);
@@ -207,6 +239,8 @@ function createNativeCharacter(object) {
             if (!source)
                 return false;
             const loaded = await (0, loadDoc_1.loadNativeDoc)(source.flaUrl);
+            if (source.stage && !stagePose(loaded, source))
+                return false;
             for (const edit of edits)
                 await (0, library_1.registerLibrary)(loaded, edit.library);
             // This character's own renderer over the shared document: its edits are laid over the pose, other placed characters keep theirs.
@@ -8165,6 +8199,52 @@ defs["lib/native/resolve"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.resolvePoseSource = resolvePoseSource;
+const slug = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+/**
+ * A character uploaded as its own Animate export (the page Animate published, with the bridge the importer adds): the .fla beside its
+ * script, and the stage's class and name from the character's cb-fla-timeline index, which the importer keeps in the package's folder
+ * or one above the page.
+ */
+async function resolveWholeStage(assetUrl, html, script, fps) {
+    if (!/data-cb-bridge/.test(html))
+        return null;
+    const width = Number(html.match(/data-width="(\d+)"/)?.[1]) || 0, height = Number(html.match(/data-height="(\d+)"/)?.[1]) || 0;
+    if (!width || !height)
+        return null;
+    const page = new URL(assetUrl, location.origin);
+    const scriptUrl = new URL(script, page);
+    if (scriptUrl.origin !== page.origin)
+        return null;
+    const flaUrl = scriptUrl.pathname.replace(/\.js$/i, ".fla");
+    let fileBase = "";
+    try {
+        fileBase = decodeURIComponent(scriptUrl.pathname.split("/").pop() || "").replace(/\.js$/i, "");
+    }
+    catch {
+        return null;
+    }
+    if (!fileBase)
+        return null;
+    // From the page's folder up to the package's (at most four folders up, never above /media/).
+    const folders = page.pathname.split("/").slice(0, -1);
+    let index = null;
+    for (let up = 0; up < 5 && folders.length > 2 && !index; up += 1, folders.pop()) {
+        const response = await fetch(`${folders.join("/")}/cb-fla-timeline/${slug(fileBase)}/index.json`).catch(() => null);
+        if (response?.ok)
+            index = await response.json().catch(() => null);
+    }
+    const js = index?.stage, item = js ? index?.symbols?.[js]?.name : undefined;
+    if (!js || !item)
+        return null;
+    try {
+        if (!(await fetch(flaUrl, { method: "HEAD" })).ok)
+            return null;
+    }
+    catch {
+        return null;
+    }
+    return { flaUrl, js, item, fps, width, height, stage: true };
+}
 const cache = new Map();
 async function resolve(assetUrl) {
     const page = await fetch(assetUrl);
@@ -8175,12 +8255,15 @@ async function resolve(assetUrl) {
     const script = [...html.matchAll(/<script[^>]+src="([^"]+\.js)(?:\?[^"]*)?"/gi)].map((m) => m[1]).find((src) => !/\/vendor\/|cb-animate-bridge/.test(src));
     const fps = Number(html.match(/data-fps="([\d.]+)"/)?.[1]) || 30;
     const where = assetUrl.match(/^(.*?\/)cb-isolated-symbols\/([^/]+)\//);
-    if (!js || !script || !where)
+    if (!script)
+        return null;
+    if (!js && !where)
+        return resolveWholeStage(assetUrl, html, script, fps);
+    if (!js || !where)
         return null;
     const flaUrl = script.replace(/\.js$/i, ".fla");
     // The timeline index is kept under the pose folder's name; some uploads keep it under the export file's own name instead
     // ("Murali Character_HTML5 Canvas.js" → cb-fla-timeline/murali-character-html5-canvas/).
-    const slug = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
     const fileBase = (() => { try {
         return decodeURIComponent(script.split("/").pop() || "").replace(/\.js$/i, "");
     }

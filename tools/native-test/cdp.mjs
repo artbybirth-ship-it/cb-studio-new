@@ -37,3 +37,14 @@ export async function launch({ port = 9581, width = 1700, height = 1000, profile
   return page;
 }
 export const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+/**
+ * Swap from another character: clicks the first card of "From other Characters" that can be clicked (it fills the upper section with
+ * that character's matching parts or poses), waits for them, then clicks the first one that can be picked (the ask popup opens).
+ */
+export async function pickFromOther(page) {
+  await page.clickSel(".cb-swap-others .cb-swap-card:not([aria-disabled=true])");
+  await page.wait("document.querySelector('.cb-swap-own')?.dataset.browsing && document.querySelector('.cb-swap-own .cb-swap-card:not([aria-disabled=true])') && !document.querySelector('.cb-swap-own .cb-swap-card-wait')", 300);
+  await sleep(800);
+  await page.clickSel(".cb-swap-own .cb-swap-card:not([aria-disabled=true])");
+}

@@ -5859,9 +5859,32 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   };
   // ---- Swap on the scene (Swap.svg): a picked character, for another of its poses or the most alike pose of another character. The new pose
   // takes the old one's place: where it is, its size, its turn and its keyframes stay; it plays its own animation.
-  const [sceneSwap, setSceneSwap] = useState<{ objectId: string; assetUrl: string; own: SwapPanelCard[]; others: SwapPanelCard[]; busy: boolean } | null>(null);
+  // `browse`: a card of "From other Characters" clicked: that character's poses, shown in the upper section instead of the own ones.
+  const [sceneSwap, setSceneSwap] = useState<{ objectId: string; assetUrl: string; own: SwapPanelCard[]; others: SwapPanelCard[]; busy: boolean; browse?: { characterId: string; cards: SwapPanelCard[]; busy: boolean } } | null>(null);
   const sceneSwapRun = useRef(0);
-  const closeSceneSwap = useCallback(() => { sceneSwapRun.current += 1; setSceneSwap(null); }, []);
+  const sceneBrowseRun = useRef(0);
+  const closeSceneSwap = useCallback(() => { sceneSwapRun.current += 1; sceneBrowseRun.current += 1; setSceneSwap(null); }, []);
+  const swapPictureOf = (owner: Html5CharacterLibraryCharacter, action: Html5CharacterLibraryAction) => savedThumbOf(action, owner.colorReplacements) || action.poseThumb?.url || action.thumbUrl || null;
+  /** The upper section shows the poses of `characterId` (null: the character's own again). */
+  const browseSceneSwap = (characterId: string | null) => {
+    const run = ++sceneBrowseRun.current;
+    const live = () => sceneBrowseRun.current === run;
+    const other = characterId ? characterLibraryCharacters.find((item) => item.id === characterId) : null;
+    if (!other) { setSceneSwap((now) => (now ? { ...now, browse: undefined } : now)); return; }
+    const cards: SwapPanelCard[] = other.actions.map((action) => ({ key: action.id, label: action.actionName, title: `${action.actionName} — ${other.name}`, thumb: swapPictureOf(other, action) }));
+    const show = (busy: boolean) => setSceneSwap((now) => (now && live() ? { ...now, browse: { characterId: other.id, cards: [...cards], busy } } : now));
+    show(true);
+    void (async () => {
+      // Poses with no saved picture: drawn (as the library does).
+      for (const [index, action] of other.actions.entries()) {
+        if (cards[index].thumb) continue;
+        const drawn = await drawnThumbOf(action, other).catch(() => null);
+        if (!live()) return;
+        if (drawn) { cards[index] = { ...cards[index], thumb: drawn }; show(true); }
+      }
+      show(false);
+    })().catch(() => show(false));
+  };
   useEffect(() => { if (sceneSwap && (selectedObjectId !== sceneSwap.objectId || selectedObjectIds.length !== 1 || symbolView)) closeSceneSwap(); }, [sceneSwap, selectedObjectId, selectedObjectIds, symbolView, closeSceneSwap]);
   // Undo / Redo with the panel open: its cards are worked out again for the pose the character now shows.
   const sceneSwapPoseNow = sceneSwap ? (draft?.objects.find((item) => item.id === sceneSwap.objectId) as { assetUrl?: string } | undefined)?.assetUrl : undefined;
@@ -5873,8 +5896,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const character = rigCharacterOf(objectId), placed = rigActionOf(objectId);
     if (!character || !placed) { showNotice("Swap works on characters from the library (this one's pose was not found there)."); return; }
     const run = ++sceneSwapRun.current;
+    sceneBrowseRun.current += 1;
     const live = () => sceneSwapRun.current === run;
-    const pictureOf = (owner: Html5CharacterLibraryCharacter, action: Html5CharacterLibraryAction) => savedThumbOf(action, owner.colorReplacements) || action.poseThumb?.url || action.thumbUrl || null;
+    const pictureOf = swapPictureOf;
     const own: SwapPanelCard[] = character.actions.map((action) => ({
       key: action.id, label: action.actionName, title: `${action.actionName} — ${character.name}`, thumb: pictureOf(character, action),
       ...(action.id === placed.id ? { current: true, note: "In use" } : {}),
@@ -5902,7 +5926,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
           if (score < best.score) best = { action, score };
         }
         const thumb = pictureOf(other, best.action) || await drawnThumbOf(best.action, other).catch(() => null);
-        others.push({ key: best.action.id, label: other.name, title: `${best.action.actionName} — ${other.name}`, thumb });
+        others.push({ key: best.action.id, label: other.name, title: `${other.name}: click to see its poses above`, thumb, characterId: other.id });
         if (live()) setSceneSwap((now) => (now ? { ...now, others: [...others] } : now));
       }
       if (live()) setSceneSwap((now) => (now ? { ...now, busy: false } : now));
@@ -9274,7 +9298,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             editing={Boolean(colourItem?.type === "drawing" && colourItem.rect)} />
         )}
         {drawnRig && draft && <DrawnRig objects={draft.objects} ids={drawnRig} onRename={renameDrawn} onExit={() => setDrawnRig(null)} />}
-        {sceneSwap && <SwapPanel own={sceneSwap.own} others={sceneSwap.others} busy={sceneSwap.busy} what="poses of this character"
+        {sceneSwap && <SwapPanel own={sceneSwap.browse ? sceneSwap.browse.cards : sceneSwap.own} others={sceneSwap.others} busy={sceneSwap.browse ? sceneSwap.browse.busy : sceneSwap.busy} what="poses of this character"
+          browsing={sceneSwap.browse?.characterId ?? null} onBrowse={browseSceneSwap}
           onPick={(card, animation) => { const objectId = sceneSwap.objectId; closeSceneSwap(); swapScenePose(objectId, card.key, !animation); }} onClose={closeSceneSwap}
           onUndo={undo} onRedo={redo} />}
         {poseEditorFor && <CharacterPoseEditor key={poseEditorFor.characterId} characterId={poseEditorFor.characterId} actionId={poseEditorFor.actionId}

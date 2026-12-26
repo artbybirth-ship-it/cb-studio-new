@@ -1,7 +1,7 @@
 // Undo after Swap: what the stage SHOWS (pixels of the head) and the saved edits, after ⌘Z and ⌘⇧Z, for a same-character and an
 // other-character swap, right after OK (no other click in between).
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { launch, sleep } from "./cdp.mjs";
+import { launch, sleep, pickFromOther } from "./cdp.mjs";
 const S = "/private/tmp/claude-501/s/409846782043/scratchpad/", OUT = S + "shots/undo/", P = "909b76e9-9481-4f15-b53c-fed855234588";
 mkdirSync(OUT, { recursive: true });
 const failed = [];
@@ -32,7 +32,7 @@ try {
     const before = await look(`${which}_0_before`), itemBefore = headItem();
     await page.clickSel(".cb-swap-on-part"); await sleep(800);
     await page.wait("document.querySelectorAll('.cb-swap-others .cb-swap-card').length>=7", 300); await sleep(1500);
-    await page.clickSel(sel); await sleep(400);
+    await (which === "other" ? pickFromOther(page) : page.clickSel(sel)); await sleep(400);
     await page.clickSel(".cb-swap-ok"); await sleep(3500);
     const swapped = await look(`${which}_1_swapped`), itemSwapped = headItem();
     check(`${which}: swap shows on the stage`, swapped !== before && itemSwapped !== itemBefore, [itemBefore, itemSwapped]);

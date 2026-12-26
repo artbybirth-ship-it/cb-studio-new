@@ -1,6 +1,6 @@
 // Swap's link: a swapped head moved once is moved on every keyframe of its layer (also from inside a tween); the chain unlinks; heads line up by the chin.
 import { readFileSync, mkdirSync } from "node:fs";
-import { launch, sleep } from "./cdp.mjs";
+import { launch, sleep, pickFromOther } from "./cdp.mjs";
 const S = "/private/tmp/claude-501/s/409846782043/scratchpad/", OUT = S + "shots/link/", P = "909b76e9-9481-4f15-b53c-fed855234588";
 mkdirSync(OUT, { recursive: true });
 const failed = [];
@@ -23,7 +23,7 @@ try {
   check("head picked, Swap button there, no chain yet (not swapped)", (await page.count(".cb-swap-on-part")) === 1 && (await page.count(".cb-swap-link")) === 0);
   await page.clickSel(".cb-swap-on-part"); await sleep(800);
   await page.wait("document.querySelectorAll('.cb-swap-others .cb-swap-card').length>=7", 300); await sleep(2000);
-  await page.clickSel(".cb-swap-others .cb-swap-card:not([aria-disabled=true])"); await sleep(400);
+  await pickFromOther(page); await sleep(400);
   if (await page.count(".cb-swap-ok")) await page.clickSel(".cb-swap-ok");
   await sleep(4000); await page.move(5, 5); await sleep(800);
   await page.shot(OUT + "1_swapped_chin.png");
