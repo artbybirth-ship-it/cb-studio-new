@@ -268,6 +268,126 @@ export function swapSymbol(layer: Layer, from: string, to: InstanceElement, scal
 }
 
 /**
+ * Swap (the Swap panel, lib/swapParts): every keyframe's instance of `from` on the layer becomes the part `to`, placed by the old placement
+ * times `fit` (lib/swapParts fitMatrix: the new transformation point where the old one was, its own turn and size), so each keyframe's move,
+ * turn and tween still apply. The new part plays as it does in its own pose (its loop and first frame).
+ */
+/** `still` (Swap's "Without Animation"): the new part holds its first drawing (a graphic on a single frame) instead of playing. */
+export function swapSymbolFit(layer: Layer, from: string, to: InstanceElement, fit: Matrix, linked = true, still = false): Layer {
+  let changed = false;
+  const frames = layer.frames.map((k) => {
+    if (!k.elements.some((el) => el.k === "instance" && el.item === from)) return k;
+    changed = true;
+    return {
+      ...k,
+      elements: k.elements.map((el) => {
+        if (el.k !== "instance" || el.item !== from) return el;
+        const m = el.m, f = fit;
+        const placed: Matrix = [
+          m[0] * f[0] + m[2] * f[1], m[1] * f[0] + m[3] * f[1], m[0] * f[2] + m[2] * f[3], m[1] * f[2] + m[3] * f[3],
+          m[0] * f[4] + m[2] * f[5] + m[4], m[1] * f[4] + m[3] * f[5] + m[5],
+        ];
+        const { carried: _carried, ...rest } = el;
+        const play = still ? { symbolType: "graphic", loop: "single frame", first: to.symbolType === "graphic" ? to.first || 0 : 0 } : { symbolType: to.symbolType, loop: to.loop, first: to.first };
+        return { ...rest, item: to.item, ...play, pivot: to.pivot, m: placed, swapLinked: linked } as InstanceElement;
+      }),
+    };
+  });
+  return changed ? withFrames(layer, frames) : layer;
+}
+
+/** The chain button: the swapped part `item` on the layer is linked (moves as one piece on every keyframe) or not. */
+export function setSwapLinked(layer: Layer, item: string, linked: boolean): Layer {
+  let changed = false;
+  const frames = layer.frames.map((k) => (!k.elements.some((el) => el.k === "instance" && el.item === item && el.swapLinked !== undefined) ? k : {
+    ...k, elements: k.elements.map((el) => { if (el.k !== "instance" || el.item !== item || el.swapLinked === undefined || el.swapLinked === linked) return el; changed = true; return { ...el, swapLinked: linked }; }),
+  }));
+  return changed ? withFrames(layer, frames) : layer;
+}
+
+const mulM = (a: Matrix, b: Matrix): Matrix => [
+  a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+  a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5],
+];
+const invertM = (m: Matrix): Matrix => {
+  const det = m[0] * m[3] - m[1] * m[2] || 1;
+  const a = m[3] / det, b = -m[1] / det, c = -m[2] / det, d = m[0] / det;
+  return [a, b, c, d, -(a * m[4] + c * m[5]), -(b * m[4] + d * m[5])];
+};
+const sameEl = (a: FlaElement, b: FlaElement) => a === b || JSON.stringify(a) === JSON.stringify(b);
+const isLinked = (el: FlaElement | undefined): el is InstanceElement => el?.k === "instance" && el.swapLinked === true;
+/** The one linked part whose place (matrix, transformation point) differs between `was` and `now`, all else alike; null otherwise. */
+function linkedChange(was: FlaElement[], now: FlaElement[], inSpan = false): { item: string; from: InstanceElement; to: InstanceElement } | null {
+  if (was.length !== now.length) return null;
+  // A keyframe added inside a span starts every part's own timeline further on (first): not a change of place.
+  const started = (el: FlaElement): FlaElement => (inSpan && el.k === "instance" ? { ...el, first: 0, carried: undefined } : el);
+  let found: { item: string; from: InstanceElement; to: InstanceElement } | null = null;
+  for (let i = 0; i < was.length; i += 1) {
+    const a = was[i], b = now[i];
+    if (sameEl(started(a), started(b))) continue;
+    if (found || !isLinked(a) || !isLinked(b) || a.item !== b.item) return null;
+    // (A keyframe added inside a span starts the part's own timeline further on: not a change of place.)
+    const place = (el: InstanceElement): FlaElement => ({ ...el, m: [0, 0, 0, 0, 0, 0], pivot: [0, 0], first: 0, carried: undefined });
+    if (!sameEl(place(a), place(b))) return null;
+    found = { item: a.item, from: a, to: b };
+  }
+  return found;
+}
+
+/**
+ * Swap's link (the user's request, 26 Dec 2026: "align it once, it holds all over the timeline", like Animate's parenting): after any edit,
+ * a linked swapped part that was moved, turned or scaled on one frame only gets the same change on every keyframe of its layer, as a change
+ * in its own space (so the layer's own animation stays and only the correction is added on top). A move inside a tween does not leave a new
+ * keyframe behind: the change goes to all the keyframes instead. `before`: each symbol's timeline before the edit.
+ */
+export function carryLinkedMoves<M extends ReadonlyMap<string, import("../fla/xfl").Timeline>>(before: (name: string) => { layers: Layer[] } | undefined, after: M): M {
+  let out = after;
+  for (const [name, timeline] of after) {
+    const was = before(name);
+    if (!was || was === timeline || was.layers.length !== timeline.layers.length) continue;
+    let layers = timeline.layers, touched = false;
+    timeline.layers.forEach((now, li) => {
+      const old = was.layers[li];
+      if (!old || old === now || !old.frames.some((k) => k.elements.some(isLinked))) return;
+      const starts = (l: Layer) => l.frames.map((k) => `${k.i}:${k.d}`).join(",");
+      let change: ReturnType<typeof linkedChange> = null;
+      if (starts(old) === starts(now)) {
+        // Edited on one keyframe.
+        const diff = now.frames.map((k, i) => (k === old.frames[i] ? null : i)).filter((i): i is number => i != null);
+        if (diff.length !== 1) return;
+        change = linkedChange(old.frames[diff[0]].elements, now.frames[diff[0]].elements);
+      } else {
+        // Edited inside a span: one keyframe was added there (what the span showed, then the change).
+        const added = now.frames.filter((k) => !old.frames.some((o) => o.i === k.i));
+        if (added.length !== 1 || now.frames.length !== old.frames.length + 1) return;
+        const f = added[0].i;
+        if (now.frames.some((k) => k.i !== f && old.frames.find((o) => o.i === k.i)?.elements !== k.elements && !sameElements(old.frames.find((o) => o.i === k.i)?.elements, k.elements))) return;
+        change = linkedChange(resolveElements(old, f), added[0].elements, true);
+      }
+      if (!change) return;
+      const pivotMoved = change.from.pivot[0] !== change.to.pivot[0] || change.from.pivot[1] !== change.to.pivot[1];
+      const item = change.item, a = change.from.m, b = change.to.m;
+      // A plain move (arrow keys, a drag) is the same move on screen on every frame (lined up with the neck everywhere); a turn, scale
+      // or skew is made in the part's own space, so each keyframe's own turn and squash stay on top of it.
+      const moveOnly = [0, 1, 2, 3].every((i) => Math.abs(a[i] - b[i]) < 1e-9);
+      const delta = mulM(invertM(a), b), dx = b[4] - a[4], dy = b[5] - a[5];
+      const placed = (m: Matrix): Matrix => (moveOnly ? [m[0], m[1], m[2], m[3], m[4] + dx, m[5] + dy] : mulM(m, delta));
+      const carried = withFrames(old, old.frames.map((k) => (!k.elements.some((el) => isLinked(el) && el.item === item) ? k : {
+        ...k, elements: k.elements.map((el) => (isLinked(el) && el.item === item ? { ...el, m: placed(el.m), ...(pivotMoved ? { pivot: change!.to.pivot } : {}) } : el)),
+      })));
+      if (!touched) { layers = layers.slice(); touched = true; }
+      layers[li] = carried;
+    });
+    if (touched) {
+      if (out === after) out = new Map(after) as unknown as M;
+      (out as unknown as Map<string, import("../fla/xfl").Timeline>).set(name, { ...timeline, layers, length: Math.max(1, ...layers.flatMap((l) => l.frames.map((k) => k.i + k.d))) });
+    }
+  }
+  return out;
+}
+const sameElements = (a: FlaElement[] | undefined, b: FlaElement[]) => Boolean(a) && a!.length === b.length && a!.every((el, i) => sameEl(el, b[i]));
+
+/**
  * Animate's Reverse Frames: the keyframes that start in from…to play in the opposite order. Each one moves to its mirror frame (about the
  * first and last of them), the span after the last keeps its length, and a tween goes with the span it covered (the span before a keyframe
  * in the old order tweens in the new one). Fewer than two keyframes there: nothing changes.

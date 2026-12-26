@@ -32,22 +32,48 @@ export const colourKeyOf = (rules: Rules): string => `${DRAWN_WITH}.${rules?.len
 /**
  * Where a drawing's ink lies (found on a scratch canvas, at half size first); null when nothing is drawn. Ink that reaches the scratch
  * canvas's edge is looked for again at a smaller size (a large character drawn far from its registration point is not cut off).
+ * `small`: for one part (Swap measures thousands): looked for first on a small canvas at the same half size (the same scale and pixels, so
+ * the same box, at a fraction of the cost); a part that reaches its edge, or shows nothing there, is measured on the big one as before.
+ * The scratch canvases are kept and reused.
  */
-export function inkBox(draw: (ctx: OffscreenCanvasRenderingContext2D) => void): { x: number; y: number; w: number; h: number } | null {
-  const SIZE = 1400;
-  const scratch = new OffscreenCanvas(SIZE, SIZE), ctx = scratch.getContext("2d", { willReadFrequently: true })!;
-  for (let S = 0.5; ; S /= 2) {
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, SIZE, SIZE);
-    ctx.setTransform(S, 0, 0, S, SIZE / 2, SIZE / 2);
-    draw(ctx);
-    const data = ctx.getImageData(0, 0, SIZE, SIZE).data;
-    let x0 = SIZE, y0 = SIZE, x1 = -1, y1 = -1;
-    for (let y = 0; y < SIZE; y += 1) for (let x = 0; x < SIZE; x += 1) if (data[(y * SIZE + x) * 4 + 3] > 8) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-    if (x1 < 0) return null;
-    const cut = x0 === 0 || y0 === 0 || x1 === SIZE - 1 || y1 === SIZE - 1;
-    if (!cut || S <= 0.5 / 16) return { x: (x0 - SIZE / 2) / S, y: (y0 - SIZE / 2) / S, w: (x1 - x0 + 1) / S, h: (y1 - y0 + 1) / S };
+export function inkBox(draw: (ctx: OffscreenCanvasRenderingContext2D) => void, small = false): { x: number; y: number; w: number; h: number } | null {
+  if (small) {
+    const first = inkOn(SMALL, 0.5, draw);
+    if (first && !first.cut) return first.box;
   }
+  for (let S = 0.5; ; S /= 2) {
+    const found = inkOn(BIG, S, draw);
+    if (!found) return null;
+    if (!found.cut || S <= 0.5 / 16) return found.box;
+  }
+}
+const SMALL = 512, BIG = 1400;
+const scratches = new Map<number, OffscreenCanvasRenderingContext2D>();
+/** The ink of `draw` on the kept SIZE × SIZE scratch canvas at scale S: its box and whether it reaches the edge; null when nothing shows. */
+function inkOn(SIZE: number, S: number, draw: (ctx: OffscreenCanvasRenderingContext2D) => void): { box: { x: number; y: number; w: number; h: number }; cut: boolean } | null {
+  let ctx = scratches.get(SIZE);
+  if (!ctx) { ctx = new OffscreenCanvas(SIZE, SIZE).getContext("2d", { willReadFrequently: true })!; scratches.set(SIZE, ctx); }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, SIZE, SIZE);
+  ctx.save();
+  ctx.setTransform(S, 0, 0, S, SIZE / 2, SIZE / 2);
+  try { draw(ctx); } finally { ctx.restore(); }
+  // One 32-bit word a pixel, its top byte the alpha (every browser this runs in is little-endian): rows from the top and the bottom, then
+  // in the rows between, columns from each side only as far as found so far.
+  const px = new Uint32Array(ctx.getImageData(0, 0, SIZE, SIZE).data.buffer);
+  const rowInked = (y: number) => { for (let at = y * SIZE, end = at + SIZE; at < end; at += 1) if (px[at] >>> 24 > 8) return true; return false; };
+  let y0 = 0;
+  while (y0 < SIZE && !rowInked(y0)) y0 += 1;
+  if (y0 === SIZE) return null;
+  let y1 = SIZE - 1;
+  while (y1 > y0 && !rowInked(y1)) y1 -= 1;
+  let x0 = SIZE, x1 = -1;
+  for (let y = y0; y <= y1; y += 1) {
+    const row = y * SIZE;
+    for (let x = 0; x < x0; x += 1) if (px[row + x] >>> 24 > 8) { x0 = x; break; }
+    for (let x = SIZE - 1; x > x1; x -= 1) if (px[row + x] >>> 24 > 8) { x1 = x; break; }
+  }
+  return { box: { x: (x0 - SIZE / 2) / S, y: (y0 - SIZE / 2) / S, w: (x1 - x0 + 1) / S, h: (y1 - y0 + 1) / S }, cut: x0 === 0 || y0 === 0 || x1 === SIZE - 1 || y1 === SIZE - 1 };
 }
 
 // ---------- the pose, drawn natively

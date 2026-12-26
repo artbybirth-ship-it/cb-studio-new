@@ -133,6 +133,8 @@ type Props = {
   labelFps?: number;
   /** The open pose's rows (layers with poseRow): what its frames, keyframes, folders and layer drags do. */
   pose?: PoseActions;
+  /** A click on the timeline's empty space (below the layers, the empty rows at the bottom): what is picked on the stage is let go (Swap). */
+  onEmptyPress?: () => void;
 };
 
 export type PoseActions = {
@@ -622,7 +624,7 @@ type LayerDrag = { id: string; originY: number; active: boolean; gap: number | n
 /** How the timeline header makes room (.cb-head[data-squeeze] in globals.css), tried in this order. */
 const HEAD_SQUEEZE = ["", "1", "1 2", "1 2 3", "1 4", "1 2 4", "1 2 3 4", "1 2 3 4 5", "1 2 3 4 5 6", "1 2 3 4 5 6 7", "1 2 3 4 5 6 7 8"];
 
-export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, layers, selectedObjectId, isPlaying, playhead, activeDuration, onSelectLayer, onSelectLayers, onPlay, onSeek, onReorderLayers, onMoveFramesToLayer, onDeleteLayer, onDuplicateLayers, markSelection, onUpdateLayerTiming, onToggleLayerLoop, sourceDurations = {}, onClipDragChange, frameSelection = null, onSelectFrames, onFrameAction, onAddLayer, onToggleLayerHidden, onSoloLayer, onRenameLayer, onRenameObject, onEnterGroup, onMergeLayers, onSplitLayers, layerMemberCounts = {}, onToggleLayerLocked, onMoveKeyframe, onSetTweenEase, head = DEFAULT_HEAD, onHeadChange, crumbs, headExtra, counter, headLoopOnly, headNoMulti, layerTools, labelFps = FPS, pose, playClock }: Props) {
+export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, layers, selectedObjectId, isPlaying, playhead, activeDuration, onSelectLayer, onSelectLayers, onPlay, onSeek, onReorderLayers, onMoveFramesToLayer, onDeleteLayer, onDuplicateLayers, markSelection, onUpdateLayerTiming, onToggleLayerLoop, sourceDurations = {}, onClipDragChange, frameSelection = null, onSelectFrames, onFrameAction, onAddLayer, onToggleLayerHidden, onSoloLayer, onRenameLayer, onRenameObject, onEnterGroup, onMergeLayers, onSplitLayers, layerMemberCounts = {}, onToggleLayerLocked, onMoveKeyframe, onSetTweenEase, head = DEFAULT_HEAD, onHeadChange, crumbs, headExtra, counter, headLoopOnly, headNoMulti, layerTools, labelFps = FPS, pose, playClock, onEmptyPress }: Props) {
   const frameCount = Math.max(1, Math.ceil(activeDuration * FPS - 1e-6));
   const lastFrame = frameCount - 1;
   // The playhead may stand on the empty frames past the end (Animate); the grid's cells are counted below.
@@ -1461,7 +1463,9 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
       <div className="cb-timeline-tracks" ref={tracksRef} onPointerDown={(event) => {
         // A click on the timeline's empty space (below the layers, or the panel itself) clears the selected frames (Animate).
         const target = event.target as HTMLElement;
-        if (event.button === 0 && frameSelection && (target === event.currentTarget || target.closest(".cb-filler-row"))) onSelectFrames?.(null);
+        const empty = target === event.currentTarget || Boolean(target.closest(".cb-filler-row"));
+        if (event.button === 0 && frameSelection && empty) onSelectFrames?.(null);
+        if (event.button === 0 && empty) onEmptyPress?.();
       }}>
         <div className="cb-timeline-ruler-grid">
           <div className="cb-layer-tools">

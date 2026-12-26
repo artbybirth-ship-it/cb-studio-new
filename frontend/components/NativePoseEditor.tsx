@@ -14,7 +14,7 @@ import { createPortal } from "react-dom";
 import { BOX_H, BOX_W, colourAtPoint, paletteOf, relativesOf, type Fit } from "../lib/native/character";
 import type { Cmd, Ease, Fill, FlaDocument, FlaElement, Keyframe, Layer, Matrix, Path, ShapeElement, Stroke, Timeline } from "../lib/fla/xfl";
 import { styleColour, type NativeRenderer } from "../lib/native/render";
-import { blankKeyframes, clearKeyframe, commit, copyFrames, moveFrames, reverseFrames, setTween, cutFrames, deleteLayers, duplicateLayers, pasteFrames, type FrameClip, history, insertBlankKeyframe, insertLayer, renameLayer, setLayerLocked, insertFrames, insertKeyframe, moveKeyframe, redo, removeFrames, resolveElements, setEase, setElement, setKeyElements, setLayerOff, setMatrix, swapSymbol, undo, type History } from "../lib/native/ops";
+import { blankKeyframes, clearKeyframe, commit, copyFrames, moveFrames, reverseFrames, setTween, cutFrames, deleteLayers, duplicateLayers, pasteFrames, type FrameClip, history, insertBlankKeyframe, insertLayer, renameLayer, setLayerLocked, insertFrames, insertKeyframe, moveKeyframe, redo, removeFrames, resolveElements, setEase, setElement, setKeyElements, setLayerOff, setMatrix, swapSymbol, swapSymbolFit, setSwapLinked, carryLinkedMoves, undo, type History } from "../lib/native/ops";
 import { addAnchor, bendEdge, convertAnchor, curvedAt, pullAnchor, deleteAnchors, edgeAt, moveAnchors, movePoint, samePoint, shapeOutlines, shapePoints, type EdgeRef, type PointRef, type Pt } from "../lib/native/points";
 import { innerFrame, layerStateAt } from "../lib/native/evaluate";
 import { applyEdits, editsOf, libraryStateOf, parseEdits, serializeEdits, type NativeEdits } from "../lib/native/store";
@@ -69,6 +69,8 @@ import { loadMemory, onMemory, rememberNames, type NameRecord } from "../lib/mem
 import { bitsFrom, closeName, encodeBits, namesFor, type PartLook } from "../lib/nameMemory";
 import { autoNamePose, centredIn, matchInner, microCount, nameFromFile, namesOfPose, placeKey, sideless, oppositeName, pairsOf, partsAt, partsLeft, usedByPose, wrappedOf, withEnding, withName, withoutEnding, wrongSides, type PartBox } from "../lib/rig";
 import type { RigNames } from "../lib/html5CharacterCatalog";
+import SwapPanel, { SwapIcon, type SwapPanelCard } from "./SwapPanel";
+import { alignsByChin, containerOf, findSwaps, fitMatrix, partNameOf, partsInside, relativeSize, signatureOf, sizeOf, warmSwaps, type SwapCard, type SwapContext } from "../lib/swapParts";
 
 /** Auto rig (lib/rig): the names of the open pose's parts. */
 export type NativeRig = {
@@ -295,9 +297,11 @@ export type NativeStageTool =
   | { kind: "erase"; mode: EraseMode; size: () => number };
 export type NativeChange = { kind: "rotate"; angle: number } | { kind: "reflect"; angle: number } | { kind: "scale"; fx: number; fy: number };
 
-export default function NativePoseEditor({ doc, renderer, poses, initialEdits, onChange, flaUrl, uploadPicture, acceptPictures, pictureSize, embedded, crumbs, onStepOut, transformRef, colourPick: colourPickGiven, onColourFrame, onScope, pointTool, onPointTool, onNotice, redrawKey, note: outsideNote, sceneHistory, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool: drawToolGiven = null, onLibrary, enginePaint = null, rig = null, startAt, stageTool = null, onItemsRenamed }: {
+export default function NativePoseEditor({ doc, renderer, poses, initialEdits, onChange, flaUrl, uploadPicture, acceptPictures, pictureSize, embedded, crumbs, onStepOut, transformRef, colourPick: colourPickGiven, onColourFrame, onScope, pointTool, onPointTool, onNotice, redrawKey, note: outsideNote, sceneHistory, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool: drawToolGiven = null, onLibrary, enginePaint = null, rig = null, swap = null, startAt, stageTool = null, onItemsRenamed }: {
   /** In place: Auto rig, for a character that can have it. */
   rig?: NativeRig | null;
+  /** In place: Swap (lib/swapParts): the character, its pose and the other characters, for the Swap button beside a picked part. */
+  swap?: SwapContext | null;
   /**
    * In place: how far into the pose the scene is at its playhead (source ms, lib/partKeyframes resolveSourceSeekMs) and whether the pose
    * loops there. The pose opens on the frame the scene shows (Animate's Edit in Place), not on frame 1.
@@ -382,6 +386,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (initialEdits) applyEdits(doc, initialEdits, map);
     return history<Working>(map);
   });
+  /** Every change goes through here: a linked swapped part moved on one frame is moved on all its keyframes (lib/native/ops carryLinkedMoves). */
+  const commitLinked = (h: History<Working>, next: Working) => commit(h, carryLinkedMoves((name) => h.present.get(name) ?? doc.symbols.get(name)?.timeline, next));
   const opened = useRef(hist.present);
   // Told once per change of the timelines (not again when only the callback is a new function).
   const emitted = useRef(hist.present);
@@ -442,6 +448,9 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const [selPts, setSelPts] = useState<Pt[]>([]);
   const togglePointMode = () => { const on = !pointMode; setPointMode(on); onPointTool?.(on); };
   useEffect(() => { if (pointTool !== undefined) setPointMode(pointTool); }, [pointTool]);
+  // Swap's measures made ahead of time while the page is idle (this character's poses first): the panel opens with them there.
+  const swapWarmFor = swap?.character.id, swapCharacters = swap?.characters;
+  useEffect(() => { if (swapWarmFor && swapCharacters) warmSwaps(swapCharacters, swapWarmFor); }, [swapWarmFor, swapCharacters]);
   // A scene drawing tool (Open Select among them) does the point editing now: the older point tool stays off.
   useEffect(() => { if (drawTool) setPointMode(false); }, [drawTool]);
   /** The Pen's anchor tools (+, −, Shift+C) inside a pose: they work on the drawn shapes with the pose's own point operations. */
@@ -804,7 +813,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       const layers = timeline.layers.map((l, i) => edited.get(i) ?? l);
       map.set(name, { ...timeline, layers, length: lengthOf(layers) });
     }
-    setHist((h) => commit(h, map));
+    setHist((h) => commitLinked(h, map));
     setDirectLive(null);
   };
   /** Option+drag with Direct Selection: the shapes these outlines belong to are copied (in the next flush); their new ids. */
@@ -907,7 +916,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const layers = base.layers.map((l, i) => (i === layerIndex ? next : l));
     const map = new Map(working);
     map.set(symbol, { ...base, layers, length: lengthOf(layers) });
-    setHist((h) => commit(h, map));
+    setHist((h) => commitLinked(h, map));
     setElIndex(resolveElements(next, frame).length - 1);
     setOthers([]);
   };
@@ -946,7 +955,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const next: Timeline = { ...base, layers, length: lengthOf(layers) };
     const map = new Map(working);
     map.set(symbol, next);
-    setHist((h) => commit(h, map));
+    setHist((h) => commitLinked(h, map));
   }, [base, working, symbol, layerIndex, allLayers]);
 
   const commands = useMemo(() => ({
@@ -975,7 +984,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const layers = base.layers.map((l, i) => (chosen.includes(i) && !l.locked ? cutFrames(l, from, to).layer : l));
     const map = new Map(working);
     map.set(symbol, { ...base, layers, length: lengthOf(layers) });
-    setHist((h) => commit(h, map));
+    setHist((h) => commitLinked(h, map));
     setNote(`Cut ${what}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [base, working, symbol, range, allLayers, layerIndex]);
@@ -994,7 +1003,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (skipped === clip.clips.length) { setNote("These layers can't take the frames (locked, folders, audio layers, or past the last layer)"); return; }
     const map = new Map(working);
     map.set(symbol, { ...base, layers, length: lengthOf(layers) });
-    setHist((h) => commit(h, map));
+    setHist((h) => commitLinked(h, map));
     const length = Math.max(...clip.clips.map((c) => c.clip.length));
     setLayerIndex(first); setFrame(at); setRange([at, at + length - 1]);
     setNote(`Pasted ${length} frame${length > 1 ? "s" : ""}${skipped ? ` (${skipped} layer${skipped > 1 ? "s" : ""} skipped: locked, folders, audio layers or past the last layer)` : ""}`);
@@ -1025,7 +1034,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       if (emptied.length) layers = deleteLayers(layers, emptied);
       const map = new Map(working);
       map.set(symbol, { ...base, layers, length: lengthOf(layers) });
-      setHist((h) => commit(h, map));
+      setHist((h) => commitLinked(h, map));
       setLayerIndex(Math.max(0, Math.min(layerIndex, layers.length - 1))); setElIndex(null); setOthers([]);
       setNote(`Deleted ${picked.length > 1 ? `${picked.length} parts` : "the part"}${emptied.length ? ` (and ${emptied.length > 1 ? `${emptied.length} layers left empty` : "its layer, left empty"})` : ""}`);
       return;
@@ -1038,7 +1047,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const layers = deleteLayers(base.layers, doomed);
     const map = new Map(working);
     map.set(symbol, { ...base, layers, length: lengthOf(layers) });
-    setHist((h) => commit(h, map));
+    setHist((h) => commitLinked(h, map));
     setLayerIndex(0); setElIndex(null); setOthers([]);
     setNote(`Deleted ${doomed.length > 1 ? `${doomed.length} layers` : `layer ${base.layers[doomed[0]].name}`}`);
   }, [base, working, symbol, elIndex, layerIndex, others, frame]);
@@ -1064,7 +1073,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (layers === base.layers) return;
     const map = new Map(working);
     map.set(symbol, { ...base, layers });
-    setHist((h) => commit(h, map));
+    setHist((h) => commitLinked(h, map));
     setNote(`Renamed to ${name.trim()}`);
   };
   /** Duplicate Layers: the layers of the selected parts, or the picked layer; the copies sit just above and are picked. */
@@ -1075,7 +1084,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (!made.copies.length) { setNote("Folders and mask layers are not duplicated: pick a plain layer"); return; }
     const map = new Map(working);
     map.set(symbol, { ...base, layers: made.layers, length: lengthOf(made.layers) });
-    setHist((h) => commit(h, map));
+    setHist((h) => commitLinked(h, map));
     setLayerIndex(made.copies[0]); setElIndex(null); setOthers([]);
     setNote(`Duplicated ${made.copies.length > 1 ? `${made.copies.length} layers` : `layer ${base.layers[chosen[0]].name}`}`);
   };
@@ -1240,7 +1249,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
         const layersNow = base.layers.map((l, i) => (i === hostAt ? next : l));
         const mapNow = new Map(working);
         mapNow.set(symbol, { ...base, layers: layersNow, length: lengthOf(layersNow) });
-        setHist((h) => commit(h, mapNow));
+        setHist((h) => commitLinked(h, mapNow));
         if (picks.length || (found.clip.paths && drawTool?.mode === "direct")) {
           // The pasted paths become the Direct Selection (Illustrator).
           setLayerIndex(hostAt);
@@ -1266,7 +1275,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       const layers = insertLayer(base.layers, at, layer);
       const map = new Map(working);
       map.set(symbol, { ...base, layers, length: lengthOf(layers) });
-      setHist((h) => commit(h, map));
+      setHist((h) => commitLinked(h, map));
       setLayerIndex(at); setElIndex(0); setOthers([]); setFrame(0); setRange([0, 0]);
       setNote(`${name} from ${found.clip.docName} as a new layer${holdsSound(host) ? " (the Audio layer holds only sound)" : ""}`);
     } catch (error) {
@@ -1292,12 +1301,78 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       const layers = base.layers.map((l, i) => (i === layerIndex ? swapSymbol(l, target.item, incoming, scale) : l));
       const map = new Map(working);
       map.set(symbol, { ...base, layers, length: lengthOf(layers) });
-      setHist((h) => commit(h, map));
+      setHist((h) => commitLinked(h, map));
       setNote(`Swapped ${short(target.item)} for ${short(incoming.item).replace(/^Pasted from [^/]*\//, "")} on layer ${base.layers[layerIndex].name}`);
     } catch (error) {
       setNote(error instanceof Error ? error.message : "Could not swap");
     }
   }, [base, working, symbol, doc, stack, elIndex, layerIndex, frame, loadedHere]);
+  // ---- Swap (Swap.svg): the picked part, by its Auto rig name, for the same part of another pose or of another character (lib/swapParts).
+  const [swapOpen, setSwapOpen] = useState<{ symbol: string; layer: number; el: number; item: string; name: string } | null>(null);
+  const [swapCards, setSwapCards] = useState<{ own: SwapCard[]; others: SwapCard[]; busy: boolean }>({ own: [], others: [], busy: false });
+  const swapRun = useRef(0);
+  const swapTimelineOf = (item: string) => working.get(item) ?? doc.symbols.get(item)?.timeline;
+  const openSwap = () => {
+    if (!swap || !base || elIndex == null) return;
+    const layer = base.layers[layerIndex], el = layer && resolveElements(layer, frame)[elIndex];
+    if (!el || el.k !== "instance") { say("Swap works on a symbol: pick a head, a hand… on the stage"); return; }
+    const names = rig?.names ?? swap.namesFor(swap.character.id, swap.actionId);
+    const name = partNameOf(swapTimelineOf, stack[0].item, names, symbol, base.layers, layerIndex, elIndex, el.item);
+    // The part it sits in, by name ("Head" for a face inside the head): a look-alike in a part of that name is preferred.
+    const parentName = symbol === stack[0].item ? "" : namesOfPose(swapTimelineOf, stack[0].item, names).items.get(symbol) || "";
+    renderer.overrides.clear();
+    for (const [item, timeline] of working) renderer.overrides.set(item, timeline);
+    const look = signatureOf(renderer, el);
+    const size = relativeSize(renderer, doc, stack[0].item, symbol, el, true);
+    const run = ++swapRun.current;
+    setSwapOpen({ symbol, layer: layerIndex, el: elIndex, item: el.item, name });
+    setSwapCards({ own: [], others: [], busy: true });
+    void findSwaps({ ...swap, ownDoc: doc }, { name, parent: parentName, current: el.item, look, size, inside: partsInside(swapTimelineOf, el.item), container: containerOf(renderer, doc, swapTimelineOf, stack[0].item, symbol, true) }, (cards) => setSwapCards(cards), () => swapRun.current !== run).catch((error: unknown) => {
+      if (swapRun.current !== run) return;
+      setSwapCards((now) => ({ ...now, busy: false }));
+      say(`Swap could not look through the characters: ${error instanceof Error ? error.message : "no connection"}`);
+    });
+  };
+  const closeSwap = () => { swapRun.current += 1; setSwapOpen(null); };
+  // Another part picked (or none, or another level): the panel was for the one before.
+  useEffect(() => {
+    if (swapOpen && (swapOpen.symbol !== symbol || swapOpen.layer !== layerIndex || swapOpen.el !== elIndex)) closeSwap();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [symbol, layerIndex, elIndex]);
+  // Undo / Redo with the panel open (or anything else that changes the part in place): the cards are worked out again for the part now there.
+  const swapItemNow = swapOpen && swapOpen.symbol === symbol && base ? (() => { const el = base.layers[swapOpen.layer] && resolveElements(base.layers[swapOpen.layer], frame)[swapOpen.el]; return el?.k === "instance" ? el.item : null; })() : null;
+  useEffect(() => {
+    if (swapOpen && swapItemNow && swapItemNow !== swapOpen.item) openSwap();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [swapItemNow]);
+  const doSwap = async (card: SwapCard, still = false) => {
+    const pick = card.pick, at = swapOpen;
+    if (!pick || !at || !base || at.symbol !== symbol) return;
+    const layer = base.layers[at.layer], target = layer && resolveElements(layer, frame)[at.el];
+    if (!target || target.k !== "instance" || target.item !== at.item) { say("The part to swap is no longer picked: pick it again"); closeSwap(); return; }
+    if (layer.locked) { say(`Layer ${layer.name} is locked: unlock it to swap its part`); return; }
+    try {
+      say("Swapping…");
+      const [incoming] = await importElements(pick.source, [pick.element], loadedHere);
+      if (incoming?.k !== "instance") return;
+      const own = localBoxOf(layer, { layer: at.layer, el: at.el });
+      const size = sizeOf(pick, { doc, poseItem: stack[0].item, level: symbol, ref: target.m, box: own ? { x: own.x0, y: own.y0, w: own.x1 - own.x0, h: own.y1 - own.y0 } : null });
+      // A head meets the neck at its chin: the bottom middles of the two drawings are put together; other parts by their transformation points.
+      const chin = alignsByChin(at.name) && own;
+      const fit = chin
+        ? fitMatrix(target.m, [(own.x0 + own.x1) / 2, own.y1], { ...incoming, m: pick.element.m }, size, [pick.box.x + pick.box.w / 2, pick.box.y + pick.box.h])
+        : fitMatrix(target.m, target.pivot, { ...incoming, m: pick.element.m }, size);
+      const layers = base.layers.map((l, i) => (i === at.layer ? swapSymbolFit(l, target.item, incoming, fit, true, still) : l));
+      const map = new Map(working);
+      map.set(symbol, { ...base, layers, length: lengthOf(layers) });
+      setHist((h) => commitLinked(h, map));
+      closeSwap();
+      say(`Swapped the ${at.name} for the one of ${card.title ? `${card.label} (${card.title})` : card.label} on layer ${layer.name}, on every keyframe${still ? ", without its animation" : ""} (⌘Z undoes it)`);
+    } catch (error) {
+      say(error instanceof Error ? `Could not swap: ${error.message}` : "Could not swap");
+    }
+  };
+  const swapPanelCards = (list: SwapCard[]): SwapPanelCard[] => list.map((card) => ({ key: card.key, label: card.label, thumb: card.thumb, note: card.note, current: card.current, player: card.player, title: card.title ? `${card.label} — ${card.title}` : `${card.label} — ${card.character}` }));
   copyRef.current = copyPart;
   pasteRef.current = () => void pastePart(embedded ? "above" : "front");
 
@@ -1312,7 +1387,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const layers = items.reduce((list, { el, name }) => insertLayer(list, at, { name, fileName: "", type: "normal", parent: null, hidden: false, frames: [{ i: 0, d: Math.max(1, base.length), elements: [el] }] }), base.layers);
     const map = new Map(working);
     map.set(symbol, { ...base, layers, length: lengthOf(layers) });
-    setHist((h) => commit(h, map));
+    setHist((h) => commitLinked(h, map));
     setLayerIndex(at); setElIndex(0); setOthers(items.slice(1).map((_, i) => ({ layer: at + 1 + i, el: 0 })));
     setNote(items.length === 1 ? `New layer ${items[0].name}` : `${items.length} new layers`);
   };
@@ -1408,7 +1483,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     prepare: () => { renderer.overrides.clear(); for (const [name, timeline] of libraryPlayerRef.current.working) renderer.overrides.set(name, timeline); },
   }), [renderer]);
   const libraryTitle = (rigEnding && poses[0]?.name) || readable(stack[0]?.item || doc.name);
-  const libCommit = (map: Map<string, Timeline>) => setHist((h) => commit(h, map));
+  const libCommit = (map: Map<string, Timeline>) => setHist((h) => commitLinked(h, map));
   /** A library rename (or move into a folder): the items' new names go to the scene too, so colour rules aimed at them keep matching. */
   const renamed = (from: Working, renames: Array<[string, string]>) => {
     const out = renameLibraryItems(doc, from, renames);
@@ -2096,7 +2171,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     layers[layer] = setElement(layers[layer], frame, el, (x) => (x.k === "shape" ? change(x) : x));
     const map = new Map(working);
     map.set(symbol, { ...base, layers, length: lengthOf(layers) });
-    setHist((h) => commit(h, map));
+    setHist((h) => commitLinked(h, map));
   };
   deletePointsRef.current = () => {
     const ps = pointShape(base);
@@ -2495,7 +2570,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       const layers = base!.layers.map((l, i) => preview.get(i) ?? l);
       const map = new Map(working);
       map.set(symbol, { ...base!, layers, length: lengthOf(layers) });
-      setHist((h) => commit(h, map));
+      setHist((h) => commitLinked(h, map));
       // Several parts' own transformation point goes with them (moved, turned or scaled about it).
       if (groupPivot && (drag.kind === "handle" || drag.kind === "part") && !(drag.kind === "part" && drag.copies?.length)) {
         const h = drag.held[0], now = preview.get(h.layer), m = now && resolveElements(now, frame)[h.el]?.m;
@@ -2597,7 +2672,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       for (const p of picks) layers[p.layer] = setElement(layers[p.layer], frame, p.el, (el) => (el.k === "shape" ? paint(el) : el));
       const map = new Map(working);
       map.set(symbol, { ...base, layers, length: lengthOf(layers) });
-      setHist((h) => commit(h, map));
+      setHist((h) => commitLinked(h, map));
       layers = [];
       return true;
     },
@@ -2616,7 +2691,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       const layers = base.layers.map((l, i) => next.get(i) ?? l);
       const map = new Map(working);
       map.set(symbol, { ...base, layers, length: lengthOf(layers) });
-      setHist((h) => commit(h, map));
+      setHist((h) => commitLinked(h, map));
     },
   } : null;
   useEffect(() => { if (transformRef) transformRef.current = transformApi; });
@@ -2641,7 +2716,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     for (const p of handleModel.parts) layers[p.layer] = setMatrix(layers[p.layer], frame, p.el, [p.part.m[0], p.part.m[1], p.part.m[2], p.part.m[3], p.part.m[4] + by[0], p.part.m[5] + by[1]]);
     const map = new Map(working);
     map.set(symbol, { ...base, layers, length: lengthOf(layers) });
-    setHist((h) => commit(h, map));
+    setHist((h) => commitLinked(h, map));
     layers = [];
     return true;
   };
@@ -2705,7 +2780,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     layers[entry.layer] = setElement(layer, when, entry.el, () => next);
     const map = new Map(working);
     map.set(name, { ...timeline, layers, length: lengthOf(layers) });
-    setHist((h) => commit(h, map));
+    setHist((h) => commitLinked(h, map));
     return true;
   };
   /** Screen pixel -> the open level's units (for reach and the bucket's mask). */
@@ -2880,7 +2955,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     }
     const map = new Map(working);
     map.set(name, { ...timeline, layers, length: lengthOf(layers) });
-    setHist((h) => commit(h, map));
+    setHist((h) => commitLinked(h, map));
     const tag = (layer: number, el: number) => (hit.entry.ctx >= 0 ? `nsub:${hit.entry.ctx}:${layer}:${el}` : `nshape:${layer}:${el}`);
     setCutShows(true);
     if (apart) {
@@ -2952,7 +3027,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
         const layers = timeline.layers.map((l, i) => edited.get(i) ?? l);
         map.set(name, { ...timeline, layers, length: lengthOf(layers) });
       }
-      setHist((h) => commit(h, map));
+      setHist((h) => commitLinked(h, map));
       setDirectIds([]);
       if (gone) { setElIndex(null); setOthers([]); }
     });
@@ -3049,7 +3124,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const layers = base.layers.map((l, i) => (i === index ? next : l));
     const map = new Map(working);
     map.set(symbol, { ...base, layers, length: lengthOf(layers) });
-    setHist((h) => commit(h, map));
+    setHist((h) => commitLinked(h, map));
   }, [base, working, symbol]);
   useEffect(() => {
     const start = () => { scrubbing.current = true; };
@@ -3270,7 +3345,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       const layers = timeline.layers.map((l, i) => edited.get(i) ?? l);
       map.set(name, { ...timeline, layers, length: lengthOf(layers) });
     }
-    setHist((h) => commit(h, map));
+    setHist((h) => commitLinked(h, map));
     setDirectIds(pickedNow);
     return null;
   };
@@ -3318,7 +3393,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (!changed) return locked ? "This layer is locked: unlock it to change its lines." : parts ? "A part is picked: step into it (double-click) to change its lines, as in Animate." : "The picked shapes have no lines (strokes).";
     const map = new Map(working);
     map.set(symbol, { ...base, layers, length: lengthOf(layers) });
-    setHist((h) => commit(h, map));
+    setHist((h) => commitLinked(h, map));
     return null;
   };
   // In place: the scene's Control bar shows and sets them (lib/poseNumbers).
@@ -3451,6 +3526,33 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
                 {/* Adobe Animate's transformation point: a small hollow ring; the wider invisible square round it takes the drag. */}
                 <i style={{ display: "block", ...pivotRingStyle(density), pointerEvents: "none" }} />
               </i>}
+              {/* Swap (Swap.svg): the round button just right of the picked part's box. */}
+              {swap && handleModel.single?.part.k === "instance" && !drag && (() => {
+                const xs = corners.map((p) => p[0]), ys = corners.map((p) => p[1]);
+                const single = handleModel.single!, part = single.part, left = Math.max(...xs) + 14, top = (Math.min(...ys) + Math.max(...ys)) / 2 - 15;
+                const linked = part.k === "instance" && part.swapLinked === true;
+                const toggleLink = () => {
+                  if (!base || part.k !== "instance") return;
+                  const layers = base.layers.map((l, i) => (i === single.layer ? setSwapLinked(l, part.item, !linked) : l));
+                  const map = new Map(working);
+                  map.set(symbol, { ...base, layers, length: lengthOf(layers) });
+                  setHist((h) => commit(h, map));
+                  say(linked ? "Unlinked: a move now changes only the keyframe it is made on" : "Linked: moving, turning or scaling this part on one frame does it on every keyframe of its layer");
+                };
+                return <>
+                  <SwapIcon className="cb-swap-on-part" style={{ left, top }} onClick={openSwap} />
+                  {/* A swapped part: the chain links it across its layer's keyframes (on after a swap). */}
+                  {part.k === "instance" && part.swapLinked !== undefined && (
+                    <button type="button" className={`cb-swap-link ${linked ? "on" : ""}`} style={{ left: left + 4, top: top + 32 }} aria-pressed={linked}
+                      title={linked ? "Linked: a move, turn or scale of this part on one frame is made on every keyframe of its layer. Click to unlink (fix one frame on its own)." : "Not linked: each keyframe on its own. Click to link: a move on one frame then moves it on all."}
+                      onPointerDown={(event) => { event.stopPropagation(); event.preventDefault(); }} onClick={(event) => { event.stopPropagation(); toggleLink(); }}>
+                      <svg viewBox="0 0 24 24" aria-hidden="true">{linked
+                        ? <g fill="none" strokeWidth="2.2" strokeLinecap="round"><path d="M10 14a4.2 4.2 0 0 0 6 0l3-3a4.2 4.2 0 0 0-6-6l-1 1" /><path d="M14 10a4.2 4.2 0 0 0-6 0l-3 3a4.2 4.2 0 0 0 6 6l1-1" /></g>
+                        : <g fill="none" strokeWidth="2.2" strokeLinecap="round"><path d="M13.5 6.5l.5-.5a4.2 4.2 0 0 1 6 6l-2 2" /><path d="M10.5 17.5l-.5.5a4.2 4.2 0 0 1-6-6l2-2" /><path d="M9 3v2.5M3 9h2.5M15 21v-2.5M21 15h-2.5" /></g>}</svg>
+                    </button>
+                  )}
+                </>;
+              })()}
             </div>
           );
         })()}
@@ -3942,7 +4044,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       // This pose's own timelines, in line with the character (one step).
       const next = new Map(working);
       settleFixes(next, all, (name) => doc.symbols.get(name)?.timeline);
-      setHist((h) => commit(h, next));
+      setHist((h) => commitLinked(h, next));
       // The new parts' names (the place of each new layer in the pose level above).
       let names = rig.names;
       for (const fix of made) {
@@ -3970,7 +4072,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const keepIds = new Set(keep.map((fix) => fix.id)), next = new Map<string, Timeline>();
     for (const [name, timeline] of working) if (!name.startsWith("Moved up/")) next.set(name, withoutFixes(timeline, keepIds));
     setElIndex(null); setOthers([]);
-    setHist((h) => commit(h, next));
+    setHist((h) => commitLinked(h, next));
     setMovedNote(null);
     say("Put back where it was");
   };
@@ -4156,7 +4258,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (!base) return;
     const map = new Map(working);
     map.set(symbol, { ...base, layers, length: lengthOf(layers) });
-    setHist((h) => commit(h, map));
+    setHist((h) => commitLinked(h, map));
   };
   /** The name the player knows a part by (its own, else the one it gives an unnamed one): the panel lights the rows of the parts picked on the stage. */
   const partName = (sel: Sel): string => {
@@ -4298,6 +4400,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       onAddPicture={(item, above) => void addPictureLayer({ url: item.url, name: item.name }, above ?? 0)}
       onUploadPicture={(file, above) => void addPictureLayer({ file, name: file.name }, above ?? 0)}
       onNotice={say}
+      onEmptyPress={() => { setElIndex(null); setOthers([]); setDirectIds([]); }}
       editable={base ? Object.fromEntries(base.layers.map((l, i) => [i, l.type !== "folder"])) : undefined}
       keyValues={keyValues}
       pickedProp={pickedNames[0] ?? null}
@@ -4620,6 +4723,10 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
             {rigEl}
           </div>, embedded.stage)}
         {panelEl && createPortal(panelEl, embedded.timeline)}
+        {swapOpen && swap && <SwapPanel own={swapPanelCards(swapCards.own)} others={swapPanelCards(swapCards.others)} busy={swapCards.busy}
+          what={`poses of ${swap.character.name} with a part named ${swapOpen.name}`}
+          onPick={(picked, animation) => { const card = [...swapCards.own, ...swapCards.others].find((c) => c.key === picked.key); if (card) void doSwap(card, !animation); }} onClose={closeSwap}
+          onUndo={doUndo} onRedo={doRedo} />}
         {partMenu && createPortal(<PartMenu x={partMenu.x} y={partMenu.y} hasPart={partMenu.hasPart} canSwap canRig={Boolean(rig)} moveUpFrom={partMenu.hasPart ? moveUpFrom : undefined} putBackInto={partMenu.hasPart ? putBackInto : undefined} onAction={(action) => partActionRef.current(action)} />, document.body)}
       </>
     );

@@ -1,0 +1,194 @@
+"use client";
+
+/**
+ * Swap (the user's Swap.svg, 26 Dec 2026). A picked part (inside a pose) or a picked character (on the scene) shows the round Swap button
+ * beside its box; the button opens this panel over the right of the window: a back arrow (closes), "Search your part here", the character's
+ * own choices in rows of five cards (their own scroll bar), then "From other Characters" and theirs (their own scroll bar). A card plays its
+ * part's own animation while the pointer is on it, or with its play button (which keeps it playing). The panel drags by its top strip and
+ * its "From other Characters" line (DialogDragManager). Picking a card dims the panel and asks (the user's "Swap option" design, 26 Dec
+ * 2026) "Current selection will Swap:" With Animation / Without Animation, Cancel / OK; the choice is remembered for the next swap.
+ */
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useEscClose } from "@/lib/escClose";
+import type { SwapPlayer } from "@/lib/swapParts";
+
+export type SwapPanelCard = {
+  key: string; label: string; thumb: string | null;
+  /** Shown on the card; such a card can't be picked ("Not rigged", "In use"…). */
+  note?: string;
+  /** The part or pose in use now: outlined, not picked. */
+  current?: boolean;
+  /** More about the card (its pose, its character), on hover. */
+  title?: string;
+  disabled?: boolean;
+  /** Plays the part's own animation on the card. */
+  player?: SwapPlayer;
+};
+
+const ANIMATION_KEY = "cb-swap-with-animation";
+const savedAnimation = () => { try { return window.localStorage.getItem(ANIMATION_KEY) !== "0"; } catch { return true; } };
+const saveAnimation = (on: boolean) => { try { window.localStorage.setItem(ANIMATION_KEY, on ? "1" : "0"); } catch { /* not remembered */ } };
+
+/** The round Swap button (the SVG's "S" with two turning arrows). */
+export function SwapIcon({ onClick, style, className = "" }: { onClick: () => void; style?: React.CSSProperties; className?: string }) {
+  return (
+    <button type="button" className={`cb-swap-button ${className}`} style={style} title="Swap: put another head, hand… (or pose) in its place" aria-label="Swap"
+      onPointerDown={(event) => { event.stopPropagation(); event.preventDefault(); }} onMouseDown={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      onClick={(event) => { event.stopPropagation(); onClick(); }}>
+      <svg viewBox="781 54.6 29 23.2" aria-hidden="true">
+        <circle cx="795.56" cy="66.19" r="6.45" fill="#535353" />
+        <path d="M784.71,67.51c-.05-.43-.08-.88-.08-1.32,0-6.03,4.91-10.93,10.93-10.93,2.72,0,5.32,1,7.33,2.82l-.43.47c-1.9-1.71-4.34-2.65-6.9-2.65-5.67,0-10.29,4.62-10.29,10.29,0,.42.03.84.08,1.25L784.71,67.51Z" />
+        <polygon points="781.87 67.48 786.56 71.81 787.97 65.58 781.87 67.48" />
+        <path d="M795.56,77.12c-2.71,0-5.31-1-7.32-2.81l.43-.48c1.89,1.71,4.34,2.65,6.89,2.65,5.68,0,10.3-4.61,10.3-10.29,0-.41-.03-.83-.08-1.24l.64-.08c.05.44.08.88.08,1.32C806.5,72.22,801.59,77.12,795.56,77.12Z" />
+        <polygon points="809.25 64.91 804.57 60.58 803.16 66.8 809.25 64.91" />
+        <path fill="#fff" d="M793.91,67.57c.19.83.75,1.29,1.75,1.29,1.11,0,1.54-.53,1.54-1.2s-.32-1.11-1.69-1.44c-1.44-.36-2.01-.84-2.01-1.76s.66-1.69,2.08-1.69,2.1.88,2.18,1.69h-.68c-.13-.64-.54-1.13-1.53-1.13-.87,0-1.35.4-1.35,1.08s.4.92,1.57,1.21c1.83.45,2.13,1.18,2.13,1.98,0,1-.73,1.82-2.27,1.82-1.63,0-2.27-.92-2.4-1.85H793.91Z" />
+      </svg>
+    </button>
+  );
+}
+
+/** ⌘Z, ⌘⇧Z, ⌘Y (Ctrl on Windows). */
+const isUndoKey = (event: React.KeyboardEvent) => (event.metaKey || event.ctrlKey) && !event.altKey && (event.code === "KeyZ" || event.code === "KeyY");
+
+/** The part's own animation, played into a canvas over the card's picture while `on`. */
+function CardPlayer({ player, on }: { player: SwapPlayer; on: boolean }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    if (!on || !canvas.current) return;
+    const target = canvas.current;
+    let frame = 0, last = 0, raf = 0;
+    const tick = (now: number) => {
+      if (now - last >= 1000 / player.fps) { last = now; player.draw(target, frame); frame = (frame + 1) % player.length; }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [on, player]);
+  return <canvas ref={canvas} className={`cb-swap-card-play ${on ? "on" : ""}`} width={200} height={260} aria-hidden="true" />;
+}
+
+function Card({ card, onPick }: { card: SwapPanelCard; onPick: (card: SwapPanelCard) => void }) {
+  const [hover, setHover] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const off = card.disabled || Boolean(card.note) || card.current;
+  const moves = Boolean(card.player && card.player.length > 1);
+  return (
+    <div role="button" tabIndex={off ? -1 : 0} aria-disabled={off || undefined}
+      className={`cb-swap-card ${card.current ? "current" : ""} ${off && !card.current ? "off" : ""}`}
+      title={card.title || card.label} onClick={() => { if (!off) onPick(card); }}
+      onKeyDown={(event) => { if (!off && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onPick(card); } }}
+      onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
+      <span className="cb-swap-card-label">{card.label}</span>
+      <span className="cb-swap-card-face">
+        {card.thumb ? <img src={card.thumb} alt="" draggable={false} style={card.player && (hover || pinned) ? { visibility: "hidden" } : undefined} /> : <i className="cb-swap-card-wait" aria-hidden="true" />}
+        {card.player && card.thumb && <CardPlayer player={card.player} on={hover || pinned} />}
+        {card.note && <em className="cb-swap-card-note">{card.note}</em>}
+        {card.player && card.thumb && (
+          <button type="button" className={`cb-swap-card-playbutton ${pinned ? "on" : ""}`} aria-label={pinned ? "Stop" : "Play"}
+            title={moves ? (pinned ? "Stop its animation" : "Play its animation (it also plays while the pointer is on the card)") : "This part has no animation of its own"}
+            onClick={(event) => { event.stopPropagation(); setPinned((now) => !now); }}>
+            {pinned
+              ? <svg viewBox="0 0 10 10" aria-hidden="true"><rect x="2" y="2" width="2.2" height="6" /><rect x="5.8" y="2" width="2.2" height="6" /></svg>
+              : <svg viewBox="0 0 10 10" aria-hidden="true"><polygon points="3,2 8.2,5 3,8" /></svg>}
+          </button>
+        )}
+      </span>
+    </div>
+  );
+}
+
+function Cards({ cards, onPick, empty }: { cards: SwapPanelCard[]; onPick: (card: SwapPanelCard) => void; empty: string }) {
+  if (!cards.length) return <div className="cb-swap-empty">{empty}</div>;
+  return <div className="cb-swap-grid">{cards.map((card) => <Card key={card.key} card={card} onPick={onPick} />)}</div>;
+}
+
+/** "Current selection will Swap:" (the user's Swap option design): With Animation / Without Animation, Cancel / OK. */
+function SwapAsk({ onOk, onCancel }: { onOk: (animation: boolean) => void; onCancel: () => void }) {
+  const [animation, setAnimation] = useState(savedAnimation);
+  const ok = () => { saveAnimation(animation); onOk(animation); };
+  return (
+    <div className="cb-swap-dim" onPointerDown={(event) => { if (event.target === event.currentTarget) onCancel(); }}>
+      <div className="cb-swap-ask" role="alertdialog" aria-label="Swap" onKeyDown={(event) => { if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) { event.preventDefault(); ok(); } }}>
+        <div className="cb-swap-ask-title">
+          <button type="button" className="cb-swap-ask-close" aria-label="Close" title="Close (Esc)" onClick={onCancel}>
+            <svg viewBox="0 0 8 8" aria-hidden="true"><line x1="1" y1="1" x2="7" y2="7" /><line x1="7" y1="1" x2="1" y2="7" /></svg>
+          </button>
+          <span>Swap</span>
+        </div>
+        <p>Current selection will Swap:</p>
+        <div className="cb-swap-ask-options" role="radiogroup" aria-label="Current selection will Swap">
+          <label className={animation ? "on" : ""}>
+            <input type="radio" name="cb-swap-animation" checked={animation} onChange={() => setAnimation(true)} />
+            <i aria-hidden="true" /> With Animation
+          </label>
+          <label className={!animation ? "on" : ""}>
+            <input type="radio" name="cb-swap-animation" checked={!animation} onChange={() => setAnimation(false)} />
+            <i aria-hidden="true" /> Without Animation
+          </label>
+        </div>
+        <div className="cb-swap-ask-buttons">
+          <button type="button" className="cb-swap-cancel" onClick={onCancel}>Cancel</button>
+          <button type="button" className="cb-swap-ok" autoFocus onClick={ok}>OK</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function SwapPanel({ own, others, busy, what, onPick, onClose, onUndo, onRedo }: {
+  own: SwapPanelCard[]; others: SwapPanelCard[];
+  /** Still looking (files loading): said in the empty sections. */
+  busy: boolean;
+  /** What the character's own section would list, for its empty message ("No other poses of this character"). */
+  what: string;
+  /** `animation`: With Animation (the part plays its own animation) or Without (it holds its first drawing). */
+  onPick: (card: SwapPanelCard, animation: boolean) => void;
+  onClose: () => void;
+  /** ⌘Z / ⌘⇧Z (⌘Y) typed while the search box has the caret: the editor's Undo / Redo (a swap is undone with the panel still open). */
+  onUndo?: () => void;
+  onRedo?: () => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [asking, setAsking] = useState<SwapPanelCard | null>(null);
+  useEscClose(true, () => (asking ? setAsking(null) : onClose()));
+  const match = useMemo(() => {
+    const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return (card: SwapPanelCard) => words.every((word) => `${card.label} ${card.title || ""}`.toLowerCase().includes(word));
+  }, [search]);
+  const pick = (card: SwapPanelCard) => setAsking(card);
+  const panel = useRef<HTMLDivElement>(null);
+  // A press outside the panel (the stage, the timeline…) leaves it open: it closes with the back arrow or Esc, as the design has no other way.
+  useEffect(() => { panel.current?.querySelector<HTMLInputElement>(".cb-swap-search input")?.focus({ preventScroll: true }); }, []);
+  if (typeof document === "undefined") return null;
+  return createPortal(
+    <div ref={panel} className="cb-swap-panel" role="dialog" aria-label="Swap" data-drag-box onPointerDown={(event) => event.stopPropagation()}
+      // Keys typed here stay here (letters go to the search), except Undo / Redo, which go on to the editor.
+      onKeyDown={(event) => { if (!isUndoKey(event)) event.stopPropagation(); }}>
+      <div className="cb-swap-top" data-drag-handle>
+        <button type="button" className="cb-swap-back" title="Back (Esc)" aria-label="Back" onClick={onClose}>
+          <svg viewBox="0 0 24 10" aria-hidden="true"><line x1="3.6" y1="5" x2="21" y2="5" stroke="#b6b5b5" strokeWidth="1" /><polygon points="5.6 9.2 6.3 8.4 2.6 5 6.3 1.6 5.6 0.8 1.2 5" fill="#b6b5b5" /></svg>
+        </button>
+        <label className="cb-swap-search">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6.6" cy="6.6" r="5" fill="none" stroke="#b6b5b5" strokeWidth="1.8" /><path d="M10.4 10.4l4 4" stroke="#b6b5b5" strokeWidth="2.4" strokeLinecap="round" /></svg>
+          <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search your part here" aria-label="Search your part here"
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && search) { event.stopPropagation(); event.nativeEvent.stopImmediatePropagation(); setSearch(""); }
+              // The editor leaves keys typed into a text box alone: Undo / Redo are handed to it from here.
+              if (isUndoKey(event)) { event.preventDefault(); event.stopPropagation(); if (event.shiftKey || event.code === "KeyY") onRedo?.(); else onUndo?.(); }
+            }} />
+        </label>
+      </div>
+      <div className="cb-swap-section cb-swap-own">
+        <Cards cards={own.filter(match)} onPick={pick} empty={busy ? "Looking…" : search ? "Nothing matches the search" : `No other ${what}`} />
+      </div>
+      <div className="cb-swap-divider" data-drag-handle><span>From other Characters</span><i /></div>
+      <div className="cb-swap-section cb-swap-others">
+        <Cards cards={others.filter(match)} onPick={pick} empty={busy ? "Looking in the other characters…" : search ? "Nothing matches the search" : "No other characters in My characters"} />
+      </div>
+      {asking && <SwapAsk onCancel={() => setAsking(null)} onOk={(animation) => { const card = asking; setAsking(null); onPick(card, animation); }} />}
+    </div>,
+    document.body,
+  );
+}

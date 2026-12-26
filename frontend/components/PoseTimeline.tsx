@@ -43,7 +43,7 @@ const ToolSvg = ({ d, children }: { d?: string; children?: React.ReactNode }) =>
 function PoseTimelineView(props: Props) {
   const { crumbs, layerTitles, symbol, frame, playing, layerEdit, onLayerEdit, onDuplicateLayers, onListLibrary, onAddSymbol, onAddPicture, onUploadPicture, onNotice,
     editable, keyValues, pickedProp, pickedProps, pickedLayers, onPickLayers, onFrameOp, canPaste, shapeTweens, onSelectLayer, onSelectKey, onSetValue, onSeek, onPlay,
-    onCrumb, onStepInto, onSetEase, onPreviewEase, onSetKeys, onCopyKey } = props;
+    onCrumb, onStepInto, onSetEase, onPreviewEase, onSetKeys, onCopyKey, onEmptyPress } = props;
   const [head, changeHead] = useTimelineHead();
   const [closed, setClosed] = useState<Set<number>>(new Set());
   const [frameSel, setFrameSel] = useState<FrameSelection>(null);
@@ -344,6 +344,7 @@ function PoseTimelineView(props: Props) {
         layerTools={layerTools}
         labelFps={symbol.fps || FPS}
         pose={pose}
+        onEmptyPress={onEmptyPress}
       />
       {libMenu && onAddSymbol && (
         <>

@@ -36,6 +36,7 @@ import type { PlaybackClock } from "@/lib/playbackClock";
 import { FramePool, type FrameView } from "@/lib/scene/framePool";
 import { sceneFps } from "@/lib/frameRate";
 import type { DrawAnchor, DrawPath } from "@/types";
+import { SwapIcon } from "./SwapPanel";
 
 /** A pose open in place (Stage C4d-3): its editor paints it into the scene engine's canvas, where the character stands in the stack. */
 export type PosePainter = { objectId: string; paint: (ctx: CanvasRenderingContext2D, boxToCanvas: DOMMatrix) => void };
@@ -167,6 +168,8 @@ type Props = {
   onDistributeParts?: (mode: "animated" | "still") => void;
   /** Right-click › Auto rig: names the parts of the character's pose. */
   onAutoRig?: (id: string) => void;
+  /** Swap (Swap.svg): the round button beside a picked character's box opens the Swap panel for it (another pose, another character). */
+  onSwapCharacter?: (id: string) => void;
   /** Inside the selected character with no part selected (Illustrator's isolation mode). */
   characterIsolated?: boolean;
   /** Shift+click a part inside a character: add it to the selection or take it out. */
@@ -400,7 +403,7 @@ export type CharacterPartsAccess = {
   cbPartSymbolName?: (key: string) => string;
 };
 
-export default function StageCanvas({ data, width, height, selectedObjectId, selectedObjectIds, onSelectionChange, onMoveMany, onDuplicateMoved, onCopyDrawings, toolMode = "transform", penMode = null, penStyle = { strokeColor: "#000000", strokeWidth: 1 }, penShape, onPenMode, onPenCreate, onPenEdit, onRectCorners, directSelect = false, editingText = null, onCreateText, onExpand, onDrawnRig, onEditText, onTextInput, onTextEditEnd, textSizeRef, transparencyGrid = false, clipToStage = false, isPlaying, playhead, onSelect, onMove, onTransform, onTransformMany, enteredObjectGroup = null, onEnterObjectGroup, onObjectGroupStepOut, onSetGroupPivot, activeCharacterPart = null, onMoveCharacterPart, onTransformCharacterPart: onTransformCharacterPartProp, onSetCharacterPartPivot, onActiveCharacterPart, onCharacterPartDoubleClick, characterPartEntered = false, frameAccessRef, engineFitRef, colourFrameAccessRef, partsAccessRef, rotateTool = false, transformPointTool = null, onTransformPointDialog, onCutPath, onCutMiss, onErase = null, transformAccessRef, viewCenterRef, layerGeometryRef, blockDoubleClick = false, symbolView = null, onSymbolDoubleClick, onSymbolDragStart, onSymbolBoxSelect, canEnterSymbol, onSymbolHandleStart, onSymbolDeselect, onSymbolContext, onSymbolPivotReset, symbolBox, onEnterSymbol, characterIsolated = false, onDistributeParts, onAutoRig, onTogglePartSelection, onPartsInBox, onIsolationEmptyClick, onIsolationStepOut, onTransformCharacterParts, selectionBox: boxTool = true, colorPickActive = false, colorPickCursor = "pick", onColorPick, onCharacterPartsReady, renderMode = false, renderSeekRevision = 0, zoom = 1, onZoomChange, onFitScaleChange, viewResetRevision = 0, viewStorageKey, viewApiRef, onionSkin = null, posePainter = null, engineRedrawRef, playClock, engineCoversRef, sceneSeconds }: Props) {
+export default function StageCanvas({ data, width, height, selectedObjectId, selectedObjectIds, onSelectionChange, onMoveMany, onDuplicateMoved, onCopyDrawings, toolMode = "transform", penMode = null, penStyle = { strokeColor: "#000000", strokeWidth: 1 }, penShape, onPenMode, onPenCreate, onPenEdit, onRectCorners, directSelect = false, editingText = null, onCreateText, onExpand, onDrawnRig, onEditText, onTextInput, onTextEditEnd, textSizeRef, transparencyGrid = false, clipToStage = false, isPlaying, playhead, onSelect, onMove, onTransform, onTransformMany, enteredObjectGroup = null, onEnterObjectGroup, onObjectGroupStepOut, onSetGroupPivot, activeCharacterPart = null, onMoveCharacterPart, onTransformCharacterPart: onTransformCharacterPartProp, onSetCharacterPartPivot, onActiveCharacterPart, onCharacterPartDoubleClick, characterPartEntered = false, frameAccessRef, engineFitRef, colourFrameAccessRef, partsAccessRef, rotateTool = false, transformPointTool = null, onTransformPointDialog, onCutPath, onCutMiss, onErase = null, transformAccessRef, viewCenterRef, layerGeometryRef, blockDoubleClick = false, symbolView = null, onSymbolDoubleClick, onSymbolDragStart, onSymbolBoxSelect, canEnterSymbol, onSymbolHandleStart, onSymbolDeselect, onSymbolContext, onSymbolPivotReset, symbolBox, onEnterSymbol, characterIsolated = false, onDistributeParts, onAutoRig, onSwapCharacter, onTogglePartSelection, onPartsInBox, onIsolationEmptyClick, onIsolationStepOut, onTransformCharacterParts, selectionBox: boxTool = true, colorPickActive = false, colorPickCursor = "pick", onColorPick, onCharacterPartsReady, renderMode = false, renderSeekRevision = 0, zoom = 1, onZoomChange, onFitScaleChange, viewResetRevision = 0, viewStorageKey, viewApiRef, onionSkin = null, posePainter = null, engineRedrawRef, playClock, engineCoversRef, sceneSeconds }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const frameRefs = useRef<Map<string, HTMLIFrameElement>>(new Map());
   // Characters drawn natively (those with edits from the native editor): the canvas that stands in for the player's, and whether it is showing yet.
@@ -4375,13 +4378,16 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     const insetStyle = geometryInset != null && object.type !== "character" ? { inset: `${geometryInset - hair / 2 / zoomY}px ${geometryInset - hair / 2 / zoomX}px` } : {};
     // Several selected: a drawn path shows only its blue trace inside the one selection box (Illustrator), no box of its own.
     if (selectedIds.length > 1 && object.type === "drawing") return null;
+    // Swap: one picked character, beside its box's right edge.
+    const swapButton = onSwapCharacter && object.type === "character" && selectedIds.length === 1 && !object.locked
+      ? <SwapIcon className="cb-swap-on-box" onClick={() => onSwapCharacter(object.id)} /> : null;
     if (!pivotOnly && ((toolMode !== "transform" && toolMode !== "scale") || selectedIds.length > 1)) {
       // Selection tool (V) / multi-selection: Animate's thin blue box hugging the artwork.
       return (
         <div
           className={`cb-selection-outline ${object.type === "character" ? "cb-transform-box-character" : ""}`}
-          style={{ ...(characterBoxStyle || {}), ...insetStyle, borderWidth: lineWidths }}
-        />
+          style={{ ...(characterBoxStyle || {}), ...insetStyle, borderWidth: lineWidths, ["--whole-control-zoom" as string]: String(Math.sqrt(zoomX * zoomY)) }}
+        >{swapButton}</div>
       );
     }
     const boxStyle = {
@@ -4447,6 +4453,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
           title="Registration point: rotation and Option-scaling happen around it. Drag to move, double-click to re-centre."
           aria-label="Registration point"
         />
+        {swapButton}
       </div>
     );
   };

@@ -373,6 +373,8 @@ export type EditorObject = {
   /** Where in its own animation the layer starts playing (ms): a piece split off by dragging
    *  frames to another layer keeps showing the animation those frames showed. */
   sourceOffsetMs?: number;
+  /** Swap's "Without Animation": the pose holds the drawing it starts on (where sourceOffsetMs puts it) and does not play. */
+  sourceStill?: boolean;
   /** Explicit motion range created only by the Create Motion command. */
   manualMotionRange?: ManualMotionRange | null;
   /** Timeline rows only (lib/layerRows timelineRows): where a layer's keyframes start (one per object on it), and which are blank (Stage C3c). */

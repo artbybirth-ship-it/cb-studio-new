@@ -31,30 +31,34 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   }
 
   const response = await fetch(url, { ...init, headers, cache: "no-store" });
-  const contentType = response.headers.get("content-type") || "";
-
-  if (!response.ok) {
-    let detail = `Request failed (${response.status} ${response.statusText})`;
-    try {
-      if (contentType.includes("application/json")) {
-        const payload = await response.json();
-        detail = payload?.detail || payload?.error || payload?.message || detail;
-      } else {
-        const text = (await response.text()).trim();
-        // Never dump a full Next/Django HTML error page into the dashboard.
-        if (text && !text.startsWith("<!DOCTYPE") && !text.startsWith("<html")) {
-          detail = text.slice(0, 400);
-        }
-      }
-    } catch {
-      // Keep the concise status message.
-    }
-    throw new Error(detail);
-  }
-
+  if (!response.ok) throw await failureOf(response);
   if (response.status === 204) return undefined as T;
   return response.json();
 }
+
+/** The error a failed request reports: the server's own message when it gave one. */
+async function failureOf(response: Response): Promise<Error> {
+  const contentType = response.headers.get("content-type") || "";
+  let detail = `Request failed (${response.status} ${response.statusText})`;
+  try {
+    if (contentType.includes("application/json")) {
+      const payload = await response.json();
+      detail = payload?.detail || payload?.error || payload?.message || detail;
+    } else {
+      const text = (await response.text()).trim();
+      // Never dump a full Next/Django HTML error page into the dashboard.
+      if (text && !text.startsWith("<!DOCTYPE") && !text.startsWith("<html")) {
+        detail = text.slice(0, 400);
+      }
+    }
+  } catch {
+    // Keep the concise status message.
+  }
+  return new Error(detail);
+}
+
+/** What a .cb uses that this computer / server doesn't have (lib/server/cbBundle.ts). */
+export type ProjectFileMissing = { name: string; what: "character" | "file"; path: string };
 
 export const api = {
   listProjects: () => request<Project[]>(`${API}/projects`),
@@ -140,6 +144,22 @@ export const api = {
   },
   deleteMediaLibraryPackage: (type: MediaLibraryType, packageId: string) =>
     request<void>(`${API}/assets/media-library?type=${encodeURIComponent(type)}&packageId=${encodeURIComponent(packageId)}`, { method: "DELETE" }),
+  /** Save: the .cb file for a project file, with every character package and media file it uses packed in. */
+  packProjectFile: async (projectFile: unknown) => {
+    const form = new FormData();
+    form.append("project", new Blob([JSON.stringify(projectFile)], { type: "application/json" }), "project.json");
+    const response = await fetch(`${API}/project-files/pack`, { method: "POST", body: form, cache: "no-store" });
+    if (!response.ok) throw await failureOf(response);
+    let missing: ProjectFileMissing[] = [];
+    try { missing = JSON.parse(decodeURIComponent(response.headers.get("X-CB-Missing") || "%5B%5D")); } catch { /* none reported */ }
+    return { data: await response.blob(), missing };
+  },
+  /** Open: puts a .cb file's missing characters and media in place; gives back its project file. */
+  unpackProjectFile: (file: Blob, name = "project.cb") => {
+    const form = new FormData();
+    form.append("file", file, name);
+    return request<{ file: unknown; installed: string[]; missing: ProjectFileMissing[] }>(`${API}/project-files/unpack`, { method: "POST", body: form });
+  },
   getAdminSession: () => request<{ authenticated: boolean }>(`${API}/admin/session`),
   adminLogin: (loginId: string, password: string) =>
     request<{ authenticated: boolean }>(`${API}/admin/session`, { method: "POST", body: JSON.stringify({ loginId, password }) }),

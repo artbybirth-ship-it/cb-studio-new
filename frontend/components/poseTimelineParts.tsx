@@ -67,6 +67,8 @@ export type PoseTimelineProps = {
   onUploadPicture?: (file: File, above: number | null) => void;
   onLayerEdit: (change: (edit: SymbolLayerEdit) => SymbolLayerEdit | null) => void;
   onNotice?: (text: string) => void;
+  /** A click on the panel's empty space: the part picked on the stage is let go. */
+  onEmptyPress?: () => void;
   /** This symbol's edited eases, by "<layer index>:<keyframe>". */
   eases?: Record<string, SymbolEaseEdit>;
   /** This symbol's moved and added keyframes, by layer index. */

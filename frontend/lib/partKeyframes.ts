@@ -149,6 +149,7 @@ export const upsertPartKeyframe = (
 };
 
 export const resolveSourceSeekMs = (object: EditorObject, timeSeconds: number) => {
+  if (object.sourceStill) return Math.max(0, Number(object.sourceOffsetMs || 0));
   const layerStart = Math.max(0, Number(object.startTime || 0));
   const localTime = Math.max(0, timeSeconds - layerStart);
   const clips = [...(object.sourceAnimationClips || [])].sort((a, b) => a.start - b.start);

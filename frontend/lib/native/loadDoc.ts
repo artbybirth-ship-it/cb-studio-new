@@ -10,6 +10,8 @@ import { FIXES_FILE, fixDocument, parseFixes } from "./fixes";
 export type NativeLoaded = { doc: FlaDocument; renderer: NativeRenderer };
 
 const cache = new Map<string, Promise<NativeLoaded>>();
+/** Each loaded file's stamp (its size and date, the reading code and its fixes): what a kept document is matched by. */
+const stamps = new Map<string, string>();
 
 export async function loadNativeFromBlob(blob: Blob, name: string, onProgress?: (fraction: number) => void): Promise<NativeLoaded> {
   return loadedFrom(await readFla(blob, name, onProgress));
@@ -89,6 +91,15 @@ async function fixesTextOf(flaUrl: string): Promise<string> {
 }
 const hashOf = (text: string) => { let h = 2166136261; for (let i = 0; i < text.length; i += 1) h = Math.imul(h ^ text.charCodeAt(i), 16777619); return (h >>> 0).toString(36); };
 
+/**
+ * The stamp of a loaded file ("" when its server gave no size and date): anything worked out from the file alone (Swap's measures,
+ * lib/swapParts) can be kept under it and trusted while the stamp is the same.
+ */
+export async function docStampOf(url: string): Promise<string> {
+  await cache.get(url)?.catch(() => null);
+  return stamps.get(url) || "";
+}
+
 /** After a character's fixes changed: the next load reads the .fla again (the kept document had the old ones). */
 export async function forgetKeptDoc(url: string): Promise<void> {
   const db = await keptDocs();
@@ -129,6 +140,7 @@ export function loadNativeDoc(url: string, onProgress?: (fraction: number) => vo
       // The same file (size and date) read by the same code, with the same fixes: the kept document.
       const size = response.headers.get("content-length"), date = response.headers.get("last-modified") || response.headers.get("etag");
       const key = size && date ? `${FLA_READER_STAMP}|${size}|${date}|${hashOf(fixesText || "")}` : "";
+      if (key) stamps.set(url, key);
       const kept = key ? await keptDoc(url, key) : null;
       if (kept) {
         response.body?.cancel().catch(() => undefined);

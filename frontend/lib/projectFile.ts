@@ -1,13 +1,16 @@
-import { api } from "@/lib/api";
+import { api, type ProjectFileMissing } from "@/lib/api";
 import { cleanFps } from "@/lib/frameRate";
 import { desktopBridge, desktopFileOf, desktopProjectOf, forgetDesktopFile, rememberDesktopFile, type DesktopOpenedFile } from "@/lib/desktopFiles";
 import type { EditorData, Project, Scene } from "@/types";
 
-// ".cb" project files: the project's scenes, layers and settings as JSON. Characters and media
-// are referenced by their library/media URLs, so a .cb opens on an install that still has them.
+// ".cb" project files carry everything the project shows, like an Animate .fla: a ZIP with the
+// project's scenes, layers and settings (project.json) and every character package (all its poses)
+// and media file it uses. The server packs and unpacks them (lib/server/cbBundle.ts, Django
+// projects/project_files.py); opening one on another computer adds its characters to that
+// computer's library. Version 1 files are plain JSON with only the project: they still open.
 
 export const CB_FILE_FORMAT = "cb-studio-project";
-export const CB_FILE_VERSION = 1;
+export const CB_FILE_VERSION = 2;
 
 export type CbProjectFile = {
   format: typeof CB_FILE_FORMAT;
@@ -20,7 +23,7 @@ export type CbProjectFile = {
 
 const CB_TYPES = [{ description: "CB Studio project", accept: { "application/x-cb-studio": [".cb"] } }];
 
-type WritableHandle = { name: string; createWritable: () => Promise<{ write: (data: string) => Promise<void>; close: () => Promise<void> }> };
+type WritableHandle = { name: string; createWritable: () => Promise<{ write: (data: Blob) => Promise<void>; close: () => Promise<void> }> };
 type ReadableHandle = { name: string; getFile: () => Promise<File> };
 type PickerWindow = Window & {
   showSaveFilePicker?: (options: unknown) => Promise<WritableHandle>;
@@ -52,20 +55,59 @@ export const parseProjectFile = (text: string): CbProjectFile => {
   return data as CbProjectFile;
 };
 
+/** "Rudra (character), bg.png" for a notice: what a project uses that isn't here. */
+const missingList = (missing: ProjectFileMissing[]) => {
+  const names = [...new Set(missing.map((item) => item.what === "character" ? `${item.name} (character)` : item.path.split("/").pop() || item.path))];
+  return names.length > 4 ? `${names.slice(0, 4).join(", ")} and ${names.length - 4} more` : names.join(", ");
+};
+
+// A notice for the editor to show once the opened project's page is up (lib/projectFile → EditorShell).
+const OPEN_NOTICE_KEY = "cb-open-notice:";
+type OpenNotice = { text: string; kind: "info" | "error" };
+function rememberOpenNotice(projectId: string, installed: string[], missing: ProjectFileMissing[]) {
+  const notice: OpenNotice | null = missing.length
+    ? { kind: "error", text: `This project file doesn't have everything it uses, so some layers are empty: ${missingList(missing)}. Open the .cb on the computer it was made on and save it again.` }
+    : installed.length ? { kind: "info", text: `Added to your library from the project file: ${installed.join(", ")}` } : null;
+  if (!notice) return;
+  try { window.sessionStorage.setItem(OPEN_NOTICE_KEY + projectId, JSON.stringify(notice)); } catch { /* storage off: no notice */ }
+}
+export function takeOpenNotice(projectId: string): OpenNotice | null {
+  try {
+    const raw = window.sessionStorage.getItem(OPEN_NOTICE_KEY + projectId);
+    if (!raw) return null;
+    window.sessionStorage.removeItem(OPEN_NOTICE_KEY + projectId);
+    return JSON.parse(raw) as OpenNotice;
+  } catch { return null; }
+}
+
+/** A .cb file's contents (a ZIP, or a version 1 JSON file): its missing characters and media are put
+ *  in place on this computer / server, and its project file comes back. */
+async function unpackProjectFile(data: Blob, name: string): Promise<{ file: CbProjectFile; installed: string[]; missing: ProjectFileMissing[] }> {
+  const head = new Uint8Array(await data.slice(0, 4).arrayBuffer());
+  const zip = head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x03 && head[3] === 0x04;
+  // A JSON file is checked here first, so a file that isn't a project never reaches the server.
+  if (!zip) parseProjectFile(await data.text());
+  const result = await api.unpackProjectFile(data, name);
+  return { file: parseProjectFile(JSON.stringify(result.file)), installed: result.installed || [], missing: result.missing || [] };
+}
+
 const fileNameFor = (title: string) => `${(title || "Untitled Project").replace(/[\\/:*?"<>|]+/g, " ").trim() || "Untitled Project"}.cb`;
 
+type SaveResult = { status: "saved" | "downloaded" | "cancelled"; name: string; missing: ProjectFileMissing[] };
+
 /**
- * Write the project to a .cb file. Chrome, Edge and the desktop app show the system "Save as"
- * window (first time, or with saveAs); other browsers download the file instead.
+ * Write the project to a .cb file, with its characters and media packed in. Chrome, Edge and the
+ * desktop app show the system "Save as" window (first time, or with saveAs); other browsers
+ * download the file instead. missing: what the project uses that isn't on this computer.
  */
-export async function saveProjectFile(projectId: string, file: CbProjectFile, saveAs = false): Promise<{ status: "saved" | "downloaded" | "cancelled"; name: string }> {
-  const text = JSON.stringify(file, null, 2);
+export async function saveProjectFile(projectId: string, file: CbProjectFile, saveAs = false): Promise<SaveResult> {
   // Desktop app, a project opened from a .cb in Finder: Save writes that file again.
   const bridge = desktopBridge();
   const desktopPath = saveAs ? null : desktopFileOf(projectId);
   if (bridge && desktopPath) {
-    const written = await bridge.writeProjectFile(desktopPath, text);
-    return { status: "saved", name: written.name };
+    const { data, missing } = await api.packProjectFile(file);
+    const written = await bridge.writeProjectFile(desktopPath, new Uint8Array(await data.arrayBuffer()));
+    return { status: "saved", name: written.name, missing };
   }
   const picker = (window as PickerWindow).showSaveFilePicker;
   if (picker) {
@@ -74,28 +116,36 @@ export async function saveProjectFile(projectId: string, file: CbProjectFile, sa
       try {
         handle = await picker({ suggestedName: fileNameFor(file.project.title), types: CB_TYPES });
       } catch (cause) {
-        if (cause instanceof DOMException && cause.name === "AbortError") return { status: "cancelled", name: "" };
+        if (cause instanceof DOMException && cause.name === "AbortError") return { status: "cancelled", name: "", missing: [] };
         throw cause;
       }
     }
+    // Packed after the place is picked, before anything is written: a failed pack leaves the old file.
+    const { data, missing } = await api.packProjectFile(file);
     const writable = await handle.createWritable();
-    await writable.write(text);
+    await writable.write(data);
     await writable.close();
     fileHandles.set(projectId, handle);
     forgetDesktopFile(projectId);
-    return { status: "saved", name: handle.name };
+    return { status: "saved", name: handle.name, missing };
   }
-  const url = URL.createObjectURL(new Blob([text], { type: "application/x-cb-studio" }));
+  const { data, missing } = await api.packProjectFile(file);
+  const url = URL.createObjectURL(new Blob([data], { type: "application/x-cb-studio" }));
   const link = Object.assign(document.createElement("a"), { href: url, download: fileNameFor(file.project.title) });
   document.body.appendChild(link);
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 2000);
-  return { status: "downloaded", name: link.download };
+  return { status: "downloaded", name: link.download, missing };
 }
 
+/** The notice for a save that couldn't pack everything (the project uses what isn't here). */
+export const saveMissingNotice = (missing: ProjectFileMissing[]) =>
+  missing.length ? `Saved, but these aren't on this computer, so the file doesn't have them: ${missingList(missing)}` : "";
+
 /** Let the user pick a .cb file. Returns null when they cancel. */
-export async function pickProjectFile(): Promise<{ file: CbProjectFile; handle?: WritableHandle } | null> {
+type PickedProjectFile = { file: CbProjectFile; installed: string[]; missing: ProjectFileMissing[]; handle?: WritableHandle };
+export async function pickProjectFile(): Promise<PickedProjectFile | null> {
   const picker = (window as PickerWindow).showOpenFilePicker;
   if (picker) {
     let handles: Array<ReadableHandle & WritableHandle>;
@@ -106,7 +156,9 @@ export async function pickProjectFile(): Promise<{ file: CbProjectFile; handle?:
       throw cause;
     }
     const picked = handles[0];
-    return picked ? { file: parseProjectFile(await (await picked.getFile()).text()), handle: picked } : null;
+    if (!picked) return null;
+    const chosen = await picked.getFile();
+    return { ...await unpackProjectFile(chosen, chosen.name), handle: picked };
   }
   const chosen = await new Promise<File | null>((resolve) => {
     const input = Object.assign(document.createElement("input"), { type: "file", accept: ".cb" });
@@ -114,7 +166,7 @@ export async function pickProjectFile(): Promise<{ file: CbProjectFile; handle?:
     input.addEventListener("cancel", () => resolve(null), { once: true });
     input.click();
   });
-  return chosen ? { file: parseProjectFile(await chosen.text()) } : null;
+  return chosen ? unpackProjectFile(chosen, chosen.name) : null;
 }
 
 /**
@@ -127,6 +179,7 @@ export async function openProjectFileAsNew(beforeCreate?: () => Promise<void>): 
   await beforeCreate?.();
   const createdId = await createProjectFromFile(picked.file);
   if (picked.handle) rememberProjectFile(createdId, picked.handle);
+  rememberOpenNotice(createdId, picked.installed, picked.missing);
   return createdId;
 }
 
@@ -147,18 +200,22 @@ async function createProjectFromFile(file: CbProjectFile): Promise<string> {
  * beforeCreate runs first (the open editor saves its last changes). Returns the project id.
  */
 export async function openDesktopProjectFile(opened: DesktopOpenedFile, beforeCreate?: () => Promise<void>): Promise<string> {
-  if (opened.error || opened.text == null) throw new Error(opened.error || `Could not read ${opened.name}`);
+  if (opened.error || (opened.bytes == null && opened.text == null)) throw new Error(opened.error || `Could not read ${opened.name}`);
   const known = desktopProjectOf(opened.path);
   if (known) {
     try { await api.getProject(known); return known; } catch { forgetDesktopFile(known); }
   }
-  let file: CbProjectFile;
-  try { file = parseProjectFile(opened.text); } catch (cause) {
+  let unpacked: Awaited<ReturnType<typeof unpackProjectFile>>;
+  try {
+    const data = opened.bytes != null ? new Blob([new Uint8Array(opened.bytes)]) : new Blob([opened.text ?? ""], { type: "application/json" });
+    unpacked = await unpackProjectFile(data, opened.name);
+  } catch (cause) {
     throw new Error(`${opened.name}: ${cause instanceof Error ? cause.message : "not a CB Studio project file."}`);
   }
   await beforeCreate?.();
-  const createdId = await createProjectFromFile(file);
+  const createdId = await createProjectFromFile(unpacked.file);
   rememberDesktopFile(createdId, opened.path);
+  rememberOpenNotice(createdId, unpacked.installed, unpacked.missing);
   return createdId;
 }
 

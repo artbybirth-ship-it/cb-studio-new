@@ -4668,3 +4668,86 @@ button.cb-rig-pill.cb-rig-exit{position:absolute;right:18px;top:14px}
 .cb-spell-list button:hover,.cb-spell-list button[aria-selected=true]{background:#2f6fde}
 .cb-spell-list .cb-spell-add{margin-top:2px;color:#c8c8c8;font-size:12px}
 .cb-spell-head,.cb-spell-none{padding:3px 12px 1px;color:#a8a8a8;font-size:11px}
+
+/* Swap ("Swap.svg", 26 Dec 2026; 1 SVG unit = 0.9px, as the user's screenshots show it): the round Swap button beside a picked part or
+   character, the 610 × 624 panel (#535353, #c7c7c7 edge, soft black shadow), the back arrow and search pills (#3a3a3a), rows of five
+   100 × 130 white cards with grey names above, "From other Characters" over a black rule, and the small "Swap" question (#262626 title,
+   dark Cancel, blue #0567df OK). */
+.cb-swap-button{position:absolute;display:grid;place-items:center;width:36px;height:30px;padding:0;border:0;background:none;cursor:pointer;pointer-events:auto;z-index:60;touch-action:none}
+.cb-swap-button svg{display:block;width:100%;height:100%;fill:#000;filter:drop-shadow(0 0 1.5px rgba(255,255,255,.9))}
+.cb-swap-button:hover svg circle{fill:#3a3a3a}
+.cb-swap-button:focus-visible{outline:2px solid #0567df;outline-offset:1px;border-radius:50%}
+/* On the scene's character box: beside its right edge, the same size at any zoom. */
+.cb-swap-button.cb-swap-on-box{left:100%;top:50%;width:calc(36px / var(--whole-control-zoom,1));height:calc(30px / var(--whole-control-zoom,1));margin-left:calc(16px / var(--whole-control-zoom,1));transform:translateY(-50%)}
+
+.cb-swap-panel{position:fixed;top:142px;right:max(8px,min(208px,calc(100vw - 618px)));z-index:1400;box-sizing:border-box;width:610px;height:624px;max-height:calc(100vh - 150px);border:1px solid #c7c7c7;border-radius:21px;background:#535353;box-shadow:0 0 10px rgba(0,0,0,.75);color:#acacab;font-family:system-ui,sans-serif;overflow:hidden;user-select:none}
+.cb-swap-top{position:absolute;left:0;right:0;top:0;box-sizing:border-box;height:78px;padding:8.5px 0 0 35px;display:flex;align-items:center;gap:18px}
+.cb-swap-back{display:grid;place-items:center;width:39px;height:22px;padding:0;border:0;border-radius:11px;background:#3a3a3a;cursor:pointer}
+.cb-swap-back svg{display:block;width:21px;height:9px}
+.cb-swap-back:hover{background:#2f2f2f}
+.cb-swap-search{display:flex;align-items:center;gap:10px;box-sizing:border-box;width:310px;height:32.5px;padding:0 14px 0 13px;border-radius:16.3px;background:#3a3a3a;cursor:text}
+.cb-swap-search svg{flex:0 0 auto;width:13px;height:13px}
+.cb-swap-search input{flex:1 1 auto;min-width:0;height:100%;padding:0;border:0;outline:none;background:transparent;color:#e6e6e6;font:400 13.5px system-ui,sans-serif}
+.cb-swap-search input::placeholder{color:#7f7f7e}
+.cb-swap-section{position:absolute;left:0;right:10px;padding:0 0 0 28px;overflow-x:hidden;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#3a3a3a transparent}
+.cb-swap-section::-webkit-scrollbar{width:10px}
+.cb-swap-section::-webkit-scrollbar-track{background:transparent}
+.cb-swap-section::-webkit-scrollbar-thumb{border-radius:5px;background:#3a3a3a}
+.cb-swap-own{top:78px;height:316px}
+.cb-swap-others{top:440px;bottom:26px}
+.cb-swap-grid{display:grid;grid-template-columns:repeat(5,100px);column-gap:13.2px;row-gap:8px;padding:0 0 8px}
+.cb-swap-card{display:flex;flex-direction:column;align-items:center;gap:4px;width:100px;margin:0;padding:0;border:0;background:none;color:#acacab;cursor:pointer;font:400 12px/1.2 system-ui,sans-serif}
+.cb-swap-card-label{width:100%;overflow:hidden;text-align:center;text-overflow:ellipsis;white-space:nowrap}
+.cb-swap-card-face{position:relative;box-sizing:border-box;display:grid;place-items:center;width:100px;height:130px;border-radius:5px;background:#fff;overflow:hidden;transition:box-shadow .12s}
+.cb-swap-card-face img{display:block;max-width:100%;max-height:100%;object-fit:contain;pointer-events:none}
+.cb-swap-card:hover:not([aria-disabled]) .cb-swap-card-face{box-shadow:0 0 0 2px #0567df}
+.cb-swap-card:hover:not([aria-disabled]) .cb-swap-card-label{color:#e2e2e2}
+.cb-swap-card:focus-visible{outline:none}
+.cb-swap-card:focus-visible .cb-swap-card-face{box-shadow:0 0 0 2px #fff}
+.cb-swap-card[aria-disabled]{cursor:default}
+.cb-swap-card.off .cb-swap-card-face img{opacity:.45}
+.cb-swap-card.current .cb-swap-card-face{box-shadow:0 0 0 2px #0567df}
+.cb-swap-card-note{position:absolute;left:0;right:0;bottom:0;padding:4px 2px;background:rgba(58,58,58,.82);color:#e6e6e6;font:400 10.5px/1.2 system-ui,sans-serif;font-style:normal;text-align:center}
+.cb-swap-card-wait{width:22px;height:22px;border:2px solid #d8d8d8;border-top-color:#8a8a8a;border-radius:50%;animation:cb-swap-spin .8s linear infinite}
+@keyframes cb-swap-spin{to{transform:rotate(360deg)}}
+.cb-swap-empty{padding:18px 0 0;color:#9a9a99;font:400 13px/1.4 system-ui,sans-serif}
+.cb-swap-divider{position:absolute;left:28px;right:29px;top:400px;display:flex;align-items:center;gap:14px;color:#acacab;font:400 15px/1 system-ui,sans-serif;white-space:nowrap}
+.cb-swap-divider i{flex:1 1 auto;height:1px;background:#171717}
+.cb-swap-dim{position:absolute;inset:0;display:grid;place-items:center;background:rgba(30,30,30,.45)}
+/* "Current selection will Swap:" (the user's Swap option.svg, at its own size: 187.6 × 147.7) */
+.cb-swap-ask{position:relative;box-sizing:border-box;width:187.6px;height:147.7px;border-radius:17px;background:#606060;box-shadow:0 0 20px rgba(0,0,0,.5);overflow:hidden;color:#fff;font-family:system-ui,sans-serif}
+.cb-swap-ask-title{position:absolute;left:0;top:0;right:0;height:30.7px;background:#444343;font:400 13px/30.7px system-ui,sans-serif;text-align:center}
+.cb-swap-ask-close{position:absolute;left:14.8px;top:7.7px;display:grid;place-items:center;width:14px;height:14px;padding:0;border:0;background:none;cursor:pointer}
+.cb-swap-ask-close svg{display:block;width:7px;height:7px;stroke:#9d9d9e;stroke-width:1.1}
+.cb-swap-ask-close:hover svg{stroke:#fff}
+.cb-swap-ask p{position:absolute;left:19px;top:39.6px;margin:0;font:400 9.8px/12px system-ui,sans-serif;white-space:nowrap}
+.cb-swap-ask-options{position:absolute;left:18.3px;top:60px;display:grid;row-gap:12.6px}
+.cb-swap-ask-options label{display:flex;align-items:center;gap:5.3px;height:9.8px;color:#b2b0aa;font:400 9.4px/1 system-ui,sans-serif;cursor:pointer;white-space:nowrap}
+.cb-swap-ask-options label:hover{color:#e2e2e2}
+.cb-swap-ask-options input{position:absolute;opacity:0;width:0;height:0;margin:0}
+.cb-swap-ask-options i{position:relative;box-sizing:border-box;flex:0 0 auto;width:9.9px;height:9.9px;border:.5px solid #fff;border-radius:50%}
+.cb-swap-ask-options label.on i::after{content:"";position:absolute;left:2.05px;top:2.05px;width:4.8px;height:4.8px;border-radius:50%;background:#fff}
+.cb-swap-ask-options input:focus-visible + i{outline:1px solid #fff;outline-offset:1.5px}
+.cb-swap-ask-buttons{position:absolute;left:37.7px;top:108.3px;display:flex;gap:7.3px}
+.cb-swap-ask-buttons button{width:62.7px;height:23.6px;padding:0;border:0;border-radius:11.8px;color:#fff;font:400 9.4px system-ui,sans-serif;cursor:pointer}
+.cb-swap-cancel{background:#3a3a3a}
+.cb-swap-cancel:hover{background:#2f2f2f}
+.cb-swap-ok{background:#2c65d8}
+.cb-swap-ok:hover{background:#2456bd}
+.cb-swap-ask-buttons button:focus-visible{outline:1.5px solid #fff;outline-offset:1px}
+/* A card's play button and the canvas its part plays in. */
+.cb-swap-card-play{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;visibility:hidden}
+.cb-swap-card-play.on{visibility:visible}
+.cb-swap-card-playbutton{position:absolute;right:4px;bottom:4px;display:grid;place-items:center;width:20px;height:20px;padding:0;border:0;border-radius:50%;background:rgba(58,58,58,.78);cursor:pointer;z-index:2}
+.cb-swap-card-playbutton svg{display:block;width:10px;height:10px;fill:#fff}
+.cb-swap-card-playbutton:hover,.cb-swap-card-playbutton.on{background:#0567df}
+.cb-swap-card-note ~ .cb-swap-card-playbutton{bottom:24px}
+.cb-swap-top,.cb-swap-divider{cursor:grab}
+.cb-swap-panel.cb-dragging .cb-swap-top,.cb-swap-panel.cb-dragging .cb-swap-divider{cursor:grabbing}
+.cb-swap-top .cb-swap-search{cursor:text}
+.cb-swap-top .cb-swap-back{cursor:pointer}
+.cb-swap-link{position:absolute;display:grid;place-items:center;width:26px;height:26px;padding:0;border:1px solid #c7c7c7;border-radius:50%;background:#535353;cursor:pointer;pointer-events:auto;z-index:60;box-shadow:0 0 4px rgba(0,0,0,.45)}
+.cb-swap-link svg{display:block;width:15px;height:15px;stroke:#b6b5b5}
+.cb-swap-link.on{background:#0567df;border-color:#0567df}
+.cb-swap-link.on svg{stroke:#fff}
+.cb-swap-link:hover{filter:brightness(1.12)}

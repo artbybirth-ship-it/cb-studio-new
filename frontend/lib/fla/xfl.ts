@@ -84,6 +84,9 @@ export type InstanceElement = {
   /** Moved up out of this symbol by the character's fix of that id (lib/native/fixes): kept here, so what the player calls the parts
    *  does not change, but not drawn or picked here (its own layer in the symbol above draws it). */
   movedUp?: string;
+  /** Swap (lib/swapParts): a swapped-in part moves as one piece: a move, turn or scale of it on one frame is made on every keyframe of its
+   *  layer (lib/native/ops carryLinkedMoves). false: unlinked with the chain button (each keyframe on its own again). Not in Animate files. */
+  swapLinked?: boolean;
 };
 export type BitmapElement = { k: "bitmap"; item: string; m: Matrix; /** Set on pictures the old editor placed as layers: what its saved values call them. */ name?: string; /** A picture placed as a layer sits centred in a container the old editor's values move: this is the picture's place inside it (m = container · local). */ local?: Matrix };
 /** An Illustrator group inside one keyframe (CB: ⌘G on parts of one layer): a click on one picks them all. Not in Animate files. */

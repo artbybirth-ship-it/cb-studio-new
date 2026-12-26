@@ -1,11 +1,12 @@
 // .cb files opened from Finder in the desktop app (electron/main.cjs + preload.cjs). A browser has
 // no bridge, so everything here does nothing there.
 
-export type DesktopOpenedFile = { path: string; name: string; text?: string; error?: string };
+/** bytes: the file as it is on disk (a .cb ZIP); text: older apps' JSON .cb read as text. */
+export type DesktopOpenedFile = { path: string; name: string; bytes?: Uint8Array; text?: string; error?: string };
 type Bridge = {
   takeOpenFiles: () => Promise<DesktopOpenedFile[]>;
   onOpenFilesWaiting: (callback: () => void) => () => void;
-  writeProjectFile: (path: string, text: string) => Promise<{ name: string }>;
+  writeProjectFile: (path: string, data: Uint8Array) => Promise<{ name: string }>;
 };
 
 export const desktopBridge = (): Bridge | null =>

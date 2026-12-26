@@ -299,3 +299,111 @@ class MemoryTests(APITestCase):
         for body in ({"word": "two words"}, {"word": "07BH"}, {"names": [{"key": "x"}]}, {"names": "x"}, {}):
             self.assertEqual(self.client.post("/api/assets/memory", body, format="json").status_code, 400, body)
         self.assertEqual(self.client.get("/api/assets/memory").json(), {"words": [], "names": []})
+
+
+class ProjectFileBundleTests(APITestCase):
+    """A .cb carries its characters and media (projects/project_files.py): it opens on a server that has neither."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from django.test import override_settings
+        self.media = Path(tempfile.mkdtemp())
+        self.settings_override = override_settings(MEDIA_ROOT=self.media)
+        self.settings_override.enable()
+        self.folder = "ab12cd34ef56ab12cd34ef56ab12cd34"
+        root = self.media / "character_libraries" / self.folder
+        (root / "Hero" / "poses").mkdir(parents=True)
+        (root / "Hero" / "player.html").write_text("<html>hero</html>")
+        (root / "Hero" / "poses" / "walk.js").write_text("var walk = 1;" * 200)
+        (root / "cb-thumbs").mkdir()
+        (root / "cb-thumbs" / "walk.png").write_bytes(b"\x89PNG fake")
+        (self.media / "assets" / "background").mkdir(parents=True)
+        (self.media / "assets" / "background" / "sky.png").write_bytes(b"\x89PNG sky")
+        self.characters = [{"id": "upload-ab12cd34-hero", "name": "Hero", "packageId": self.folder, "actions": [{"id": "walk"}, {"id": "run"}]}]
+        Asset.objects.create(project=None, kind="character", name="Hero", url=f"/media/character_libraries/{self.folder}/", metadata={
+            "characterLibraryPackage": True, "packageId": self.folder, "scope": "custom", "fingerprint": "f1", "characters": self.characters,
+        })
+        self.project_file = {
+            "format": "cb-studio-project", "version": 2, "savedAt": "2026-12-26T00:00:00Z",
+            "project": {"title": "Demo", "width": 1920, "height": 1080, "fps": 30},
+            "scenes": [{"name": "Scene 1", "order": 0, "duration_seconds": 5, "editor_data": {
+                "background": "#fff", "backgroundImage": "/media/assets/background/sky.png",
+                "objects": [{"id": "a", "type": "character", "name": "Hero", "assetUrl": f"/media/character_libraries/{self.folder}/Hero/player.html"}],
+            }}],
+        }
+
+    def tearDown(self):
+        import shutil
+        self.settings_override.disable()
+        shutil.rmtree(self.media, ignore_errors=True)
+
+    def _pack(self):
+        upload = SimpleUploadedFile("project.json", json.dumps(self.project_file).encode(), content_type="application/json")
+        response = self.client.post("/api/project-files/pack", {"project": upload}, format="multipart")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        return response.content, json.loads(__import__("urllib.parse").parse.unquote(response["X-CB-Missing"]))
+
+    def _unpack(self, data: bytes):
+        upload = SimpleUploadedFile("Demo.cb", data, content_type="application/octet-stream")
+        response = self.client.post("/api/project-files/unpack", {"file": upload}, format="multipart")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content[:300])
+        return response.json()
+
+    def test_pack_holds_every_pose_file_and_media(self):
+        import io
+        import zipfile
+        data, missing = self._pack()
+        self.assertEqual(missing, [])
+        names = set(zipfile.ZipFile(io.BytesIO(data)).namelist())
+        prefix = f"media/character_libraries/{self.folder}/"
+        self.assertTrue({"project.json", prefix + "Hero/player.html", prefix + "Hero/poses/walk.js", prefix + "cb-thumbs/walk.png", "media/assets/background/sky.png"} <= names)
+        project = json.loads(zipfile.ZipFile(io.BytesIO(data)).read("project.json"))
+        self.assertEqual(project["version"], 2)
+        self.assertEqual([item["folder"] for item in project["packages"]], [self.folder])
+
+    def test_opens_on_a_server_without_the_character(self):
+        import shutil
+        data, _ = self._pack()
+        # "Another server": no character, no background.
+        Asset.objects.all().delete()
+        shutil.rmtree(self.media / "character_libraries")
+        shutil.rmtree(self.media / "assets")
+        result = self._unpack(data)
+        self.assertEqual(result["installed"], ["Hero"])
+        self.assertEqual(result["missing"], [])
+        self.assertEqual(result["file"]["project"]["title"], "Demo")
+        self.assertNotIn("packages", result["file"])
+        root = self.media / "character_libraries" / self.folder
+        self.assertEqual((root / "Hero" / "poses" / "walk.js").read_text(), "var walk = 1;" * 200)
+        self.assertTrue((self.media / "assets" / "background" / "sky.png").is_file())
+        asset = Asset.objects.get(kind="character")
+        self.assertEqual(asset.metadata["packageId"], self.folder)
+        self.assertEqual(asset.metadata["characters"], self.characters)
+        self.assertEqual(asset.metadata["scope"], "custom")
+        library = self.client.get("/api/assets/character-library").json()
+        self.assertEqual([item["name"] for item in library["characters"]], ["Hero"])
+
+    def test_opening_again_adds_no_copy(self):
+        data, _ = self._pack()
+        result = self._unpack(data)
+        self.assertEqual(result["installed"], [])
+        self.assertEqual(Asset.objects.filter(kind="character").count(), 1)
+
+    def test_old_json_file_reports_what_is_missing(self):
+        import shutil
+        shutil.rmtree(self.media / "character_libraries")
+        result = self._unpack(json.dumps({**self.project_file, "version": 1}).encode())
+        self.assertEqual(result["missing"], [{"name": "Hero", "what": "character", "path": f"character_libraries/{self.folder}"}])
+
+    def test_unsafe_paths_are_refused(self):
+        import io
+        import zipfile
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("project.json", json.dumps(self.project_file))
+            archive.writestr("media/../../evil.txt", "x")
+        upload = SimpleUploadedFile("Demo.cb", buffer.getvalue())
+        response = self.client.post("/api/project-files/unpack", {"file": upload}, format="multipart")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse((self.media.parent / "evil.txt").exists())

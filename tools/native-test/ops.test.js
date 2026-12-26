@@ -252,3 +252,50 @@ console.log("ops: all assertions passed");
   assert(x.quadShape(shape).fills[0].paths[0].every((c) => c[0] !== "C"));
 }
 console.log("cubics ok");
+
+// Swap's link: a linked part moved on one keyframe (or inside a tween) moves on every keyframe, its own animation kept.
+{
+  const head = (tx, linked = true) => ({ ...inst(tx), item: "H", swapLinked: linked });
+  const other = inst(500);
+  const base = L([{ i: 0, d: 10, elements: [head(0), other], tween: "motion" }, { i: 10, d: 10, elements: [head(100), other] }]);
+  const before = new Map([["S", { name: "S", layers: [base], length: 20 }]]);
+  const was = (name) => before.get(name);
+  // on a keyframe: +7 x on key 10 -> key 0 too
+  const moved = o.setMatrix(base, 10, 0, [1, 0, 0, 1, 107, 0]);
+  const out = o.carryLinkedMoves(was, new Map([["S", { name: "S", layers: [moved], length: 20 }]]));
+  const fr = out.get("S").layers[0].frames;
+  assert.equal(fr.length, 2); assert.equal(fr[0].elements[0].m[4], 7); assert.equal(fr[1].elements[0].m[4], 107); assert.equal(fr[0].elements[1].m[4], 500, "others stay");
+  // inside the tween at frame 5 (shows x 50): moved to 53 -> no new keyframe, +3 on both keys
+  const mid = o.setMatrix(base, 5, 0, [1, 0, 0, 1, 53, 0]);
+  assert.equal(mid.frames.length, 3);
+  const out2 = o.carryLinkedMoves(was, new Map([["S", { name: "S", layers: [mid], length: 20 }]])).get("S").layers[0];
+  assert.equal(spans(out2), "0+10t 10+10"); assert.ok(Math.abs(out2.frames[0].elements[0].m[4] - 3) < 1e-9 && Math.abs(out2.frames[1].elements[0].m[4] - 103) < 1e-9);
+  // scaled by 2 about its own origin on key 0 -> key 10 scaled the same in its own space
+  const sc = o.setMatrix(base, 0, 0, [2, 0, 0, 2, 0, 0]);
+  const f3 = o.carryLinkedMoves(was, new Map([["S", { name: "S", layers: [sc], length: 20 }]])).get("S").layers[0].frames;
+  assert.deepEqual(f3[1].elements[0].m, [2, 0, 0, 2, 100, 0]);
+  // unlinked: only the keyframe edited
+  const off = L(base.frames.map((k) => ({ ...k, elements: [ { ...k.elements[0], swapLinked: false }, other ] })));
+  const offMoved = o.setMatrix(off, 10, 0, [1, 0, 0, 1, 107, 0]);
+  const f4 = o.carryLinkedMoves(() => ({ layers: [off] }), new Map([["S", { name: "S", layers: [offMoved], length: 20 }]])).get("S").layers[0].frames;
+  assert.equal(f4[0].elements[0].m[4], 0);
+  // a non-linked part moved with it changes nothing else (not carried)
+  const both = o.setMatrix(o.setMatrix(base, 10, 0, [1, 0, 0, 1, 107, 0]), 10, 1, [1, 0, 0, 1, 510, 0]);
+  const f5 = o.carryLinkedMoves(was, new Map([["S", { name: "S", layers: [both], length: 20 }]])).get("S").layers[0].frames;
+  assert.equal(f5[0].elements[0].m[4], 0, "two parts changed in one key: left as done");
+  // the chain button
+  const unl = o.setSwapLinked(base, "H", false); assert.ok(unl.frames.every((k) => k.elements[0].swapLinked === false && k.elements[1].swapLinked === undefined));
+  console.log("swap link ok");
+}
+// Swap, Without Animation: the new part is held on one drawing (graphic, single frame) on every keyframe; With Animation keeps its own way of playing
+{
+  const layer = L([{ i: 0, d: 5, elements: [inst(0)] }, { i: 5, d: 5, elements: [inst(10)] }]);
+  const clip = { k: "instance", item: "B", symbolType: "movie clip", m: [1,0,0,1,0,0], pivot: [0,0], loop: "loop", first: 0 };
+  const held = o.swapSymbolFit(layer, "A", clip, I, true, true);
+  assert.ok(held.frames.every((k) => k.elements[0].item === "B" && k.elements[0].symbolType === "graphic" && k.elements[0].loop === "single frame" && k.elements[0].first === 0), "held still on frame 0");
+  const fromGraphic = o.swapSymbolFit(layer, "A", { ...clip, symbolType: "graphic", loop: "play once", first: 7 }, I, true, true);
+  assert.equal(fromGraphic.frames[0].elements[0].first, 7, "a graphic is held on its own first frame");
+  const playing = o.swapSymbolFit(layer, "A", clip, I, true);
+  assert.ok(playing.frames.every((k) => k.elements[0].symbolType === "movie clip" && k.elements[0].loop === "loop"), "with animation: its own way of playing");
+  console.log("swap without animation ok");
+}

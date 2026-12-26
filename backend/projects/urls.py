@@ -1,6 +1,7 @@
 from django.urls import path
 from rest_framework.routers import DefaultRouter
 
+from . import project_files
 from .desktop_releases import publish as publish_desktop_release
 
 from .views import AssetViewSet, ProjectViewSet, RenderJobViewSet, SceneViewSet
@@ -17,5 +18,8 @@ router.register("renders", RenderJobViewSet)
 urlpatterns = [
     # Desktop app releases (projects/desktop_releases.py): the desktop app updates itself from the files published here.
     path("desktop/publish", publish_desktop_release),
+    # .cb project files with their characters and media packed in (projects/project_files.py).
+    path("project-files/pack", project_files.pack),
+    path("project-files/unpack", project_files.unpack),
     *router.urls,
 ]

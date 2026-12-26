@@ -34,7 +34,7 @@ import AssetPanel, { LibraryCompactStrip, showLibrariesHome } from "./AssetPanel
 import { changePoseStroke } from "@/lib/poseNumbers";
 import StageCanvas, { type CharacterPartsAccess, type PosePainter, type StageViewApi, type TransformPatch } from "./StageCanvas";
 import { readOpenProjects, recentProjectsOf, removeOpenProject, upsertOpenProject, type OpenProjectTab } from "@/lib/openProjects";
-import { buildProjectFile, formatEditedAgo, openProjectFileAsNew, saveProjectFile } from "@/lib/projectFile";
+import { buildProjectFile, formatEditedAgo, openProjectFileAsNew, saveMissingNotice, saveProjectFile, takeOpenNotice } from "@/lib/projectFile";
 import { setBeforeLeave } from "@/lib/desktopFiles";
 import type { FlaSymbol } from "./poseTimelineParts";
 import PoseTimeline from "./PoseTimeline";
@@ -110,13 +110,15 @@ import LargePictureDialog from "./LargePictureDialog";
 import DrawnRig, { drawnUnits, type DrawnUnit } from "./DrawnRig";
 import RigCodeDialog from "./RigCodeDialog";
 import CharacterPoseEditor from "./CharacterPoseEditor";
-import { forgetPoseDrawings } from "@/lib/poseThumbs";
+import { drawnThumbOf, forgetPoseDrawings, savedThumbOf } from "@/lib/poseThumbs";
 import { endingOf, withMovedPoses, withNames, withoutNames, type CodeChange } from "@/lib/rig";
 import { scanPoses, type PoseGift } from "@/lib/rigScan";
+import { signatureOfImage, unlike, warmSwaps, type SwapContext } from "@/lib/swapParts";
+import SwapPanel, { type SwapPanelCard } from "./SwapPanel";
 import { resolvePoseSource } from "@/lib/native/resolve";
 import type { RigScanRow } from "./RigOverlay";
 import type { PartFix } from "@/lib/native/fixes";
-import type { Html5CharacterLibraryCharacter, RigNames } from "@/lib/html5CharacterCatalog";
+import type { Html5CharacterLibraryAction, Html5CharacterLibraryCharacter, RigNames } from "@/lib/html5CharacterCatalog";
 import { DROP_STEP, LARGE_PICTURE_BYTES, filesOver, refusedMessage, sortPictures, watchFileDrags } from "@/lib/pictureFiles";
 import { renderStage, setStageRenderer } from "@/lib/stageSnapshot";
 import { DEFAULT_FONT, fontCss, BUILTIN_FAMILIES, ensureFontFace, type FontFaceInfo, type FontFamilyInfo } from "@/lib/fonts";
@@ -2824,6 +2826,18 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
     noticeTimerRef.current = window.setTimeout(() => setNotice(null), 4000);
   }, []);
+  // A project just made from a .cb file (lib/projectFile): say which characters it added to the
+  // library, or what it uses that the file didn't have.
+  const loadedProjectId = project?.id;
+  useEffect(() => {
+    if (!loadedProjectId || loadedProjectId !== projectId) return;
+    const opened = takeOpenNotice(projectId);
+    if (!opened) return;
+    void refreshCharacterLibrary();
+    setNotice({ id: Date.now(), text: opened.text, tone: opened.kind });
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => setNotice(null), opened.kind === "error" ? 12000 : 6000);
+  }, [loadedProjectId, projectId, refreshCharacterLibrary]);
   // ---- Picture files from the computer (lib/pictureFiles): dropped, imported, a background, or inside a pose.
   const [largeAsk, setLargeAsk] = useState<{ files: File[]; answer: (add: boolean) => void } | null>(null);
   /** The files that may come in, in their order: says which can't (wrong kind, over 200 MB) and asks first about those over 50 MB. */
@@ -5677,6 +5691,10 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     return object?.type === "character" ? characterLibraryActions.find((item) => item.assetUrl === object.assetUrl) || null : null;
   };
   const rigCharacterOf = (objectId: string) => { const action = rigActionOf(objectId); return action ? characterLibraryCharacters.find((item) => item.actions.includes(action)) || null : null; };
+  // A character picked on the scene: Swap's measures are made ahead of time while the page is idle (its own poses first), so the Swap
+  // panel opens with them there (lib/swapParts warmSwaps; measures are kept between visits).
+  const swapWarmFor = selected?.type === "character" ? rigCharacterOf(selected.id)?.id || null : null;
+  useEffect(() => { if (swapWarmFor) warmSwaps(characterLibraryCharacters, swapWarmFor); }, [swapWarmFor, characterLibraryCharacters]);
   /** Previous / Next in rigging mode: another pose of the character, shown only to name its parts (null: the pose placed on the scene). */
   const [rigWalk, setRigWalk] = useState<{ actionId: string; target: NativeInPlace } | null>(null);
   const [rigStepping, setRigStepping] = useState(false);
@@ -5816,6 +5834,96 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         if (unit.group ? item.group === unit.group : item.id === unit.ids[0]) { if (unit.group) item.groupName = name; else item.name = name; }
       }
     });
+  };
+  // ---- Swap on the scene (Swap.svg): a picked character, for another of its poses or the most alike pose of another character. The new pose
+  // takes the old one's place: where it is, its size, its turn and its keyframes stay; it plays its own animation.
+  const [sceneSwap, setSceneSwap] = useState<{ objectId: string; assetUrl: string; own: SwapPanelCard[]; others: SwapPanelCard[]; busy: boolean } | null>(null);
+  const sceneSwapRun = useRef(0);
+  const closeSceneSwap = useCallback(() => { sceneSwapRun.current += 1; setSceneSwap(null); }, []);
+  useEffect(() => { if (sceneSwap && (selectedObjectId !== sceneSwap.objectId || selectedObjectIds.length !== 1 || symbolView)) closeSceneSwap(); }, [sceneSwap, selectedObjectId, selectedObjectIds, symbolView, closeSceneSwap]);
+  // Undo / Redo with the panel open: its cards are worked out again for the pose the character now shows.
+  const sceneSwapPoseNow = sceneSwap ? (draft?.objects.find((item) => item.id === sceneSwap.objectId) as { assetUrl?: string } | undefined)?.assetUrl : undefined;
+  useEffect(() => {
+    if (sceneSwap && sceneSwapPoseNow && sceneSwapPoseNow !== sceneSwap.assetUrl) openSceneSwap(sceneSwap.objectId);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sceneSwapPoseNow]);
+  const openSceneSwap = (objectId: string) => {
+    const character = rigCharacterOf(objectId), placed = rigActionOf(objectId);
+    if (!character || !placed) { showNotice("Swap works on characters from the library (this one's pose was not found there)."); return; }
+    const run = ++sceneSwapRun.current;
+    const live = () => sceneSwapRun.current === run;
+    const pictureOf = (owner: Html5CharacterLibraryCharacter, action: Html5CharacterLibraryAction) => savedThumbOf(action, owner.colorReplacements) || action.poseThumb?.url || action.thumbUrl || null;
+    const own: SwapPanelCard[] = character.actions.map((action) => ({
+      key: action.id, label: action.actionName, title: `${action.actionName} — ${character.name}`, thumb: pictureOf(character, action),
+      ...(action.id === placed.id ? { current: true, note: "In use" } : {}),
+    }));
+    const others: SwapPanelCard[] = [];
+    setSceneSwap({ objectId, assetUrl: placed.assetUrl, own, others: [], busy: true });
+    void (async () => {
+      // Poses with no saved picture: drawn (as the library does).
+      for (const [index, action] of character.actions.entries()) {
+        if (own[index].thumb) continue;
+        const drawn = await drawnThumbOf(action, character).catch(() => null);
+        if (!live()) return;
+        if (drawn) { own[index] = { ...own[index], thumb: drawn }; setSceneSwap((now) => (now && live() ? { ...now, own: [...own] } : now)); }
+      }
+      const placedPicture = own.find((card) => card.current)?.thumb || pictureOf(character, placed);
+      const look = placedPicture ? await signatureOfImage(placedPicture) : null;
+      for (const other of characterLibraryCharacters) {
+        if (!live()) return;
+        if (other.id === character.id || !other.actions.length) continue;
+        let best: { action: Html5CharacterLibraryAction; score: number } = { action: other.actions[0], score: Number.POSITIVE_INFINITY };
+        if (look) for (const action of other.actions) {
+          const picture = pictureOf(other, action), sig = picture ? await signatureOfImage(picture) : null;
+          if (!live()) return;
+          const score = sig ? unlike(look, sig) : Number.POSITIVE_INFINITY;
+          if (score < best.score) best = { action, score };
+        }
+        const thumb = pictureOf(other, best.action) || await drawnThumbOf(best.action, other).catch(() => null);
+        others.push({ key: best.action.id, label: other.name, title: `${best.action.actionName} — ${other.name}`, thumb });
+        if (live()) setSceneSwap((now) => (now ? { ...now, others: [...others] } : now));
+      }
+      if (live()) setSceneSwap((now) => (now ? { ...now, busy: false } : now));
+    })().catch(() => { if (live()) setSceneSwap((now) => (now ? { ...now, busy: false } : now)); });
+  };
+  /** The placed character `objectId` shows the pose `actionId` from now on, in the same place, size, turn and keyframes (one undo step). */
+  const swapScenePose = (objectId: string, actionId: string, still = false) => {
+    const action = characterLibraryActions.find((item) => item.id === actionId);
+    const before = draft?.objects.find((item) => item.id === objectId);
+    if (!action || !before || before.type !== "character") return;
+    mutate((data) => {
+      const item = data.objects.find((object) => object.id === objectId);
+      if (!item || item.type !== "character") return;
+      // A layer the user named keeps its name; one called after its character takes the new character's name.
+      if (item.name === before.name && (!item.name || item.name === characterLibraryActions.find((one) => one.assetUrl === before.assetUrl)?.characterName)) item.name = action.characterName;
+      item.characterId = `html5:${action.characterId}`;
+      item.actionName = action.actionName;
+      item.assetKind = "animate-createjs";
+      item.assetUrl = action.assetUrl;
+      item.previewUrl = action.thumbUrl;
+      item.sourceWidth = action.sourceWidth;
+      item.sourceHeight = action.sourceHeight;
+      item.actionDurationMs = action.durationMs;
+      // The old pose's part edits name its own parts: they do not belong to the new one.
+      item.sourceParts = [];
+      item.autoDetectedParts = false;
+      item.partReplacements = {};
+      item.partOverrides = {};
+      // Without Animation: the new pose holds its first drawing.
+      if (still) { item.sourceStill = true; item.sourceOffsetMs = 0; } else delete item.sourceStill;
+    });
+    setActiveCharacterPart(null);
+    showNotice(`Swapped for ${action.actionName} (${action.characterName})${still ? ", held on its first frame" : ""}: its place, size and keyframes stay (⌘Z undoes it)`);
+  };
+
+  /** Swap inside a pose (lib/swapParts): the character, the placed pose, every character of My characters, and the parts' names as they are now. */
+  const nativeSwapOf = (objectId: string): SwapContext | null => {
+    const character = rigCharacterOf(objectId), placed = rigActionOf(objectId);
+    if (!character || !placed) return null;
+    return {
+      character, actionId: placed.id, characters: characterLibraryCharacters,
+      namesFor: (characterId, actionId) => rigTyped[actionId]?.rigNames || characterLibraryCharacters.find((item) => item.id === characterId)?.rig?.poses?.[actionId]?.names || NO_RIG_NAMES,
+    };
   };
   const nativeRigOf = (objectId: string) => {
     const character = rigCharacterOf(objectId), placed = rigActionOf(objectId);
@@ -8384,7 +8492,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       const current = useEditorStore.getState().project;
       if (!current) return;
       const result = await saveProjectFile(current.id, buildProjectFile(current, current.scenes), saveAs);
-      if (result.status === "saved") showNotice(`Saved to ${result.name}`);
+      const missing = saveMissingNotice(result.missing);
+      if (missing) showNotice(missing, "error");
+      else if (result.status === "saved") showNotice(`Saved to ${result.name}`);
       else if (result.status === "downloaded") showNotice(`${result.name} saved to your Downloads folder (this browser can't choose a folder).`);
     } catch (error) { showNotice(error instanceof Error ? error.message : "Save failed", "error"); }
   };
@@ -9142,6 +9252,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             editing={Boolean(colourItem?.type === "drawing" && colourItem.rect)} />
         )}
         {drawnRig && draft && <DrawnRig objects={draft.objects} ids={drawnRig} onRename={renameDrawn} onExit={() => setDrawnRig(null)} />}
+        {sceneSwap && <SwapPanel own={sceneSwap.own} others={sceneSwap.others} busy={sceneSwap.busy} what="poses of this character"
+          onPick={(card, animation) => { const objectId = sceneSwap.objectId; closeSceneSwap(); swapScenePose(objectId, card.key, !animation); }} onClose={closeSceneSwap}
+          onUndo={undo} onRedo={redo} />}
         {poseEditorFor && <CharacterPoseEditor key={poseEditorFor.characterId} characterId={poseEditorFor.characterId} actionId={poseEditorFor.actionId}
           characters={characterLibraryCharacters} onRename={renameFromPoseEditor} onChanged={refreshCharacterLibrary} onClose={closePoseEditor} />}
         {rigCodeFor && rigCharacterOf(rigCodeFor) && <RigCodeDialog key={rigCodeFor} character={rigCharacterOf(rigCodeFor)!} characters={characterLibraryCharacters} onSave={(change) => saveRigCode(rigCodeFor, change)} onCancel={() => setRigCodeFor(null)} />}
@@ -9522,6 +9635,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               }}
               onDistributeParts={(mode) => void distributeRef.current(mode)}
               onAutoRig={startRig}
+              onSwapCharacter={rigShowing ? undefined : openSceneSwap}
               colorPickActive={sceneColourTool || Boolean(frPicking) || boxPicking}
               colorPickCursor={frPicking || boxPicking ? "pick" : activeTool === "eyedropper" ? dropperCursor : activeTool === "bucket" ? "bucket" : toneDarkNow ? "darken" : "lighten"}
               onColorPick={handleStageColorPress}
@@ -9621,6 +9735,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                     stageTool={nativeStageTool}
                     playToggle={nativePlayToggle}
                     rig={nativeRigOf(target.objectId)}
+                    swap={walk ? null : nativeSwapOf(target.objectId)}
                     startAt={walk ? undefined : { seekMs: resolveSourceSeekMs(object, playhead), loop: object.loopMode === "loop" }}
                   />
                 )}
@@ -9695,6 +9810,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             activeDuration={duration}
             onSelect={changeScene}
             onSelectLayer={selectRow}
+            onEmptyPress={() => { if (selectedObjectIds.length) selectObject(null); }}
             onAdd={addScene}
             onDelete={(target) => void deleteScene(target)}
             onSeek={(seconds) => seekPlayhead(Math.max(0, seconds))}

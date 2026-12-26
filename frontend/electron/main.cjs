@@ -52,20 +52,21 @@ ipcMain.handle("cb:take-open-files", () => {
   const files = pendingOpenFiles.splice(0);
   return files.map((file) => {
     try {
-      return { path: file, name: path.basename(file), text: fs.readFileSync(file, "utf8") };
+      // The file as it is: a .cb is a ZIP with the project's characters and media (lib/server/cbBundle.ts).
+      return { path: file, name: path.basename(file), bytes: new Uint8Array(fs.readFileSync(file)) };
     } catch (error) {
       return { path: file, name: path.basename(file), error: `Could not read ${path.basename(file)}: ${error.message}` };
     }
   });
 });
 
-ipcMain.handle("cb:write-project-file", (_event, file, text) => {
+ipcMain.handle("cb:write-project-file", (_event, file, data) => {
   const resolved = typeof file === "string" ? path.resolve(file) : "";
   if (!desktopFiles.has(resolved) || !isCbFile(resolved)) throw new Error("This file can't be saved from here. Use Save As.");
-  if (typeof text !== "string") throw new Error("Nothing to save.");
+  if (!(data instanceof Uint8Array) || !data.length) throw new Error("Nothing to save.");
   // Write beside it, then swap in: a failed save never leaves half a file.
   const temp = path.join(path.dirname(resolved), `.${path.basename(resolved)}.${process.pid}.saving`);
-  fs.writeFileSync(temp, text, "utf8");
+  fs.writeFileSync(temp, data);
   fs.renameSync(temp, resolved);
   return { name: path.basename(resolved) };
 });
