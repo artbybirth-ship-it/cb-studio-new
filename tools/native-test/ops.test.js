@@ -287,6 +287,63 @@ console.log("cubics ok");
   const unl = o.setSwapLinked(base, "H", false); assert.ok(unl.frames.every((k) => k.elements[0].swapLinked === false && k.elements[1].swapLinked === undefined));
   console.log("swap link ok");
 }
+// Swap's link: a keyframe of another size (resized before the swap, or while the chain was off) is put in step; the file's own animation stays.
+{
+  const near = (m, want, what) => m.forEach((v, n) => assert.ok(Math.abs(v - want[n]) < 1e-6, `${what}: ${m} / ${want}`));
+  const inc = { ...inst(0), item: "N" }, half = [0.5, 0, 0, 0.5, 10, 20];
+  const mul = (a, b) => [a[0]*b[0]+a[2]*b[1], a[1]*b[0]+a[3]*b[1], a[0]*b[2]+a[2]*b[3], a[1]*b[2]+a[3]*b[3], a[0]*b[4]+a[2]*b[5]+a[4], a[1]*b[4]+a[3]*b[5]+a[5]];
+  const key = (i, d, m, tween) => ({ i, d, elements: [{ ...inst(0), m }], ...(tween ? { tween } : {}) });
+  // The file: a nod (turn), a squash and a move.
+  const turn = [Math.cos(0.2), Math.sin(0.2), -Math.sin(0.2), Math.cos(0.2), 30, 5], squash = [1.1, 0, 0, 0.8, 0, 12], own = [I, turn, squash, [1, 0, 0, 1, 40, 0]];
+  const file = L([key(0, 5, own[0], "motion"), key(5, 5, own[1], "motion"), key(10, 5, own[2], "motion"), key(15, 5, own[3])]);
+  const mats = (l) => l.frames.map((k) => k.elements[0].m);
+  const carry = (old, now, f = file) => o.carryLinkedMoves(() => ({ layers: [old] }), new Map([["S", { name: "S", layers: [now], length: 20 }]]), () => (f ? { layers: [f] } : undefined)).get("S").layers[0];
+  // resized on the first keyframe, then swapped there
+  const fix = [0.8, 0, 0, 0.8, 7, -3], early = o.setMatrix(file, 0, 0, fix);
+  const swapped = o.levelLinked(o.swapSymbolFit(early, "A", inc, half), 0, 0, o.fileLayerOf([early], 0, [file]));
+  mats(swapped).forEach((m, n) => near(m, mul(own[n], mul(fix, half)), `swapped after a resize, key ${n}`));
+  // swapped on another keyframe: that one's size counts
+  mats(o.levelLinked(o.swapSymbolFit(early, "A", inc, half), 10, 0, file)).forEach((m, n) => near(m, mul(own[n], half), `swapped on key 3, key ${n}`));
+  // nothing resized: the swap is as it was, the same layer
+  const plain = o.swapSymbolFit(file, "A", inc, half);
+  assert.equal(o.levelLinked(plain, 0, 0, file), plain, "in step already");
+  // a saved pose with one odd keyframe: the next resize (on it, or on another keyframe, or inside a tween) makes them one size
+  const odd = o.swapSymbolFit(early, "A", inc, half), big = [1.5, 0, 0, 1.5, 0, 0];
+  mats(carry(odd, o.setMatrix(odd, 0, 0, mul(mats(odd)[0], big)))).forEach((m, n) => near(m, mul(own[n], mul(mul(fix, half), big)), `resized on the odd key, key ${n}`));
+  mats(carry(odd, o.setMatrix(odd, 15, 0, mul(mats(odd)[3], big)))).forEach((m, n) => near(m, mul(own[n], mul(half, big)), `resized on another key, key ${n}`));
+  const inTween = carry(odd, o.setMatrix(odd, 12, 0, mul(o.resolveElements(odd, 12)[0].m, big)));
+  assert.equal(inTween.frames.length, 4, "no keyframe left in the tween");
+  mats(inTween).forEach((m, n) => { const want = mul(own[n], mul(half, big)); assert.ok(Math.abs(Math.hypot(m[0], m[1]) - Math.hypot(want[0], want[1])) < 0.01, `in a tween, key ${n}`); });
+  // a move puts the odd one in step too, and moves the others by as much on screen
+  const m0 = mats(plain), moved = carry(plain, o.setMatrix(plain, 5, 0, [...m0[1].slice(0, 4), m0[1][4] + 6, m0[1][5] + 2]));
+  mats(moved).forEach((m, n) => near(m, [...m0[n].slice(0, 4), m0[n][4] + 6, m0[n][5] + 2], `moved, key ${n}`));
+  // the chain turned on: every keyframe as the one picked, also one only moved
+  const loose = o.setMatrix(o.setSwapLinked(plain, "N", false), 10, 0, [...m0[2].slice(0, 4), m0[2][4] + 50, m0[2][5]]);
+  mats(o.levelLinked(o.setSwapLinked(loose, "N", true), 0, 0, file, true)).forEach((m, n) => near(m, m0[n], `chain on, key ${n}`));
+  assert.equal(o.levelLinked(o.setSwapLinked(loose, "N", true), 0, 0, file).frames[2].elements[0].m[4], m0[2][4] + 50, "a move made by hand stays unless the chain is turned on");
+  // keyframes moved along by inserted frames are still known by their number; one added in a tween by the tween
+  const later = o.insertFrames(odd, 2, 4);
+  mats(carry(later, o.setMatrix(later, 0, 0, mul(mats(later)[0], big)))).forEach((m, n) => near(m, mul(own[n], mul(mul(fix, half), big)), `frames inserted, key ${n}`));
+  const extra = o.insertKeyframe(plain, 7), ex = o.setMatrix(o.setSwapLinked(extra, "N", false), 7, 0, mul(mats(extra)[2], big));
+  const at7 = mats(o.levelLinked(o.setSwapLinked(ex, "N", true), 0, 0, file, true))[2], was7 = mats(extra)[2];
+  at7.forEach((v, n) => assert.ok(Math.abs(v - was7[n]) < 0.6, `a keyframe added in a tween: ${at7} / ${was7}`));
+  // no layer in the file: the size only, about the transformation point, its own turn kept
+  const mine = L([key(0, 5, I), key(5, 5, [0, 0.7, -0.7, 0, 60, 0])]);
+  const bare = o.levelLinked(o.swapSymbol(mine, "A", { ...inc, pivot: [10, 0] }, 1, true), 0, 0, undefined);
+  near(mats(bare)[1], [0, 1, -1, 0, 60, -3], "size only"); near(mats(bare)[0], I, "the picked one stays");
+  // Swap with Copied Part links too: a resize then goes to every keyframe
+  const clip = o.swapSymbol(file, "A", inc, 0.5, true);
+  mats(carry(clip, o.setMatrix(clip, 0, 0, mul(mats(clip)[0], big)))).forEach((m, n) => near(m, mul(own[n], [0.75, 0, 0, 0.75, 0, 0]), `copied part, key ${n}`));
+  // the part twice on a keyframe (two eyes): never made one size
+  const two = L([{ i: 0, d: 5, elements: [{ ...inst(0), swapLinked: true }, { ...inst(50), m: [0.6, 0, 0, 0.6, 50, 0], swapLinked: true }] }]);
+  assert.equal(o.levelLinked(two, 0, 0, undefined), two);
+  // the file's layer: by its name there, layers of one name in their order
+  const named = (name, fileName) => ({ ...file, name, ...(fileName === undefined ? {} : { fileName }) });
+  const F = [named("Hand"), named("Head"), named("Hand")];
+  assert.equal(o.fileLayerOf([named("Hand"), named("Face", "Head"), named("Hand")], 2, F), F[2]); assert.equal(o.fileLayerOf([named("Face", "Head")], 0, F), F[1]);
+  assert.equal(o.fileLayerOf([named("Head copy", ""), named("Head")], 0, F), undefined);
+  console.log("swap link, keyframes in step ok");
+}
 // Swap, Without Animation: the new part is held on one drawing (graphic, single frame) on every keyframe; With Animation keeps its own way of playing
 {
   const layer = L([{ i: 0, d: 5, elements: [inst(0)] }, { i: 5, d: 5, elements: [inst(10)] }]);

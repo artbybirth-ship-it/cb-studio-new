@@ -14,7 +14,7 @@ import { createPortal } from "react-dom";
 import { BOX_H, BOX_W, colourAtPoint, paletteOf, relativesOf, type Fit } from "../lib/native/character";
 import type { Cmd, Ease, Fill, FlaDocument, FlaElement, Keyframe, Layer, Matrix, Path, ShapeElement, Stroke, Timeline } from "../lib/fla/xfl";
 import { styleColour, type NativeRenderer } from "../lib/native/render";
-import { blankKeyframes, clearKeyframe, commit, copyFrames, moveFrames, reverseFrames, synchronizeSymbols, setTween, cutFrames, deleteLayers, duplicateLayers, pasteFrames, type FrameClip, history, insertBlankKeyframe, insertLayer, renameLayer, setLayerLocked, insertFrames, insertKeyframe, moveKeyframe, redo, removeFrames, resolveElements, setEase, setElement, setKeyElements, setLayerOff, setMatrix, swapSymbol, swapSymbolFit, setSwapLinked, carryLinkedMoves, undo, type History } from "../lib/native/ops";
+import { blankKeyframes, clearKeyframe, commit, copyFrames, moveFrames, reverseFrames, synchronizeSymbols, setTween, cutFrames, deleteLayers, duplicateLayers, pasteFrames, type FrameClip, history, insertBlankKeyframe, insertLayer, renameLayer, setLayerLocked, insertFrames, insertKeyframe, moveKeyframe, redo, removeFrames, resolveElements, setEase, setElement, setKeyElements, setLayerOff, setMatrix, swapSymbol, swapSymbolFit, setSwapLinked, levelLinked, fileLayerOf, carryLinkedMoves, undo, type History } from "../lib/native/ops";
 import { addAnchor, bendEdge, convertAnchor, curvedAt, pullAnchor, deleteAnchors, edgeAt, moveAnchors, movePoint, samePoint, shapeOutlines, shapePoints, type EdgeRef, type PointRef, type Pt } from "../lib/native/points";
 import { innerFrame, layerStateAt } from "../lib/native/evaluate";
 import { applyEdits, editsOf, libraryStateOf, parseEdits, serializeEdits, type NativeEdits } from "../lib/native/store";
@@ -385,7 +385,9 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     return history<Working>(map);
   });
   /** Every change goes through here: a linked swapped part moved on one frame is moved on all its keyframes (lib/native/ops carryLinkedMoves). */
-  const commitLinked = (h: History<Working>, next: Working) => commit(h, carryLinkedMoves((name) => h.present.get(name) ?? doc.symbols.get(name)?.timeline, next));
+  const commitLinked = (h: History<Working>, next: Working) => commit(h, carryLinkedMoves((name) => h.present.get(name) ?? doc.symbols.get(name)?.timeline, next, (name) => doc.symbols.get(name)?.timeline));
+  /** A layer of the open level as the Animate file has it: what a linked part's keyframes are measured against. */
+  const fileLayerAt = (index: number) => (base ? fileLayerOf(base.layers, index, doc.symbols.get(symbol)?.timeline.layers) : undefined);
   const opened = useRef(hist.present);
   // Told once per change of the timelines (not again when only the callback is a new function).
   const emitted = useRef(hist.present);
@@ -1296,7 +1298,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       if (incoming.k !== "instance") return;
       if (incoming.item === target.item) { setNote("That part is already in place"); return; }
       const scale = found.clip.rootScale / poseScale(doc, stack[0].item);
-      const layers = base.layers.map((l, i) => (i === layerIndex ? swapSymbol(l, target.item, incoming, scale) : l));
+      const layers = base.layers.map((l, i) => (i === layerIndex ? levelLinked(swapSymbol(l, target.item, incoming, scale, true), frame, elIndex!, fileLayerAt(i)) : l));
       const map = new Map(working);
       map.set(symbol, { ...base, layers, length: lengthOf(layers) });
       setHist((h) => commitLinked(h, map));
@@ -1399,7 +1401,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       const fit = chin
         ? fitMatrix(target.m, [(own.x0 + own.x1) / 2, own.y1], { ...incoming, m: pick.element.m }, size, [pick.box.x + pick.box.w / 2, pick.box.y + pick.box.h])
         : fitMatrix(target.m, target.pivot, { ...incoming, m: pick.element.m }, size);
-      const layers = base.layers.map((l, i) => (i === at.layer ? swapSymbolFit(l, target.item, incoming, fit, true, still, sync) : l));
+      const layers = base.layers.map((l, i) => (i === at.layer ? levelLinked(swapSymbolFit(l, target.item, incoming, fit, true, still, sync), frame, at.el, fileLayerAt(i)) : l));
       const map = new Map(working);
       map.set(symbol, { ...base, layers, length: lengthOf(layers) });
       setHist((h) => commitLinked(h, map));
@@ -3588,18 +3590,22 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
                 const linked = part.k === "instance" && part.swapLinked === true;
                 const toggleLink = () => {
                   if (!base || part.k !== "instance") return;
-                  const layers = base.layers.map((l, i) => (i === single.layer ? setSwapLinked(l, part.item, !linked) : l));
+                  const layers = base.layers.map((l, i) => {
+                    if (i !== single.layer) return l;
+                    const next = setSwapLinked(l, part.item, !linked);
+                    return linked ? next : levelLinked(next, frame, single.el, fileLayerAt(i), true);
+                  });
                   const map = new Map(working);
                   map.set(symbol, { ...base, layers, length: lengthOf(layers) });
                   setHist((h) => commit(h, map));
-                  say(linked ? "Unlinked: a move now changes only the keyframe it is made on" : "Linked: moving, turning or scaling this part on one frame does it on every keyframe of its layer");
+                  say(linked ? "Unlinked: a move now changes only the keyframe it is made on" : "Linked: every keyframe of its layer now matches this one, and moving, turning or scaling the part on one frame does it on all of them (⌘Z undoes it)");
                 };
                 return <>
                   <SwapIcon className="cb-swap-on-part" style={{ left, top }} onClick={openSwap} />
                   {/* A swapped part: the chain links it across its layer's keyframes (on after a swap). */}
                   {part.k === "instance" && part.swapLinked !== undefined && (
                     <button type="button" className={`cb-swap-link ${linked ? "on" : ""}`} style={{ left: left + 4, top: top + 32 }} aria-pressed={linked}
-                      title={linked ? "Linked: a move, turn or scale of this part on one frame is made on every keyframe of its layer. Click to unlink (fix one frame on its own)." : "Not linked: each keyframe on its own. Click to link: a move on one frame then moves it on all."}
+                      title={linked ? "Linked: a move, turn or scale of this part on one frame is made on every keyframe of its layer. Click to unlink (fix one frame on its own)." : "Not linked: each keyframe on its own. Click to link: every keyframe is matched to this one, and a change on one frame is then made on all."}
                       onPointerDown={(event) => { event.stopPropagation(); event.preventDefault(); }} onClick={(event) => { event.stopPropagation(); toggleLink(); }}>
                       <svg viewBox="0 0 24 24" aria-hidden="true">{linked
                         ? <g fill="none" strokeWidth="2.2" strokeLinecap="round"><path d="M10 14a4.2 4.2 0 0 0 6 0l3-3a4.2 4.2 0 0 0-6-6l-1 1" /><path d="M14 10a4.2 4.2 0 0 0-6 0l-3 3a4.2 4.2 0 0 0 6 6l1-1" /></g>

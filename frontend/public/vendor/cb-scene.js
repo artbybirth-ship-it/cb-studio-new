@@ -4679,6 +4679,8 @@ exports.swapSymbol = swapSymbol;
 exports.swapSymbolFit = swapSymbolFit;
 exports.synchronizeSymbols = synchronizeSymbols;
 exports.setSwapLinked = setSwapLinked;
+exports.fileLayerOf = fileLayerOf;
+exports.levelLinked = levelLinked;
 exports.carryLinkedMoves = carryLinkedMoves;
 exports.reverseFrames = reverseFrames;
 exports.blankKeyframes = blankKeyframes;
@@ -4946,9 +4948,9 @@ function cutFrames(layer, from, to) {
  * Animate's Swap Symbol, for the whole layer: every keyframe's instance of `from` becomes an
  * instance of `to`, keeping where it is, how it is turned and its tween. `scale` sizes the new
  * symbol (1 for another variant of the same character; the pose-size ratio for a part from
- * another character). The new symbol brings its own transformation point.
+ * another character). The new symbol brings its own transformation point. `linked`: it then moves as one piece (carryLinkedMoves).
  */
-function swapSymbol(layer, from, to, scale = 1) {
+function swapSymbol(layer, from, to, scale = 1, linked = false) {
     let changed = false;
     const frames = layer.frames.map((k) => {
         if (!k.elements.some((el) => el.k === "instance" && el.item === from))
@@ -4960,7 +4962,7 @@ function swapSymbol(layer, from, to, scale = 1) {
                 if (el.k !== "instance" || el.item !== from)
                     return el;
                 const [a, b, c, d, tx, ty] = el.m;
-                return { ...el, item: to.item, symbolType: to.symbolType, pivot: to.pivot, m: [a * scale, b * scale, c * scale, d * scale, tx, ty] };
+                return { ...el, item: to.item, symbolType: to.symbolType, pivot: to.pivot, m: [a * scale, b * scale, c * scale, d * scale, tx, ty], ...(linked ? { swapLinked: true } : {}) };
             }),
         };
     });
@@ -5083,17 +5085,118 @@ function linkedChange(was, now, inSpan = false) {
         // Only its own timeline starts elsewhere (Synchronize Symbols on one keyframe): nothing moved, nothing to carry.
         if (!inSpan && [0, 1, 2, 3, 4, 5].every((n) => a.m[n] === b.m[n]) && a.pivot[0] === b.pivot[0] && a.pivot[1] === b.pivot[1])
             return null;
-        found = { item: a.item, from: a, to: b };
+        found = { item: a.item, el: i, from: a, to: b };
     }
     return found;
+}
+/** A part's width and height factors. */
+const sizeOfM = (m) => [Math.hypot(m[0], m[1]), Math.hypot(m[2], m[3])];
+/** Within half a per cent: the same size (Animate's own rounding is far below that). */
+const sameSize = (a, b) => { const p = sizeOfM(a), q = sizeOfM(b); return [0, 1].every((n) => Math.abs(p[n] - q[n]) <= 0.005 * Math.max(p[n], q[n], 1e-6)); };
+const flat = (m) => Math.abs(m[0] * m[3] - m[1] * m[2]) < 1e-9;
+const applyTo = (m, [x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+/** The Animate file's own layer that `layers[index]` came from (by the name it has in the file; layers of the same name in their order). */
+function fileLayerOf(layers, index, file) {
+    const named = (l) => l.fileName ?? l.name, name = named(layers[index]);
+    if (!file || !name)
+        return undefined;
+    const mine = layers.map((l, i) => (named(l) === name ? i : -1)).filter((i) => i >= 0), theirs = file.filter((l) => l.name === name);
+    return theirs.length === mine.length ? theirs[mine.indexOf(index)] : undefined;
+}
+/**
+ * Where the file's own animation has part `el` at each of the layer's keyframes: what the animator made, so that anything on top of it is a
+ * change made here. A keyframe is looked up by its start; when all the keyframes were moved along, by its number; one added here is where the
+ * file's tween is at that frame. null: not known.
+ */
+function fileMoves(layer, file, el) {
+    if (!file)
+        return () => null;
+    const own = sorted(file.frames), keys = sorted(layer.frames);
+    const allThere = own.every((k) => keys.some((c) => c.i === k.i));
+    return (key, count) => {
+        const n = keys.findIndex((k) => k.i === key);
+        const elements = allThere ? resolveElements(file, key) : own.length === keys.length && n >= 0 ? own[n].elements : own.find((k) => k.i === key)?.elements;
+        const at = elements?.length === count ? elements[el] : undefined;
+        return at?.k === "instance" && !flat(at.m) ? at.m : null;
+    };
+}
+/**
+ * The change that took a linked part from `a` to `b`, for its other keyframes. A plain move (arrow keys, a drag) is the same move on screen on
+ * every frame (lined up with the neck everywhere); a turn, scale or skew is made in the part's own space, so each keyframe's own turn and
+ * squash stay on top of it.
+ */
+const sameChange = (a, b) => {
+    const moveOnly = [0, 1, 2, 3].every((i) => Math.abs(a[i] - b[i]) < 1e-9), delta = mulM(invertM(a), b), dx = b[4] - a[4], dy = b[5] - a[5];
+    return (m) => (moveOnly ? [m[0], m[1], m[2], m[3], m[4] + dx, m[5] + dy] : mulM(m, delta));
+};
+/**
+ * The keyframes of a linked part that do not have the size it has on `as.frame` (resized on one keyframe before the swap, or while the chain
+ * was off) get what was changed there: the file's own animation of each keyframe, then the same change. `all`: every keyframe, also one of
+ * the same size that was moved or turned on its own. Where the file has nothing to go by, the keyframe takes the size only, about its
+ * transformation point. A keyframe holding the part twice is left alone. Gives the keyframe's new matrix, or null to leave it.
+ */
+function levelled(layer, file, as, all) {
+    const moves = fileMoves(layer, file, as.el);
+    const count = (0, evaluate_1.layerStateAt)(layer, as.frame)?.key.elements.length ?? 0;
+    const state = (0, evaluate_1.layerStateAt)(layer, as.frame);
+    // On a held span the part stands where its keyframe has it; in a tween, where the tween is.
+    const base = !state || !file ? null : state.key.i === as.frame || !state.key.tween ? moves(state.key.i, count) : (() => {
+        if (!sorted(file.frames).every((k) => layer.frames.some((c) => c.i === k.i)))
+            return null;
+        const at = resolveElements(file, as.frame), one = at.length === count ? at[as.el] : undefined;
+        return one?.k === "instance" && !flat(one.m) ? one.m : null;
+    })();
+    const steady = !file || file.frames.every((k) => { const a = file.frames[0].elements[as.el], b = k.elements[as.el]; return a?.k !== "instance" || b?.k !== "instance" || sameSize(a.m, b.m); });
+    return (key, el) => {
+        const now = key.elements[el];
+        if (now.k !== "instance" || flat(now.m) || flat(as.was) || flat(as.now) || key.elements.filter((e) => e.k === "instance" && e.item === as.item).length !== 1)
+            return null;
+        const own = base && el === as.el ? moves(key.i, key.elements.length) : null;
+        if (base && own) {
+            if (!all && sameSize(mulM(invertM(own), now.m), mulM(invertM(base), as.was)))
+                return null;
+            return mulM(own, mulM(invertM(base), as.now));
+        }
+        // The file sizes this part itself somewhere, and this keyframe cannot be matched to it: a different size may be its animation.
+        if (!steady || sameSize(now.m, as.was))
+            return null;
+        const [w, h] = sizeOfM(now.m), [toW, toH] = sizeOfM(as.now), [x, y] = applyTo(sameChange(as.was, as.now)(now.m), now.pivot);
+        const m = [(now.m[0] / w) * toW, (now.m[1] / w) * toW, (now.m[2] / h) * toH, (now.m[3] / h) * toH, 0, 0];
+        const [px, py] = applyTo(m, now.pivot);
+        return [m[0], m[1], m[2], m[3], x - px, y - py];
+    };
+}
+/**
+ * Every keyframe of the linked part `item` in step with how it stands at `frame` (element `el`): after a swap, the ones of another size;
+ * with `all` (the chain turned on), every one. The same layer back when they are in step already.
+ */
+function levelLinked(layer, frame, el, file, all = false) {
+    const at = resolveElements(layer, frame)[el];
+    if (!isLinked(at))
+        return layer;
+    const level = levelled(layer, file, { frame, el, item: at.item, was: at.m, now: at.m }, all);
+    let changed = false;
+    const frames = layer.frames.map((k) => {
+        const elements = k.elements.map((e, i) => {
+            const m = isLinked(e) && e.item === at.item ? level(k, i) : null;
+            return !m || m.every((v, n) => Math.abs(v - e.m[n]) < 1e-6) ? e : { ...e, m };
+        });
+        if (elements.every((e, i) => e === k.elements[i]))
+            return k;
+        changed = true;
+        return { ...k, elements };
+    });
+    return changed ? withFrames(layer, frames) : layer;
 }
 /**
  * Swap's link (the user's request, 26 Dec 2026: "align it once, it holds all over the timeline", like Animate's parenting): after any edit,
  * a linked swapped part that was moved, turned or scaled on one frame only gets the same change on every keyframe of its layer, as a change
  * in its own space (so the layer's own animation stays and only the correction is added on top). A move inside a tween does not leave a new
- * keyframe behind: the change goes to all the keyframes instead. `before`: each symbol's timeline before the edit.
+ * keyframe behind: the change goes to all the keyframes instead. A keyframe that had another size than the edited one (not from the file's own
+ * animation) takes the edited one's size and place (levelled), so a resize is one size on the whole timeline.
+ * `before`: each symbol's timeline before the edit; `file`: as the Animate file has it.
  */
-function carryLinkedMoves(before, after) {
+function carryLinkedMoves(before, after, file) {
     let out = after;
     for (const [name, timeline] of after) {
         const was = before(name);
@@ -5105,12 +5208,13 @@ function carryLinkedMoves(before, after) {
             if (!old || old === now || !old.frames.some((k) => k.elements.some(isLinked)))
                 return;
             const starts = (l) => l.frames.map((k) => `${k.i}:${k.d}`).join(",");
-            let change = null;
+            let change = null, editedAt = 0;
             if (starts(old) === starts(now)) {
                 // Edited on one keyframe.
                 const diff = now.frames.map((k, i) => (k === old.frames[i] ? null : i)).filter((i) => i != null);
                 if (diff.length !== 1)
                     return;
+                editedAt = old.frames[diff[0]].i;
                 change = linkedChange(old.frames[diff[0]].elements, now.frames[diff[0]].elements);
             }
             else {
@@ -5119,6 +5223,7 @@ function carryLinkedMoves(before, after) {
                 if (added.length !== 1 || now.frames.length !== old.frames.length + 1)
                     return;
                 const f = added[0].i;
+                editedAt = f;
                 if (now.frames.some((k) => k.i !== f && old.frames.find((o) => o.i === k.i)?.elements !== k.elements && !sameElements(old.frames.find((o) => o.i === k.i)?.elements, k.elements)))
                     return;
                 change = linkedChange(resolveElements(old, f), added[0].elements, true);
@@ -5127,13 +5232,12 @@ function carryLinkedMoves(before, after) {
                 return;
             const pivotMoved = change.from.pivot[0] !== change.to.pivot[0] || change.from.pivot[1] !== change.to.pivot[1];
             const item = change.item, a = change.from.m, b = change.to.m;
-            // A plain move (arrow keys, a drag) is the same move on screen on every frame (lined up with the neck everywhere); a turn, scale
-            // or skew is made in the part's own space, so each keyframe's own turn and squash stay on top of it.
-            const moveOnly = [0, 1, 2, 3].every((i) => Math.abs(a[i] - b[i]) < 1e-9);
-            const delta = mulM(invertM(a), b), dx = b[4] - a[4], dy = b[5] - a[5];
-            const placed = (m) => (moveOnly ? [m[0], m[1], m[2], m[3], m[4] + dx, m[5] + dy] : mulM(m, delta));
+            const placed = sameChange(a, b);
+            // (Moving only the transformation point changes no size and no place: nothing to put in step.)
+            const same = [0, 1, 2, 3, 4, 5].every((i) => a[i] === b[i]);
+            const level = same ? () => null : levelled(old, fileLayerOf(was.layers, li, file?.(name)?.layers), { frame: editedAt, el: change.el, item, was: a, now: b }, false);
             const carried = withFrames(old, old.frames.map((k) => (!k.elements.some((el) => isLinked(el) && el.item === item) ? k : {
-                ...k, elements: k.elements.map((el) => (isLinked(el) && el.item === item ? { ...el, m: placed(el.m), ...(pivotMoved ? { pivot: change.to.pivot } : {}) } : el)),
+                ...k, elements: k.elements.map((el, i) => (isLinked(el) && el.item === item ? { ...el, m: level(k, i) ?? placed(el.m), ...(pivotMoved ? { pivot: change.to.pivot } : {}) } : el)),
             })));
             if (!touched) {
                 layers = layers.slice();
