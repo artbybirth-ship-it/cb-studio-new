@@ -330,13 +330,17 @@ else {
       try { app.dock.setIcon(path.join(__dirname, "..", "build", "icon.png")); } catch { /* the icon file is optional in development */ }
     }
     cbFilesIn(process.argv).forEach(queueOpenFile);
-    await ensureWindow();
-    // Updates from the CB server (electron/updater.cjs): the packaged app only.
+    // Updates from the CB server (electron/updater.cjs): the packaged app only. There before the window, so "Check for Updates…" always
+    // answers; its own checks start when the first page has loaded, or after a minute if that page never finishes.
+    let late = null;
     if (app.isPackaged) {
       updater = createUpdater({ log, window: () => mainWindow });
-      log("Updates", { channel: updater.channel, version: app.getVersion() });
-      updater.start();
+      log("Updates", { channel: updater.channel, version: app.getVersion(), macOS: process.getSystemVersion() });
+      late = setTimeout(() => { log("The first page is still loading: updates start anyway"); updater.start(); }, 60000);
     }
+    await ensureWindow();
+    clearTimeout(late);
+    updater?.start();
   }).catch((error) => {
     log("Application startup failed", error);
     dialog.showErrorBox(

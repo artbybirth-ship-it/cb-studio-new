@@ -16,12 +16,17 @@
  *
  * While an update downloads, a small window beside the app shows it (per cent, MB, then "Checking the download…" / "Unpacking…"), with
  * Hide (the download goes on), for background checks too; the Dock icon shows a progress bar and a per cent badge. The window is solid
- * (not see-through) and shown even if its page is slow to load, so it also appears on macOS 10.15–12.
+ * (not see-through) and shown even if its page is slow to load, so it also appears on macOS 10.15–12; on 10.15 and 11 it is an ordinary
+ * window with the Mac's own title bar. "Check for Updates…" opens it at once. What goes wrong is said there, or in the Mac's own message
+ * when the menu was used, each with a Download button (the server's download page), so nobody is left on an old version without knowing.
+ *
+ * Only command line tools and options that macOS 10.15 has may be used here (plutil's "raw", which the version check used up to 0.1.30,
+ * came with macOS 12: no update ever got through on 10.15 and 11). tools/desktop/catalina-update-test.cjs runs a whole update that way.
  *
  * CB_UPDATE_URL overrides the server (checks); CB_UPDATE_OFF=1 turns updates off; CB_UPDATE_TEST=1 installs and restarts without asking,
  * CB_UPDATE_SOON=1 checks 3 s after start (checks).
  */
-const { app, dialog, BrowserWindow, screen } = require("electron");
+const { app, dialog, BrowserWindow, screen, shell } = require("electron");
 const crypto = require("crypto");
 const fs = require("fs");
 const http = require("http");
@@ -88,6 +93,13 @@ function run(file, args) {
   return new Promise((resolve, reject) => execFile(file, args, { maxBuffer: 1 << 20 }, (error, stdout, stderr) => (error ? reject(new Error(`${file}: ${stderr || error.message}`)) : resolve(stdout))));
 }
 
+/** The version of an unpacked app, from its Info.plist: read here (it is XML), or by PlistBuddy, which every macOS has. */
+async function versionOf(appPath) {
+  const file = path.join(appPath, "Contents", "Info.plist");
+  const found = /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]*)<\/string>/.exec(fs.readFileSync(file, "utf8"));
+  return (found ? found[1] : await run("/usr/libexec/PlistBuddy", ["-c", "Print :CFBundleShortVersionString", file])).trim();
+}
+
 /** The progress window's page: the app's dialog look (dark header, grey body, blue bar), filled in by show(state). */
 const PROGRESS_PAGE = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Updating CharacterBazaar Studio</title><style>
 html,body{margin:0;height:100%;background:#616161;font:13px/1.35 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;color:#e6e6e6;-webkit-user-select:none;overflow:hidden}
@@ -100,14 +112,19 @@ main{padding:14px 20px 0}
 .busy .fill{width:30%!important;animation:busy 1.1s ease-in-out infinite alternate}
 @keyframes busy{from{transform:translateX(-40%)}to{transform:translateX(280%)}}
 #amount{color:#c9c9c9;font-size:12px;min-height:16px}
-.error #line{color:#ffb4b0;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.error #line{color:#ffb4b0;white-space:normal;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;font-size:12px}
+.error main{padding-top:8px}
 .error .track{display:none}
 footer{position:absolute;right:16px;bottom:12px}
 button{height:26px;min-width:80px;padding:0 16px;border:0;border-radius:13px;background:#3a3a3a;color:#fff;font:inherit;cursor:pointer}
 button:hover{background:#333}
+#get{display:none;margin-right:8px;background:#2b67da}
+#get:hover{background:#2459c0}
+.error #get{display:inline-block}
+.titled header{display:none}
 </style></head><body><div class="box" id="box"><header>Updating CharacterBazaar Studio</header><main>
 <div id="line">Looking for the update…</div><div class="track"><div class="fill" id="fill"></div></div><div id="amount"></div></main>
-<footer><button id="hide" type="button" title="The download goes on; the app's Dock icon still shows it" onclick="window.close()">Hide</button></footer></div>
+<footer><button id="get" type="button" title="Open the download page" onclick="window.open('cb:download')">Download</button><button id="hide" type="button" title="The download goes on; the app's Dock icon still shows it" onclick="window.close()">Hide</button></footer></div>
 <script>
 function show(s){
   var box=document.getElementById('box'), fill=document.getElementById('fill');
@@ -118,7 +135,7 @@ function show(s){
   document.getElementById('hide').textContent=s.error?'Close':'Hide';
 }
 </script></body></html>`;
-const PROGRESS_W = 368, PROGRESS_H = 140;
+const PROGRESS_W = 368, PROGRESS_H = 140, HEADER_H = 40;
 const mb = (bytes) => `${Math.round(bytes / 1048576)} MB`;
 
 /** The .app bundle this app runs from (…/CharacterBazaar Studio.app). */
@@ -129,13 +146,18 @@ function bundlePath() {
 function createUpdater({ log, window }) {
   const base = (process.env.CB_UPDATE_URL || DEFAULT_BASE).replace(/\/$/, "");
   const channel = channelFor();
+  const downloadPage = new URL("/download", base).toString();
   const folder = path.join(app.getPath("userData"), "updates");
-  const box = (options) => { const w = window(); return w ? dialog.showMessageBox(w, options) : dialog.showMessageBox(options); };
+  const box = (options) => { const w = window(); return w && !w.isDestroyed() && w.isVisible() ? dialog.showMessageBox(w, options) : dialog.showMessageBox(options); };
   /** A newer version unpacked and checked, waiting to be installed: { version, appPath, notes }. */
   let staged = null;
   let checking = null;
   let installOnQuit = false;
   let restartAfter = false;
+  /** The check that is running was asked for from the menu: its result is told. */
+  let askedNow = false;
+  /** Said once a run: this copy cannot be replaced where it is. */
+  let placeTold = false;
 
   // ---- Progress: the small window beside the app (Hide closes it, the download goes on), the Dock icon's bar and per cent badge.
   /** What the update is doing now (null: nothing): { line, amount, fraction (0–1, -1: not known), busy, error }. */
@@ -175,9 +197,11 @@ function createUpdater({ log, window }) {
   function openProgress() {
     if (progressWindow && !progressWindow.isDestroyed()) { progressWindow.show(); return; }
     const at = besideApp();
-    // Solid, not see-through: transparent windows are the part most likely not to draw on older macOS.
+    // Solid, not see-through: transparent windows are the part most likely not to draw on older macOS. On the oldest ones (the legacy
+    // build) an ordinary window: the Mac's title bar in place of the page's header.
+    const titled = channel === "legacy";
     const w = new BrowserWindow({
-      ...at, width: PROGRESS_W, height: PROGRESS_H, frame: false, transparent: false, backgroundColor: "#616161", roundedCorners: true,
+      ...at, width: PROGRESS_W, height: titled ? PROGRESS_H - HEADER_H : PROGRESS_H, useContentSize: true, frame: titled, transparent: false, backgroundColor: "#616161", roundedCorners: true,
       resizable: false, minimizable: false, maximizable: false, fullscreenable: false, alwaysOnTop: true, show: false, skipTaskbar: true,
       hasShadow: true, title: "Updating CharacterBazaar Studio",
       webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, javascript: true },
@@ -186,9 +210,11 @@ function createUpdater({ log, window }) {
     const reveal = () => { if (!w.isDestroyed() && !w.isVisible()) w.showInactive(); };
     // Shown when its page has loaded, or after 1.5 s whatever happens (the page then fills in when it loads).
     const fallback = setTimeout(reveal, 1500);
-    w.on("closed", () => { clearTimeout(fallback); if (progressWindow === w) progressWindow = null; });
+    w.on("closed", () => { clearTimeout(fallback); if (progressWindow === w) { progressWindow = null; if (progress && progress.error) progress = null; } });
+    // Its Download button: the server's download page, in the browser. Nothing else opens from it.
+    w.webContents.setWindowOpenHandler(({ url }) => { if (url === "cb:download") { shell.openExternal(downloadPage); setImmediate(closeProgress); } return { action: "deny" }; });
     w.webContents.on("did-finish-load", () => { sendProgress(true); reveal(); });
-    w.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(PROGRESS_PAGE)}`);
+    w.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(titled ? PROGRESS_PAGE.replace("<html>", '<html class="titled">') : PROGRESS_PAGE)}`);
   }
   function closeProgress() {
     if (progressWindow && !progressWindow.isDestroyed()) progressWindow.close();
@@ -251,25 +277,55 @@ function createUpdater({ log, window }) {
     if (!appName) throw new Error("The update has no app in it");
     const appPath = path.join(unpacked, appName);
     // The new app's own version, as a last check that it is the one listed.
-    const plist = await run("/usr/bin/plutil", ["-extract", "CFBundleShortVersionString", "raw", path.join(appPath, "Contents", "Info.plist")]);
-    if (plist.trim() !== String(data.version)) throw new Error(`The update says ${data.version} but holds ${plist.trim()}`);
+    const inside = await versionOf(appPath);
+    if (inside !== String(data.version)) throw new Error(`The update says ${data.version} but holds ${inside}`);
     return { version: String(data.version), appPath, notes: String(data.notes || "") };
   }
 
-  /** Looks for a newer version; `asked` (the menu): tells the user what it found. */
+  /** Why this copy cannot replace itself ("" when it can): run from the .dmg or a folder this user may not change. */
+  function placeProblem() {
+    const target = bundlePath();
+    if (!target.endsWith(".app")) return "it is not running from an app";
+    try { fs.accessSync(path.dirname(target), fs.constants.W_OK); return ""; } catch (_) { /* told below */ }
+    return "this copy cannot be replaced where it is. Move it to Applications, or install the new version from the download page";
+  }
+
+  /** The menu was used: the Mac's own message, with a way to the download page. */
+  async function tellFailed(message, detail) {
+    const { response } = await box({ type: "warning", message, detail, buttons: ["Download", "Close"], defaultId: 0, cancelId: 1 });
+    if (response === 0) shell.openExternal(downloadPage);
+  }
+
+  const LOOKING = { line: "Looking for the update…", amount: "", fraction: -1, busy: true };
+  /** Looks for a newer version; `asked` (the menu): shows that it looks, and tells the user what it found. */
   async function check(asked = false) {
-    // Asked while a background download runs: its progress is shown.
-    if (checking) { if (asked && progress) openProgress(); return checking; }
+    if (checking) {
+      // Asked while a background check or download runs: what it does is shown. (Ready to install: its message is already open.)
+      if (asked && !staged) { askedNow = true; if (!progress) setProgress(LOOKING); openProgress(); }
+      return checking;
+    }
+    askedNow = asked;
     checking = (async () => {
+      let downloading = false;
       try {
-        if (staged) { if (asked) await offer(); return; }
+        if (staged) { if (askedNow) await offer(); return; }
+        if (askedNow) { setProgress(LOOKING); openProgress(); }
         const found = await manifest();
         if (!newer(found.data.version, app.getVersion())) {
           log("Up to date", { channel, version: app.getVersion() });
-          if (asked) await box({ type: "info", message: "CharacterBazaar Studio is up to date", detail: `Version ${app.getVersion()} (${channel} build).` });
+          endProgress();
+          if (askedNow) await box({ type: "info", message: "CharacterBazaar Studio is up to date", detail: `Version ${app.getVersion()} (${channel} build).` });
           return;
         }
         log("Update found", { channel, from: app.getVersion(), to: found.data.version });
+        downloading = true;
+        const problem = placeProblem();
+        if (problem) {
+          log("Update not possible here", bundlePath());
+          if (!askedNow && placeTold) return;
+          placeTold = true;
+          throw new Error(problem);
+        }
         // Background checks too: the window says the app is updating (Hide closes it, the download goes on).
         openProgress();
         staged = await download(found);
@@ -279,21 +335,18 @@ function createUpdater({ log, window }) {
         await offer();
       } catch (error) {
         log("Update check failed", error);
-        const why = String(error && error.message ? error.message : error);
-        // The progress window open: it says what went wrong (Close); else, when asked, the usual message.
-        if (progressWindow && !progressWindow.isDestroyed() && progress) {
-          progress = null;
-          dockBar(null);
-          // Short enough to read in the window: without the address the server was asked for.
-          progress = { line: `The update could not be downloaded: ${why.replace(/ for https?:\/\/\S+/, "")}`, amount: "", fraction: 0, error: true };
-          sendProgress(true);
-          progress = null;
-        } else {
+        // Short enough to read: without the address the server was asked for.
+        const why = String(error && error.message ? error.message : error).replace(/ for https?:\/\/\S+/, "");
+        if (askedNow) {
           endProgress();
-          if (asked) await box({ type: "warning", message: "Could not check for updates", detail: why });
-        }
+          await tellFailed(downloading ? "CharacterBazaar Studio could not be updated" : "Could not check for updates", `${why[0].toUpperCase()}${why.slice(1)}.`);
+        } else if (downloading) {
+          setProgress({ line: `CharacterBazaar Studio could not be updated: ${why}`, amount: "", fraction: 0, error: true });
+          openProgress();
+        } else endProgress();
       } finally {
         checking = null;
+        askedNow = false;
       }
     })();
     return checking;
@@ -335,9 +388,11 @@ function createUpdater({ log, window }) {
     spawn("/bin/bash", ["-c", script], { detached: true, stdio: "ignore" }).unref();
   }
 
+  app.on("will-quit", installOnExit);
+  let started = false;
   function start() {
-    if (process.env.CB_UPDATE_OFF === "1" || process.platform !== "darwin") return;
-    app.on("will-quit", installOnExit);
+    if (started || process.env.CB_UPDATE_OFF === "1" || process.platform !== "darwin") return;
+    started = true;
     setTimeout(() => check(false), process.env.CB_UPDATE_SOON === "1" ? 3000 : 15000);
     setInterval(() => check(false), CHECK_EVERY_MS).unref();
   }
