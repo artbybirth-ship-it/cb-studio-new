@@ -848,6 +848,7 @@ exports.pasteFrames = pasteFrames;
 exports.cutFrames = cutFrames;
 exports.swapSymbol = swapSymbol;
 exports.swapSymbolFit = swapSymbolFit;
+exports.synchronizeSymbols = synchronizeSymbols;
 exports.setSwapLinked = setSwapLinked;
 exports.carryLinkedMoves = carryLinkedMoves;
 exports.reverseFrames = reverseFrames;
@@ -1141,8 +1142,11 @@ function swapSymbol(layer, from, to, scale = 1) {
  * times `fit` (lib/swapParts fitMatrix: the new transformation point where the old one was, its own turn and size), so each keyframe's move,
  * turn and tween still apply. The new part plays as it does in its own pose (its loop and first frame).
  */
-/** `still` (Swap's "Without Animation"): the new part holds its first drawing (a graphic on a single frame) instead of playing. */
-function swapSymbolFit(layer, from, to, fit, linked = true, still = false) {
+/**
+ * `still` (Swap's "Without Animation"): the new part holds its first drawing (a graphic on a single frame) instead of playing.
+ * `sync` (Swap's "Auto synchronize"): it plays on from keyframe to keyframe (synchronizeSymbols) instead of starting again on each.
+ */
+function swapSymbolFit(layer, from, to, fit, linked = true, still = false, sync = false) {
     let changed = false;
     const frames = layer.frames.map((k) => {
         if (!k.elements.some((el) => el.k === "instance" && el.item === from))
@@ -1164,6 +1168,50 @@ function swapSymbolFit(layer, from, to, fit, linked = true, still = false) {
             }),
         };
     });
+    if (!changed)
+        return layer;
+    const swapped = withFrames(layer, frames);
+    return sync && !still ? synchronizeSymbols(swapped, 0, Number.MAX_SAFE_INTEGER, to.item) : swapped;
+}
+/**
+ * Animate's Synchronize Symbols: on the keyframes after the first one touched by from…to, each symbol carries on from the frame of its own
+ * timeline it had reached on the keyframe before, so its animation runs through instead of jumping. With one keyframe touched, the one that
+ * follows it (where its tween ends) is synchronized to it. A symbol is followed while the next keyframe holds it too, playing the same way;
+ * "single frame" graphics (mouth shapes) stay. `only`: just that symbol. The same layer back when all are in step already.
+ */
+function synchronizeSymbols(layer, from, to, only) {
+    const frames = sorted(layer.frames);
+    const start = frames.findIndex((k) => end(k) > from && k.i <= to);
+    if (start < 0)
+        return layer;
+    let last = start;
+    while (last + 1 < frames.length && frames[last + 1].i <= to)
+        last += 1;
+    if (last === start)
+        last = Math.min(start + 1, frames.length - 1);
+    let changed = false;
+    for (let i = start + 1; i <= last; i += 1) {
+        const before = frames[i - 1], key = frames[i];
+        if (end(before) !== key.i)
+            continue;
+        const seen = new Map();
+        const elements = key.elements.map((el) => {
+            if (el.k !== "instance" || (only !== undefined && el.item !== only))
+                return el;
+            const nth = seen.get(el.item) ?? 0;
+            seen.set(el.item, nth + 1);
+            const was = before.elements.filter((b) => b.k === "instance" && b.item === el.item)[nth];
+            if (!was || was.symbolType !== el.symbolType || (el.symbolType === "graphic" && (was.loop !== el.loop || el.loop === "single frame")))
+                return el;
+            const [on] = carriedOn([was], before.d);
+            if (el.symbolType === "graphic" ? (el.first || 0) === on.first : (el.carried || 0) === (on.carried || 0))
+                return el;
+            changed = true;
+            return el.symbolType === "graphic" ? { ...el, first: on.first } : { ...el, carried: on.carried };
+        });
+        if (elements.some((el, n) => el !== key.elements[n]))
+            frames[i] = { ...key, elements };
+    }
     return changed ? withFrames(layer, frames) : layer;
 }
 /** The chain button: the swapped part `item` on the layer is linked (moves as one piece on every keyframe) or not. */
@@ -1202,6 +1250,9 @@ function linkedChange(was, now, inSpan = false) {
         // (A keyframe added inside a span starts the part's own timeline further on: not a change of place.)
         const place = (el) => ({ ...el, m: [0, 0, 0, 0, 0, 0], pivot: [0, 0], first: 0, carried: undefined });
         if (!sameEl(place(a), place(b)))
+            return null;
+        // Only its own timeline starts elsewhere (Synchronize Symbols on one keyframe): nothing moved, nothing to carry.
+        if (!inSpan && [0, 1, 2, 3, 4, 5].every((n) => a.m[n] === b.m[n]) && a.pivot[0] === b.pivot[0] && a.pivot[1] === b.pivot[1])
             return null;
         found = { item: a.item, from: a, to: b };
     }

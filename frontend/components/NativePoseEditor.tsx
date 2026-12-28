@@ -14,7 +14,7 @@ import { createPortal } from "react-dom";
 import { BOX_H, BOX_W, colourAtPoint, paletteOf, relativesOf, type Fit } from "../lib/native/character";
 import type { Cmd, Ease, Fill, FlaDocument, FlaElement, Keyframe, Layer, Matrix, Path, ShapeElement, Stroke, Timeline } from "../lib/fla/xfl";
 import { styleColour, type NativeRenderer } from "../lib/native/render";
-import { blankKeyframes, clearKeyframe, commit, copyFrames, moveFrames, reverseFrames, setTween, cutFrames, deleteLayers, duplicateLayers, pasteFrames, type FrameClip, history, insertBlankKeyframe, insertLayer, renameLayer, setLayerLocked, insertFrames, insertKeyframe, moveKeyframe, redo, removeFrames, resolveElements, setEase, setElement, setKeyElements, setLayerOff, setMatrix, swapSymbol, swapSymbolFit, setSwapLinked, carryLinkedMoves, undo, type History } from "../lib/native/ops";
+import { blankKeyframes, clearKeyframe, commit, copyFrames, moveFrames, reverseFrames, synchronizeSymbols, setTween, cutFrames, deleteLayers, duplicateLayers, pasteFrames, type FrameClip, history, insertBlankKeyframe, insertLayer, renameLayer, setLayerLocked, insertFrames, insertKeyframe, moveKeyframe, redo, removeFrames, resolveElements, setEase, setElement, setKeyElements, setLayerOff, setMatrix, swapSymbol, swapSymbolFit, setSwapLinked, carryLinkedMoves, undo, type History } from "../lib/native/ops";
 import { addAnchor, bendEdge, convertAnchor, curvedAt, pullAnchor, deleteAnchors, edgeAt, moveAnchors, movePoint, samePoint, shapeOutlines, shapePoints, type EdgeRef, type PointRef, type Pt } from "../lib/native/points";
 import { innerFrame, layerStateAt } from "../lib/native/evaluate";
 import { applyEdits, editsOf, libraryStateOf, parseEdits, serializeEdits, type NativeEdits } from "../lib/native/store";
@@ -69,8 +69,9 @@ import { loadMemory, onMemory, rememberNames, type NameRecord } from "../lib/mem
 import { bitsFrom, closeName, encodeBits, namesFor, type PartLook } from "../lib/nameMemory";
 import { autoNamePose, centredIn, matchInner, microCount, nameFromFile, namesOfPose, placeKey, sideless, oppositeName, pairsOf, partsAt, partsLeft, usedByPose, wrappedOf, withEnding, withName, withoutEnding, wrongSides, type PartBox } from "../lib/rig";
 import type { RigNames } from "../lib/html5CharacterCatalog";
-import SwapPanel, { SwapIcon, type SwapPanelCard } from "./SwapPanel";
-import { alignsByChin, containerOf, findCharacterSwaps, findSwaps, fitMatrix, partNameOf, partsInside, relativeSize, signatureOf, sizeOf, warmSwaps, type SwapCard, type SwapContext, type SwapWanted } from "../lib/swapParts";
+import SwapPanel, { SwapIcon, type SwapChoices, type SwapPanelCard } from "./SwapPanel";
+import { alignsByChin, containerOf, findCharacterSwaps, findSwaps, fitMatrix, partNameOf, partWords, partsInside, relativeSize, signatureOf, sizeOf, warmSwaps, type SwapCard, type SwapContext, type SwapWanted } from "../lib/swapParts";
+import { colourMatch, recolouredCopies, shortHash } from "../lib/swapColours";
 
 /** Auto rig (lib/rig): the names of the open pose's parts. */
 export type NativeRig = {
@@ -1366,7 +1367,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (swapOpen && swapItemNow && swapItemNow !== swapOpen.item) openSwap();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [swapItemNow]);
-  const doSwap = async (card: SwapCard, still = false) => {
+  const doSwap = async (card: SwapCard, { animation, sync, colours }: SwapChoices) => {
+    const still = !animation;
     const pick = card.pick, at = swapOpen;
     if (!pick || !at || !base || at.symbol !== symbol) return;
     const layer = base.layers[at.layer], target = layer && resolveElements(layer, frame)[at.el];
@@ -1374,8 +1376,25 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (layer.locked) { say(`Layer ${layer.name} is locked: unlock it to swap its part`); return; }
     try {
       say("Swapping…");
-      const [incoming] = await importElements(pick.source, [pick.element], loadedHere);
-      if (incoming?.k !== "instance") return;
+      const [copied] = await importElements(pick.source, [pick.element], loadedHere);
+      if (copied?.k !== "instance") return;
+      let incoming = copied, matched = false;
+      if (colours) {
+        // Match color against main: the copy in the colours of the part it replaces, as the open pose has both now (its unsaved edits too).
+        const names = rig?.names ?? swap?.namesFor(swap.character.id, swap.actionId) ?? {};
+        const theirs = (item: string) => pick.source.doc.symbols.get(item)?.timeline;
+        const words = partWords(theirs, pick.poseItem, pick.names);
+        const match = colourMatch({ element: pick.element, timelineOf: theirs, nameOf: words }, { element: target, timelineOf: swapTimelineOf, nameOf: partWords(swapTimelineOf, stack[0].item, names) });
+        // One copy for each part and set of colours: the same swap made again uses it again.
+        const inHand = [...working].filter(([item]) => item !== symbol).map(([item, timeline]) => (doc.symbols.get(item)?.timeline === timeline ? "" : item + JSON.stringify(timeline))).join("");
+        const stamp = shortHash(JSON.stringify([copied.item, [...match.fill], [...match.stroke]]) + inHand);
+        const made = recolouredCopies(copied.item, (item) => doc.symbols.get(item), swapTimelineOf, match, (item) => `Matched ${stamp}/${item}`);
+        if (made) {
+          await registerLibrary(loadedHere, { symbols: made.symbols, bitmaps: {}, brushes: {} });
+          incoming = { ...copied, item: made.item };
+          matched = true;
+        }
+      }
       const own = localBoxOf(layer, { layer: at.layer, el: at.el });
       const size = sizeOf(pick, { doc, poseItem: stack[0].item, level: symbol, ref: target.m, box: own ? { x: own.x0, y: own.y0, w: own.x1 - own.x0, h: own.y1 - own.y0 } : null });
       // A head meets the neck at its chin: the bottom middles of the two drawings are put together; other parts by their transformation points.
@@ -1383,12 +1402,12 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       const fit = chin
         ? fitMatrix(target.m, [(own.x0 + own.x1) / 2, own.y1], { ...incoming, m: pick.element.m }, size, [pick.box.x + pick.box.w / 2, pick.box.y + pick.box.h])
         : fitMatrix(target.m, target.pivot, { ...incoming, m: pick.element.m }, size);
-      const layers = base.layers.map((l, i) => (i === at.layer ? swapSymbolFit(l, target.item, incoming, fit, true, still) : l));
+      const layers = base.layers.map((l, i) => (i === at.layer ? swapSymbolFit(l, target.item, incoming, fit, true, still, sync) : l));
       const map = new Map(working);
       map.set(symbol, { ...base, layers, length: lengthOf(layers) });
       setHist((h) => commitLinked(h, map));
       closeSwap();
-      say(`Swapped the ${at.name} for the one of ${card.title ? `${card.label} (${card.title})` : card.label} on layer ${layer.name}, on every keyframe${still ? ", without its animation" : ""} (⌘Z undoes it)`);
+      say(`Swapped the ${at.name} for the one of ${card.title ? `${card.label} (${card.title})` : card.label} on layer ${layer.name}, on every keyframe${still ? ", without its animation" : ""}${matched ? ", in the colours of the part it replaces" : ""} (⌘Z undoes it)`);
     } catch (error) {
       say(error instanceof Error ? `Could not swap: ${error.message}` : "Could not swap");
     }
@@ -4386,6 +4405,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       }
       case "move": if (!per((l) => moveFrames(l, sel.from, sel.to, by))) say("No keyframes moved: select frames that hold keyframes (the first keyframe of a layer can only move later)."); return;
       case "reverse": if (!per((l) => reverseFrames(l, sel.from, sel.to))) say("Select frames that hold at least two keyframes, then choose Reverse Frames."); return;
+      case "synchronize": say(per((l) => synchronizeSymbols(l, sel.from, sel.to)) ? "Symbols synchronized: their animation plays on across these keyframes (⌘Z undoes it)" : "Nothing to synchronize: the symbols on these keyframes play on already, or hold a single frame."); return;
     }
   };
   const fileEaseAt = (layer: number, at: number) => {
@@ -4747,7 +4767,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
         {panelEl && createPortal(panelEl, embedded.timeline)}
         {swapOpen && swap && <SwapPanel own={swapPanelCards(swapBrowse ? swapBrowse.cards : swapCards.own)} others={swapPanelCards(swapCards.others, true)} busy={swapBrowse ? swapBrowse.busy : swapCards.busy}
           what={`poses of ${swap.character.name} with a part named ${swapOpen.name}`} browsing={swapBrowse?.characterId ?? null} onBrowse={browseSwap}
-          onPick={(picked, animation) => { const card = (swapBrowse ? swapBrowse.cards : swapCards.own).find((c) => c.key === picked.key); if (card) void doSwap(card, !animation); }} onClose={closeSwap}
+          onPick={(picked, choices) => { const card = (swapBrowse ? swapBrowse.cards : swapCards.own).find((c) => c.key === picked.key); if (card) void doSwap(card, choices); }} onClose={closeSwap}
           onUndo={doUndo} onRedo={doRedo} />}
         {partMenu && createPortal(<PartMenu x={partMenu.x} y={partMenu.y} hasPart={partMenu.hasPart} canSwap canRig={Boolean(rig)} moveUpFrom={partMenu.hasPart ? moveUpFrom : undefined} putBackInto={partMenu.hasPart ? putBackInto : undefined} onAction={(action) => partActionRef.current(action)} />, document.body)}
       </>

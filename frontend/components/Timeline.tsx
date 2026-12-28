@@ -21,7 +21,7 @@ export const selectionLayerIds = (selection: FrameSelection): string[] =>
 export type LayerDropTarget = { kind: "layer"; id: string } | { kind: "gap"; belowId: string | null };
 export type FrameAction = "keyframe" | "blank" | "insert-frame" | "remove-frames" | "clear-keyframe" | "tween" | "shape-tween" | "remove-tween";
 /** Animate's frame operations on a pose's timeline (inside a character, native poses). */
-export type FrameOp = "insert-frame" | "remove-frames" | "insert-keyframe" | "clear-keyframe" | "blank-keyframe" | "delete-drawing" | "paste-place" | "create-tween" | "create-shape-tween" | "remove-tween" | "copy" | "cut" | "paste" | "move" | "reverse";
+export type FrameOp = "insert-frame" | "remove-frames" | "insert-keyframe" | "clear-keyframe" | "blank-keyframe" | "delete-drawing" | "paste-place" | "create-tween" | "create-shape-tween" | "remove-tween" | "copy" | "cut" | "paste" | "move" | "reverse" | "synchronize";
 
 /** One keyframe of a pose's layer and the frames it holds: a plain hold, a classic or shape tween, or a blank keyframe. */
 export type PoseSpan = {
@@ -1537,6 +1537,7 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
             <button type="button" role="menuitem" disabled={!pose.canPaste} onClick={() => run("paste")}>Paste Frames<kbd>⌥⌘V</kbd></button>
             <span className="cb-frame-menu-sep" aria-hidden="true" />
             <button type="button" role="menuitem" onClick={() => run("reverse")} title="Reverse the order of the keyframes in the selected frames (Animate: Modify › Timeline › Reverse Frames)">Reverse Frames</button>
+            {pose.shapeTweens && <button type="button" role="menuitem" onClick={() => run("synchronize")} title="The symbols' own animation plays on across these keyframes instead of starting again on each (Animate: Modify › Timeline › Synchronize Symbols)">Synchronize Symbols</button>}
             {pose.onDuplicate && <>
               <span className="cb-frame-menu-sep" aria-hidden="true" />
               <button type="button" role="menuitem" onClick={() => { pose.onDuplicate?.(menu.layerIds); setMenu(null); }} title="A copy of these layers, with their frames, just above them">Duplicate Layers</button>

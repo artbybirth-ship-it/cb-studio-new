@@ -7280,7 +7280,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   };
   // ---- Frame operations, as in Animate: insert / remove frames, insert / clear keyframes, copy / cut / paste frames.
   // The pose's timeline keeps its length, so frames slide inside it. One operation is one undo step.
-  type FrameOp = "insert-frame" | "remove-frames" | "insert-keyframe" | "clear-keyframe" | "blank-keyframe" | "delete-drawing" | "paste-place" | "create-tween" | "create-shape-tween" | "remove-tween" | "copy" | "cut" | "paste" | "move" | "reverse";
+  type FrameOp = "insert-frame" | "remove-frames" | "insert-keyframe" | "clear-keyframe" | "blank-keyframe" | "delete-drawing" | "paste-place" | "create-tween" | "create-shape-tween" | "remove-tween" | "copy" | "cut" | "paste" | "move" | "reverse" | "synchronize";
   type FrameSel = { layers: number[]; from: number; to: number };
   const frameClipboard = useRef<{ layerBase: number; from?: number; items: Array<{ layer: number; offset: number; values: Record<string, number>; tween?: boolean; blank?: boolean }> } | null>(null);
   const [clipboardFilled, setClipboardFilled] = useState(false);
@@ -9299,8 +9299,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         )}
         {drawnRig && draft && <DrawnRig objects={draft.objects} ids={drawnRig} onRename={renameDrawn} onExit={() => setDrawnRig(null)} />}
         {sceneSwap && <SwapPanel own={sceneSwap.browse ? sceneSwap.browse.cards : sceneSwap.own} others={sceneSwap.others} busy={sceneSwap.browse ? sceneSwap.browse.busy : sceneSwap.busy} what="poses of this character"
-          browsing={sceneSwap.browse?.characterId ?? null} onBrowse={browseSceneSwap}
-          onPick={(card, animation) => { const objectId = sceneSwap.objectId; closeSceneSwap(); swapScenePose(objectId, card.key, !animation); }} onClose={closeSceneSwap}
+          partOptions={false} browsing={sceneSwap.browse?.characterId ?? null} onBrowse={browseSceneSwap}
+          onPick={(card, { animation }) => { const objectId = sceneSwap.objectId; closeSceneSwap(); swapScenePose(objectId, card.key, !animation); }} onClose={closeSceneSwap}
           onUndo={undo} onRedo={redo} />}
         {poseEditorFor && <CharacterPoseEditor key={poseEditorFor.characterId} characterId={poseEditorFor.characterId} actionId={poseEditorFor.actionId}
           characters={characterLibraryCharacters} onRename={renameFromPoseEditor} onChanged={refreshCharacterLibrary} onClose={closePoseEditor} />}

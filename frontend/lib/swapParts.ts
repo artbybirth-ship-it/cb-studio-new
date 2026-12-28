@@ -19,7 +19,7 @@ import { NativeRenderer } from "./native/render";
 import { resolvePoseSource, type PoseSource } from "./native/resolve";
 import { invert, mul, poseScale, scaleThrough } from "./native/library";
 import { inkBox } from "./poseThumbs";
-import { isPathItem, namesOfPose, placeKey, withoutEnding } from "./rig";
+import { isPathItem, namesOfPose, placeKey, sideless, withoutEnding } from "./rig";
 
 export type Box = { x: number; y: number; w: number; h: number };
 /** A part that can come in: where it is (its pose, the symbol it sits in) and the instance as that pose places it. */
@@ -28,6 +28,8 @@ export type SwapPick = {
   /** Its drawing's box in its own space (drawn alone, frame 1). */
   box: Box;
   sameCharacter: boolean;
+  /** The Auto rig names of its pose. */
+  names: RigNames;
 };
 export type SwapCard = {
   key: string; label: string; character: string; thumb: string | null;
@@ -46,6 +48,14 @@ export type SwapCard = {
 };
 
 const key = (name: string) => withoutEnding(name).toLowerCase();
+/**
+ * What the parts of a pose are called, for pairing the colours of two parts (lib/swapColours): the real names only, sides and numbers left
+ * out ("Left Eye 2" and "Eye" are both "eye"); "" for the names Animate made up.
+ */
+export function partWords(timelineOf: (item: string) => Timeline | undefined, poseItem: string, names: RigNames): (item: string) => string {
+  const { items } = namesOfPose(timelineOf, poseItem, names);
+  return (item) => { const name = items.get(item) || ""; return meaningfulName(name) ? sideless(key(name).split(" / ")[0]).replace(/(?:[\s_]*(?:copy|\d+))+$/, "").trim() : ""; };
+}
 const isPart = (el: FlaElement): el is InstanceElement => el.k === "instance" && !el.movedUp && !isPathItem(el.item || "");
 
 /** The name of the part at layer / element of `level` (a symbol of the pose `poseItem`), without the code: "Head". */
@@ -535,7 +545,7 @@ async function partCard(character: Html5CharacterLibraryCharacter, action: Html5
     key: `${character.id}:${action.id}`, label: action.actionName, character: character.name,
     thumb: noPicture ? null : partPicture(source.renderer, found.element),
     player: partPlayer(source.renderer, source.doc, found.element), score: found.score,
-    pick: { source, flaUrl: pose.flaUrl, poseItem: pose.item, level: found.level, element: found.element, box, sameCharacter },
+    pick: { source, flaUrl: pose.flaUrl, poseItem: pose.item, level: found.level, element: found.element, box, sameCharacter, names },
   };
 }
 

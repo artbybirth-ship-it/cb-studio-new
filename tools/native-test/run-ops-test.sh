@@ -79,3 +79,8 @@ node "$out/fixes/fixes.test.js"
 (cd "$here/../../frontend" && npx tsc lib/frameMarks.ts lib/drawing.ts --outDir "$out/marks" --module commonjs --target es2020 --skipLibCheck --moduleResolution node >/dev/null 2>&1 || true)
 cp "$here/frame_marks.test.js" "$out/marks/frame_marks.test.js"
 node "$out/marks/frame_marks.test.js"
+
+# Swap: Match color against main, Auto synchronize (lib/swapColours.ts, lib/native/ops.ts)
+(cd "$here/../../frontend" && npx tsc lib/swapColours.ts lib/native/ops.ts --outDir "$out/swap" --module commonjs --target es2020 --skipLibCheck --moduleResolution node)
+cp "$here/swap_colours.test.js" "$out/swap/"
+node "$out/swap/swap_colours.test.js"

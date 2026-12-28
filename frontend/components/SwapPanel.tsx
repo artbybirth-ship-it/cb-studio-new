@@ -9,7 +9,8 @@
  * (all its heads…), which then swap; it keeps a blue frame while shown, and the back arrow (Esc) goes back to the character's own parts
  * before it closes the panel (the user, 26 Dec 2026). The panel drags by its top strip and
  * its "From other Characters" line (DialogDragManager). Picking a card dims the panel and asks (the user's "Swap option" design, 26 Dec
- * 2026) "Current selection will Swap:" With Animation / Without Animation, Cancel / OK; the choice is remembered for the next swap.
+ * 2026) "Current selection will Swap:" With Animation / Without Animation, Cancel / OK; for a part inside a pose also "Auto synchronize" and
+ * "Match color against main." (Swap updated.svg, 28 Dec 2026). The choices are remembered for the next swap.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -31,6 +32,19 @@ export type SwapPanelCard = {
   characterId?: string;
 };
 
+/** What the "Swap" question was answered with. */
+export type SwapChoices = {
+  /** With Animation (the part plays its own animation) or Without (it holds its first drawing). */
+  animation: boolean;
+  /** Auto synchronize: its animation plays on across its layer's keyframes. */
+  sync: boolean;
+  /** Match color against main: it takes the colours of the part it replaces. */
+  colours: boolean;
+};
+const SYNC_KEY = "cb-swap-synchronize", COLOURS_KEY = "cb-swap-match-colours";
+/** A tick as it was left last time; ticked the first time. */
+const savedTick = (key: string) => { try { return localStorage.getItem(key) !== "0"; } catch { return true; } };
+const saveTick = (key: string, on: boolean) => { try { localStorage.setItem(key, on ? "1" : "0"); } catch { /* private window */ } };
 const ANIMATION_KEY = "cb-swap-with-animation";
 const savedAnimation = () => { try { return window.localStorage.getItem(ANIMATION_KEY) !== "0"; } catch { return true; } };
 const saveAnimation = (on: boolean) => { try { window.localStorage.setItem(ANIMATION_KEY, on ? "1" : "0"); } catch { /* not remembered */ } };
@@ -111,13 +125,21 @@ function Cards({ cards, onPick, empty, browse = false, shown }: { cards: SwapPan
   return <div className="cb-swap-grid">{cards.map((card) => <Card key={card.key} card={card} onPick={onPick} browse={browse} shown={browse && Boolean(shown) && card.characterId === shown} />)}</div>;
 }
 
-/** "Current selection will Swap:" (the user's Swap option design): With Animation / Without Animation, Cancel / OK. */
-function SwapAsk({ onOk, onCancel }: { onOk: (animation: boolean) => void; onCancel: () => void }) {
+const Tick = () => <svg viewBox="0 0 9.44 9.44"><polyline points="7.66 2.87 4.05 6.49 2.26 4.7" /></svg>;
+
+/** "Current selection will Swap:" (the user's Swap updated design): With / Without Animation, the two ticks (parts only), Cancel / OK. */
+function SwapAsk({ onOk, onCancel, partOptions }: { onOk: (choices: SwapChoices) => void; onCancel: () => void; partOptions: boolean }) {
   const [animation, setAnimation] = useState(savedAnimation);
-  const ok = () => { saveAnimation(animation); onOk(animation); };
+  const [sync, setSync] = useState(() => savedTick(SYNC_KEY));
+  const [colours, setColours] = useState(() => savedTick(COLOURS_KEY));
+  const ok = () => {
+    saveAnimation(animation);
+    if (partOptions) { saveTick(SYNC_KEY, sync); saveTick(COLOURS_KEY, colours); }
+    onOk({ animation, sync: partOptions && sync && animation, colours: partOptions && colours });
+  };
   return (
     <div className="cb-swap-dim" onPointerDown={(event) => { if (event.target === event.currentTarget) onCancel(); }}>
-      <div className="cb-swap-ask" role="alertdialog" aria-label="Swap" onKeyDown={(event) => { if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) { event.preventDefault(); ok(); } }}>
+      <div className={`cb-swap-ask ${partOptions ? "parts" : ""}`} role="alertdialog" aria-label="Swap" onKeyDown={(event) => { if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) { event.preventDefault(); ok(); } }}>
         <div className="cb-swap-ask-title">
           <button type="button" className="cb-swap-ask-close" aria-label="Close" title="Close (Esc)" onClick={onCancel}>
             <svg viewBox="0 0 8 8" aria-hidden="true"><line x1="1" y1="1" x2="7" y2="7" /><line x1="7" y1="1" x2="1" y2="7" /></svg>
@@ -134,6 +156,17 @@ function SwapAsk({ onOk, onCancel }: { onOk: (animation: boolean) => void; onCan
             <input type="radio" name="cb-swap-animation" checked={!animation} onChange={() => setAnimation(false)} />
             <i aria-hidden="true" /> Without Animation
           </label>
+          {partOptions && <>
+            <label className={`tick ${sync && animation ? "on" : ""} ${animation ? "" : "off"}`}
+              title={animation ? "The part's animation plays on across the keyframes of its layer instead of starting again on each one" : "Without Animation the part holds one drawing: there is nothing to synchronize"}>
+              <input type="checkbox" checked={sync && animation} disabled={!animation} onChange={(event) => setSync(event.target.checked)} />
+              <i aria-hidden="true"><Tick /></i> Auto synchronize
+            </label>
+            <label className={`tick ${colours ? "on" : ""}`} title="The new part takes the fill, stroke, shadow and light colours of the part it replaces">
+              <input type="checkbox" checked={colours} onChange={(event) => setColours(event.target.checked)} />
+              <i aria-hidden="true"><Tick /></i> Match color against main.
+            </label>
+          </>}
         </div>
         <div className="cb-swap-ask-buttons">
           <button type="button" className="cb-swap-cancel" onClick={onCancel}>Cancel</button>
@@ -144,7 +177,7 @@ function SwapAsk({ onOk, onCancel }: { onOk: (animation: boolean) => void; onCan
   );
 }
 
-export default function SwapPanel({ own, others, busy, what, onPick, onClose, onUndo, onRedo, browsing = null, onBrowse }: {
+export default function SwapPanel({ own, others, busy, what, onPick, onClose, onUndo, onRedo, browsing = null, onBrowse, partOptions = true }: {
   /** The upper section: the character's own choices, or, while `browsing`, the browsed character's. */
   own: SwapPanelCard[]; others: SwapPanelCard[];
   /** Still looking (files loading): said in the empty sections. */
@@ -155,8 +188,9 @@ export default function SwapPanel({ own, others, busy, what, onPick, onClose, on
   onBrowse?: (characterId: string | null) => void;
   /** What the character's own section would list, for its empty message ("No other poses of this character"). */
   what: string;
-  /** `animation`: With Animation (the part plays its own animation) or Without (it holds its first drawing). */
-  onPick: (card: SwapPanelCard, animation: boolean) => void;
+  onPick: (card: SwapPanelCard, choices: SwapChoices) => void;
+  /** The question also offers Auto synchronize and Match color (a part inside a pose; not a whole character on the scene). */
+  partOptions?: boolean;
   onClose: () => void;
   /** ⌘Z / ⌘⇧Z (⌘Y) typed while the search box has the caret: the editor's Undo / Redo (a swap is undone with the panel still open). */
   onUndo?: () => void;
@@ -204,7 +238,7 @@ export default function SwapPanel({ own, others, busy, what, onPick, onClose, on
       <div className="cb-swap-section cb-swap-others">
         <Cards cards={others.filter(match)} browse={Boolean(onBrowse)} shown={browsing} onPick={(card) => { if (!onBrowse) pick(card); else if (card.characterId && card.characterId !== browsing) onBrowse(card.characterId); }} empty={busy ? "Looking in the other characters…" : search ? "Nothing matches the search" : "No other characters in My characters"} />
       </div>
-      {asking && <SwapAsk onCancel={() => setAsking(null)} onOk={(animation) => { const card = asking; setAsking(null); onPick(card, animation); }} />}
+      {asking && <SwapAsk partOptions={partOptions} onCancel={() => setAsking(null)} onOk={(choices) => { const card = asking; setAsking(null); onPick(card, choices); }} />}
     </div>,
     document.body,
   );
