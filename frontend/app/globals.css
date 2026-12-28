@@ -2542,8 +2542,8 @@ header .cb-header-user-icon:focus-visible{outline:2px solid #8ca3f8;outline-offs
    with white text and a blue edge. Dark gaps between the rows and below them. */
 .cb-frame-timeline .cb-timeline-row:not(.cb-filler-row) .cb-layer-name{background:#3f3f3f!important;color:#dedede;box-shadow:inset 0 -2px 0 #2e2e2e;transition:background-color .08s linear}
 .cb-frame-timeline .cb-timeline-row:not(.cb-filler-row):hover .cb-layer-name{background:#4b4b4b!important}
-.cb-frame-timeline .cb-timeline-row.selected .cb-layer-name{background:#575757!important;color:#fff;box-shadow:inset 3px 0 0 #5468ff,inset 0 -2px 0 #2e2e2e}
-.cb-frame-timeline .cb-timeline-row.selected:hover .cb-layer-name{background:#5e5e5e!important}
+.cb-frame-timeline .cb-timeline-row.selected .cb-layer-name{background:#2f6fd6!important;color:#fff;box-shadow:inset 3px 0 0 #a9c9ff,inset 0 -2px 0 #2e2e2e}
+.cb-frame-timeline .cb-timeline-row.selected:hover .cb-layer-name{background:#3a7ae2!important}
 .cb-frame-timeline .cb-filler-row,.cb-frame-timeline .cb-filler-row .cb-layer-name{background:#262626!important}
 .cb-frame-timeline .cb-layer-select{color:inherit;background:transparent}
 .cb-frame-timeline .cb-layer-select span,.cb-frame-timeline .cb-layer-title{font-size:12.5px!important;line-height:1.2;color:inherit;letter-spacing:.01em}
@@ -2561,11 +2561,11 @@ header .cb-header-user-icon:focus-visible{outline:2px solid #8ca3f8;outline-offs
 /* character layers (they hold just their character): teal frames and a teal stripe on the name */
 .cb-frame-timeline .cb-frame-span.cb-span-character{background-color:#2f7a72}
 .cb-frame-timeline .cb-timeline-row.is-character .cb-layer-name{box-shadow:inset 3px 0 0 #3cc4b4,inset 0 -2px 0 #2e2e2e}
-.cb-frame-timeline .cb-timeline-row.is-character.selected .cb-layer-name{box-shadow:inset 3px 0 0 #3cc4b4,inset 6px 0 0 #5468ff,inset 0 -2px 0 #2e2e2e}
+.cb-frame-timeline .cb-timeline-row.is-character.selected .cb-layer-name{box-shadow:inset 3px 0 0 #3cc4b4,inset 6px 0 0 #a9c9ff,inset 0 -2px 0 #2e2e2e}
 /* ⌘G groups (one row, like a symbol): purple frames and stripe; ⤵ goes inside */
 .cb-frame-timeline .cb-frame-span.cb-span-group{background-color:#5e4a94}
 .cb-frame-timeline .cb-timeline-row.is-group .cb-layer-name{box-shadow:inset 3px 0 0 #a98cf0,inset 0 -2px 0 #2e2e2e}
-.cb-frame-timeline .cb-timeline-row.is-group.selected .cb-layer-name{box-shadow:inset 3px 0 0 #a98cf0,inset 6px 0 0 #5468ff,inset 0 -2px 0 #2e2e2e}
+.cb-frame-timeline .cb-timeline-row.is-group.selected .cb-layer-name{box-shadow:inset 3px 0 0 #a98cf0,inset 6px 0 0 #a9c9ff,inset 0 -2px 0 #2e2e2e}
 .cb-frame-timeline .cb-layer-enter{font-size:13px;line-height:1;color:#cdbcff}
 .cb-frame-timeline .cb-layer-enter:hover{color:#fff}
 /* the tool icons above the layers: light grey and white on a dark bar */
@@ -2743,7 +2743,7 @@ header .cb-header-user-icon:focus-visible{outline:2px solid #8ca3f8;outline-offs
 .cb-project-tab-row>.cb-canvas-zoom-toolbar{margin-left:0}
 
 /* v142: frame selection (drag across frames and layers) in Animate's blue. */
-.cb-frame-timeline .cb-frame-selection{background:rgba(88,140,230,.5);box-shadow:inset 0 0 0 1px rgba(140,180,255,.55)}
+.cb-frame-timeline .cb-frame-selection{background:rgba(56,128,246,.72);box-shadow:inset 0 0 0 1px #a9c9ff}
 
 /* Entered body part: the character's other replaced parts dim with the rest of it. */
 .cb-persistent-part-replacement.cb-part-dimmed{opacity:.4}

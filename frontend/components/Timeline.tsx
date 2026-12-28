@@ -1120,7 +1120,8 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
         setPoseGhost({ ids, from: carried.from + shift, to: carried.to + shift });
       } else if (drag.mode === "move") {
         // Everything moves by the same number of frames, and nothing goes before frame 1.
-        const earliest = Math.min(...(drag.moves || []).map((item) => item.startFrame), drag.carried ? drag.carried.from : Infinity);
+        // A whole frame line selected (from frame 1) can still go back over the empty frames before its content.
+        const earliest = Math.min(...(drag.moves || []).map((item) => item.startFrame), drag.carried?.from || Infinity);
         const shift = Math.max(-earliest, delta);
         if (shift === drag.delta) return;
         drag.delta = shift;
@@ -1175,7 +1176,7 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
         // The selection travels with the moved frames.
         const carried = drag.carried;
         const shift = drag.delta || 0;
-        if (carried) onSelectFrames?.({ layerId: drag.layerId, ...(carried.layerIds.length > 1 ? { layerIds: carried.layerIds } : {}), from: carried.from + shift, to: carried.to + shift });
+        if (carried) onSelectFrames?.({ layerId: drag.layerId, ...(carried.layerIds.length > 1 ? { layerIds: carried.layerIds } : {}), from: Math.max(0, carried.from + shift), to: carried.to + shift });
       } else if (drag.active) onClipDragChange?.(false);
       else onSelectFrames?.({ layerId: drag.layerId, from: drag.pressedFrame, to: drag.pressedFrame });
       setDrag(null);

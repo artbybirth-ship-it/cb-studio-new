@@ -3031,12 +3031,13 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const keys = Array.from(new Set(rows.map(keyOf)));
     const members = objects.filter((item) => keys.includes(keyOf(item)) && item.type !== "empty");
     if (!members.length) return { layerId: keys[0], ...(keys.length > 1 ? { layerIds: keys } : {}), from: 0, to: lastSceneFrame };
-    const spans = members.map((item) => {
+    const ends = members.map((item) => {
       const start = Math.max(0, Number(item.startTime || 0));
       const startFrame = Math.round(start * fps);
-      return { from: startFrame, to: item.actionDurationMs ? Math.max(startFrame, Math.round((start + item.actionDurationMs / 1000) * fps) - 1) : Math.max(startFrame, lastSceneFrame) };
+      return item.actionDurationMs ? Math.max(startFrame, Math.round((start + item.actionDurationMs / 1000) * fps) - 1) : Math.max(startFrame, lastSceneFrame);
     });
-    return { layerId: keys[0], ...(keys.length > 1 ? { layerIds: keys } : {}), from: Math.min(...spans.map((span) => span.from)), to: Math.max(...spans.map((span) => span.to)) };
+    // The layer's whole frame line (Animate): from frame 1, the empty frames before its content too.
+    return { layerId: keys[0], ...(keys.length > 1 ? { layerIds: keys } : {}), from: 0, to: Math.max(...ends) };
   }, [draft, duration]);
   /** A pick on the canvas takes whole ⌘G groups (not the group that was entered); picking
    *  something outside the entered group leaves it. */

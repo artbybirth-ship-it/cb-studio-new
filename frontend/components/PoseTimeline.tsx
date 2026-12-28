@@ -47,9 +47,12 @@ function PoseTimelineView(props: Props) {
   const [head, changeHead] = useTimelineHead();
   const [closed, setClosed] = useState<Set<number>>(new Set());
   const [frameSel, setFrameSel] = useState<FrameSelection>(null);
+  // The frames selected are a layer's whole line (its name clicked, or its part picked on the stage), not a range dragged out.
+  const wholeLine = useRef(false);
   // The pose editor's Edit multiple frames ("Selected frames") hears which frames are selected here.
   useEffect(() => {
-    const range = frameSel ? { from: Math.min(frameSel.from, frameSel.to), to: Math.max(frameSel.from, frameSel.to) } : null;
+    // A whole layer picked is not a range for "Selected frames" (as on the scene).
+    const range = frameSel && !wholeLine.current ? { from: Math.min(frameSel.from, frameSel.to), to: Math.max(frameSel.from, frameSel.to) } : null;
     window.dispatchEvent(new CustomEvent("cb-pose-frames", { detail: range }));
   }, [frameSel]);
   const [layerSel, setLayerSel] = useState<number | null>(null);
@@ -115,7 +118,14 @@ function PoseTimelineView(props: Props) {
   const bottomFirst = useMemo(() => [...layers].reverse(), [JSON.stringify(layers)]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- Layers
+  // A layer's whole frame line (Animate): frame 1 to its last frame; several layers: to the end of the longest.
+  const layerLine = (ids: number[]): FrameSelection => {
+    const to = Math.max(0, ...ids.map((id) => (layerAt(id)?.frames || []).reduce((end, key) => Math.max(end, key.i + key.d), 0))) - 1;
+    return to < 0 ? null : { layerId: idOf(ids[0]), ...(ids.length > 1 ? { layerIds: ids.map(idOf) } : {}), from: 0, to };
+  };
   const pickLayers = (ids: number[], main: number | null) => {
+    wholeLine.current = true;
+    setFrameSel(ids.length ? layerLine(ids) : null);
     setLayerPick(ids);
     setLayerSel(main);
     if (ids.length > 1 && onPickLayers) onPickLayers(ids);
@@ -144,6 +154,7 @@ function PoseTimelineView(props: Props) {
 
   // ---- Frames: a click picks the layer's part on the stage and the keyframe (its ease and opacity in the head); the playhead goes there.
   const selectFrames = (sel: FrameSelection, options?: { quiet?: boolean }) => {
+    wholeLine.current = false;
     setFrameSel(sel);
     if (!sel || options?.quiet) return;
     const ids = selectionLayerIds(sel).map(indexOf);
@@ -174,6 +185,18 @@ function PoseTimelineView(props: Props) {
     const next = moveAnchor(anchors, k, to);
     if (next) onSetKeys(index, isUnchanged(layer, next) ? null : next);
   };
+  // A part picked on the stage selects its layer's whole frame line too (Animate).
+  const stageKey = viewRows.filter((row) => row.layer.type !== "folder" && (litLayers.has(row.id) || row.layer.props?.some((prop) => lit.has(prop)))).map((row) => row.id).join(",");
+  useEffect(() => {
+    if (!stagePressedLast()) return;
+    // Edit multiple frames on "Selected frames": the range dragged out stays while parts are picked.
+    if (head.multi && head.multiFrames === "selected" && frameSel && !wholeLine.current) return;
+    const ids = stageKey ? stageKey.split(",").map(Number) : [];
+    wholeLine.current = true;
+    setFrameSel(ids.length ? layerLine(ids) : null);
+    setLayerPick(ids);
+    setLayerSel(ids[0] ?? null);
+  }, [stageKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const pose: PoseActions = {
     canPaste, shapeTweens: Boolean(shapeTweens), picked: layerPick.map(idOf),
     onOp: (op, ids, from, to) => void runOp(op, { layers: ids.map(indexOf), from, to }),
