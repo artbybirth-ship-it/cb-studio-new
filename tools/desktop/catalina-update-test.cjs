@@ -11,7 +11,7 @@
  *   auto     the check a start makes: downloaded, installed, opened again        menu     "Check for Updates…"
  *   late     the menu while the first page has not loaded yet                    damaged  a damaged download: told, Download button
  *   locked   an app in a folder that cannot be written: told, nothing downloaded current  the menu when up to date
- *   built    the release's own updater, as published (0.1.30 and before: the update never gets through)
+ *   built    the release's own updater, as packed (0.1.30 and before: the update never gets through; later ones must update)
  */
 const { execFileSync, spawn } = require("child_process");
 const fs = require("fs"), http = require("http"), os = require("os"), path = require("path");
@@ -25,6 +25,8 @@ const shots = option("--shots", "");
 const zip = path.join(built, fs.readdirSync(built).find((f) => f.endsWith("-update-universal.zip")));
 const asar = path.join(front, "node_modules/.bin/asar");
 const T = fs.mkdtempSync(path.join(os.tmpdir(), "cb-catalina-"));
+// Up to 0.1.30 the packed updater used a macOS 12 option: on Catalina its updates always failed.
+const faulty = channel === "legacy" && Number(release.split(".")[2]) <= 30 && release.startsWith("0.1.");
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 /** Loaded before the app: Catalina's answers, the menu clicked, messages answered and written down, windows written down. */
@@ -112,7 +114,7 @@ async function runCase(name) {
   let gone = false; child.on("exit", () => { gone = true; });
   const events = () => { try { return fs.readFileSync(path.join(dir, "events.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l)); } catch { return []; } };
   const log = () => { try { return fs.readFileSync(path.join(dir, "Library/Logs/CharacterBazaar Studio/main.log"), "utf8"); } catch { return ""; } };
-  const updates = ["auto", "menu", "late"].includes(name);
+  const updates = ["auto", "menu", "late"].includes(name) || (name === "built" && !faulty);
   const over = () => (updates ? gone && fs.existsSync(bundle) && !fs.existsSync(`${bundle}.replaced`) && packedVersion(bundle) === release
     : name === "damaged" ? events().some((e) => e.what === "browser") : name === "built" ? /Update check failed/.test(log()) : events().some((e) => e.what === "message"));
   for (let i = 0; i < 180 && !over(); i += 1) await sleep(500);
@@ -131,7 +133,7 @@ async function runCase(name) {
     damaged: [["not installed", version === from], ["told in the window", shown.some((s) => s.error && s.get !== "none")], ["Download opens the page", e.some((x) => x.what === "browser" && /\/download$/.test(x.url))]],
     locked: [["not installed", version === from], ["told, with Download", said.some((s) => /could not be updated/.test(s.message) && s.buttons[0] === "Download")], ["nothing downloaded", !(asked[name] || []).some((f) => f.endsWith(".zip"))]],
     current: [["says up to date", said.some((s) => /up to date/.test(s.message))], ["progress closed", !shown.some((s) => s.error)]],
-    built: [["never gets through (the old fault)", version === from && /Unknown format specifier/.test(log())]],
+    built: !faulty ? [["updated", version === release], ["opened again", reopened], ["progress seen", shown.some((s) => s.visible && /\d+%/.test(s.amount))]] : [["never gets through (the old fault)", version === from && /Unknown format specifier/.test(log())]],
   }[name];
   const bad = checks.filter(([, ok]) => !ok);
   console.log(`${bad.length ? "FAIL" : "ok  "} ${name}: ${checks.map(([what, ok]) => `${what}${ok ? "" : " NO"}`).join(", ")}`);
