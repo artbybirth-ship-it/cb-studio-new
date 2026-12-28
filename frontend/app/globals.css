@@ -4625,6 +4625,7 @@ button.cb-rig-pill.cb-rig-exit{position:absolute;right:18px;top:14px}
 .cb-pe-btn:hover:not(:disabled){background:#1677f0}
 .cb-pe-btn:focus-visible{outline:calc(1.2 * var(--u)) solid #fff;outline-offset:calc(1 * var(--u))}
 .cb-pe-btn:disabled{opacity:.55;cursor:default}
+.cb-pe-btn.cb-pe-step{padding:0;border-radius:calc(7.8 * var(--u));font-size:calc(8.6 * var(--u))}
 .cb-pe-add{justify-content:flex-start;padding-left:calc(12.5 * var(--u))}
 .cb-pe-add svg{width:calc(10.8 * var(--u));height:calc(10.8 * var(--u));fill:none;stroke:#fff;stroke-width:1.1;flex:none}
 .cb-pe-preview{border-radius:calc(9.62 * var(--u));background:#5f605f;overflow:hidden}

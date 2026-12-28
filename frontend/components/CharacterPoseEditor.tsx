@@ -293,6 +293,11 @@ export default function CharacterPoseEditor({ characterId, actionId: firstAction
   if (!character || !action) return null;
 
   const others = character.actions.filter((item) => item.id !== action.id);
+  // Prev / next go by the poses' numbers (01KL, 02KL…); a character without a code, by the library's order.
+  const numberOf = (item: Html5CharacterLibraryAction) => character.rig?.poses?.[item.id]?.no || character.actions.indexOf(item) + 1;
+  const inOrder = [...character.actions].sort((a, b) => numberOf(a) - numberOf(b));
+  const place = inOrder.findIndex((item) => item.id === action.id);
+  const before = inOrder[place - 1], after = inOrder[place + 1];
   const scrollStrip = (direction: number) => {
     const el = strip.current;
     if (el) el.scrollBy({ left: direction * el.clientWidth, behavior: "smooth" });
@@ -346,6 +351,11 @@ export default function CharacterPoseEditor({ characterId, actionId: firstAction
           {playing && <canvas ref={playCanvas} width={360} height={480} />}
           {picture && <span className="cb-pe-unsaved">Not saved</span>}
         </div>
+
+        <button type="button" className="cb-pe-btn cb-pe-step" style={at(250.2, 268.2, 42.6, 15.6)} disabled={busy || !before}
+          onClick={() => before && choosePose(before.id)} title={before ? `Edit ${before.actionName}` : "This is the first pose"}>Prev</button>
+        <button type="button" className="cb-pe-btn cb-pe-step" style={at(352.6, 268.2, 42.6, 15.6)} disabled={busy || !after}
+          onClick={() => after && choosePose(after.id)} title={after ? `Edit ${after.actionName}` : "This is the last pose"}>next</button>
 
         {error && <p className="cb-pe-error" role="alert" style={at(18.9, 266.5, 230, 18)}>{error}</p>}
 
