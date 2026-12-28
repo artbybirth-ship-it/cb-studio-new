@@ -108,6 +108,8 @@ import { centred, orientPiece, strokeOutline, strokeParts } from "@/lib/expand";
 import { prepareLocalFonts, textOutlines } from "@/lib/textOutline";
 import ExpandDialog, { type ExpandOptions } from "./ExpandDialog";
 import LargePictureDialog from "./LargePictureDialog";
+import CloseProjectDialog, { type CloseAnswer } from "./CloseProjectDialog";
+import { hasUnsavedFileChanges, rememberSavedFile } from "@/lib/fileSaveState";
 import DrawnRig, { drawnUnits, type DrawnUnit } from "./DrawnRig";
 import RigCodeDialog from "./RigCodeDialog";
 import CharacterPoseEditor from "./CharacterPoseEditor";
@@ -3633,6 +3635,12 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       if (commandOrControl && !event.altKey && !event.shiftKey && event.code === "KeyO") {
         event.preventDefault();
         void fileActionsRef.current.open();
+        return;
+      }
+      // ⌘W closes the project, as the × on its tab. Not over a dialog.
+      if (commandOrControl && !event.altKey && !event.shiftKey && event.code === "KeyW") {
+        event.preventDefault();
+        if (!event.repeat && !document.querySelector(MODAL_DIALOG)) fileActionsRef.current.close();
         return;
       }
       // File menu: ⌘R / ⌘I import to stage, ⇧⌘O external library, ⇧⌘E export, ⌘N new file (⌥⌘N in the
@@ -8545,17 +8553,21 @@ export default function EditorShell({ projectId }: { projectId: string }) {
 
   // Save Project: store on the server, then write a .cb file to a place the user picks
   // (asked the first time; later saves overwrite that file, Save As asks again).
-  const save = async (saveAs = false) => {
+  // True once the .cb file is written with everything in it.
+  const save = async (saveAs = false): Promise<boolean> => {
     try {
       await saveCurrentScene();
       const current = useEditorStore.getState().project;
-      if (!current) return;
-      const result = await saveProjectFile(current.id, buildProjectFile(current, current.scenes), saveAs);
+      if (!current) return false;
+      const file = buildProjectFile(current, current.scenes);
+      const result = await saveProjectFile(current.id, file, saveAs);
+      if (result.status !== "cancelled") rememberSavedFile(current.id, file);
       const missing = saveMissingNotice(result.missing);
       if (missing) showNotice(missing, "error");
       else if (result.status === "saved") showNotice(`Saved to ${result.name}`);
       else if (result.status === "downloaded") showNotice(`${result.name} saved to your Downloads folder (this browser can't choose a folder).`);
-    } catch (error) { showNotice(error instanceof Error ? error.message : "Save failed", "error"); }
+      return !missing && result.status !== "cancelled";
+    } catch (error) { showNotice(error instanceof Error ? error.message : "Save failed", "error"); return false; }
   };
 
   // Open Project: a .cb file becomes a new project in a new tab.
@@ -8620,7 +8632,28 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     setPlayhead(0);
     router.push(`/editor/${id}`);
   };
+  // The × on the tab and ⌘W: asks first when the .cb file doesn't have the latest changes.
+  const [closeAsk, setCloseAsk] = useState<{ title: string; answer: (answer: CloseAnswer) => void } | null>(null);
+  const closingRef = useRef(false);
   const closeProjectTab = async (id: string) => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    try {
+      if (id === projectId) {
+        await saveCurrentScene();
+        const current = useEditorStore.getState().project;
+        if (current && hasUnsavedFileChanges(current.id, buildProjectFile(current, current.scenes))) {
+          setPlaying(false);
+          const answer = await new Promise<CloseAnswer>((resolve) => setCloseAsk({ title: current.title || "Untitled Project", answer: resolve }));
+          setCloseAsk(null);
+          if (answer === "cancel" || (answer === "save" && !(await save()))) return;
+        }
+      }
+      await removeProjectTab(id);
+    } catch (error) { showNotice(error instanceof Error ? error.message : "Could not close the project", "error"); }
+    finally { closingRef.current = false; }
+  };
+  const removeProjectTab = async (id: string) => {
     const before = readOpenProjects();
     const remaining = removeOpenProject(id);
     setOpenTabs(remaining);
@@ -8737,7 +8770,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   };
   const comingSoon = (name: string) => showNotice(`${name} is coming soon`);
 
-  const fileActions = { save, open: openProjectFile, importFile: () => importInputRef.current?.click(), externalLibrary: () => comingSoon("Open External Library"), exportVideo, newFile };
+  const fileActions = { save, open: openProjectFile, importFile: () => importInputRef.current?.click(), externalLibrary: () => comingSoon("Open External Library"), exportVideo, newFile, close: () => { if (project) void closeProjectTab(project.id); } };
   const fileActionsRef = useRef(fileActions);
   fileActionsRef.current = fileActions;
 
@@ -9319,6 +9352,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
           characters={characterLibraryCharacters} onRename={renameFromPoseEditor} onChanged={refreshCharacterLibrary} onClose={closePoseEditor} />}
         {rigCodeFor && rigCharacterOf(rigCodeFor) && <RigCodeDialog key={rigCodeFor} character={rigCharacterOf(rigCodeFor)!} characters={characterLibraryCharacters} onSave={(change) => saveRigCode(rigCodeFor, change)} onCancel={() => setRigCodeFor(null)} />}
         {largeAsk && <LargePictureDialog files={largeAsk.files} onAnswer={largeAsk.answer} />}
+        {closeAsk && <CloseProjectDialog title={closeAsk.title} onAnswer={closeAsk.answer} />}
         {expandOpen && (() => {
           const items = expandTargets();
           return <ExpandDialog initial={expandPrefs} has={expandHas(items)} onDone={(options) => void runExpand(options)} onCancel={() => setExpandOpen(false)} />;

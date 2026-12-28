@@ -2,6 +2,7 @@ import { api, type ProjectFileMissing } from "@/lib/api";
 import { cleanFps } from "@/lib/frameRate";
 import { desktopBridge, desktopFileOf, desktopProjectOf, forgetDesktopFile, rememberDesktopFile, type DesktopOpenedFile } from "@/lib/desktopFiles";
 import { isPhoneApp } from "@/lib/mobile/bridge";
+import { rememberSavedFile } from "@/lib/fileSaveState";
 import type { EditorData, Project, Scene } from "@/types";
 
 // ".cb" project files carry everything the project shows, like an Animate .fla: a ZIP with the
@@ -198,6 +199,9 @@ async function createProjectFromFile(file: CbProjectFile): Promise<string> {
     const target = index === 0 && created.scenes[0] ? created.scenes[0] : await api.addScene(created.id);
     await api.updateScene(target.id, { name: scenes[index].name, duration_seconds: scenes[index].duration_seconds, editor_data: scenes[index].editor_data });
   }
+  // As it now is in the app: closing it unchanged asks nothing (lib/fileSaveState).
+  const opened = await api.getProject(created.id);
+  rememberSavedFile(created.id, buildProjectFile(opened, opened.scenes));
   return created.id;
 }
 
