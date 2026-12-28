@@ -1,6 +1,7 @@
 import { api, type ProjectFileMissing } from "@/lib/api";
 import { cleanFps } from "@/lib/frameRate";
 import { desktopBridge, desktopFileOf, desktopProjectOf, forgetDesktopFile, rememberDesktopFile, type DesktopOpenedFile } from "@/lib/desktopFiles";
+import { isPhoneApp } from "@/lib/mobile/bridge";
 import type { EditorData, Project, Scene } from "@/types";
 
 // ".cb" project files carry everything the project shows, like an Animate .fla: a ZIP with the
@@ -93,7 +94,8 @@ async function unpackProjectFile(data: Blob, name: string): Promise<{ file: CbPr
 
 const fileNameFor = (title: string) => `${(title || "Untitled Project").replace(/[\\/:*?"<>|]+/g, " ").trim() || "Untitled Project"}.cb`;
 
-type SaveResult = { status: "saved" | "downloaded" | "cancelled"; name: string; missing: ProjectFileMissing[] };
+/** "shared": the phone app shows its own Share sheet for the file. */
+type SaveResult = { status: "saved" | "downloaded" | "cancelled" | "shared"; name: string; missing: ProjectFileMissing[] };
 
 /**
  * Write the project to a .cb file, with its characters and media packed in. Chrome, Edge and the
@@ -101,6 +103,7 @@ type SaveResult = { status: "saved" | "downloaded" | "cancelled"; name: string; 
  * download the file instead. missing: what the project uses that isn't on this computer.
  */
 export async function saveProjectFile(projectId: string, file: CbProjectFile, saveAs = false): Promise<SaveResult> {
+  if (isPhoneApp()) return { status: "shared", ...await api.saveProjectFileOnPhone(file, file.project.title) };
   // Desktop app, a project opened from a .cb in Finder: Save writes that file again.
   const bridge = desktopBridge();
   const desktopPath = saveAs ? null : desktopFileOf(projectId);
@@ -146,6 +149,10 @@ export const saveMissingNotice = (missing: ProjectFileMissing[]) =>
 /** Let the user pick a .cb file. Returns null when they cancel. */
 type PickedProjectFile = { file: CbProjectFile; installed: string[]; missing: ProjectFileMissing[]; handle?: WritableHandle };
 export async function pickProjectFile(): Promise<PickedProjectFile | null> {
+  if (isPhoneApp()) {
+    const opened = await api.openProjectFileOnPhone();
+    return opened && { ...opened, file: parseProjectFile(JSON.stringify(opened.file)) };
+  }
   const picker = (window as PickerWindow).showOpenFilePicker;
   if (picker) {
     let handles: Array<ReadableHandle & WritableHandle>;

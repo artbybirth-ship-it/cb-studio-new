@@ -100,14 +100,14 @@ export default function PhoneControls() {
     return () => document.removeEventListener("pointerdown", onPointerDown, true);
   }, []);
 
-  // The Colour Picker puts the cursor in its colour code box when it opens, which on a phone brings up the keyboard
-  // over the picker. There the box takes the cursor only when tapped.
+  // The Colour Picker and the Swap panel put the cursor in a box (colour code, search) when they open, which on a phone
+  // brings up the keyboard over them. There the box takes the cursor only when tapped.
   useEffect(() => {
     let tapped: EventTarget | null = null;
     const onPointerDown = (event: PointerEvent) => { tapped = event.target; };
     const onFocusIn = (event: FocusEvent) => {
       const field = event.target as HTMLElement | null;
-      if (field instanceof HTMLInputElement && field.closest(".cb-cp-dialog") && !(tapped instanceof Node && field.contains(tapped))) field.blur();
+      if (field instanceof HTMLInputElement && field.closest(".cb-cp-dialog, .cb-swap-panel") && !(tapped instanceof Node && field.contains(tapped))) field.blur();
     };
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("focusin", onFocusIn, true);

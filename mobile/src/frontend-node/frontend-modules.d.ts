@@ -25,6 +25,13 @@ declare module '@frontend/lib/server/localCharacterLibrary' {
   export function withUniqueActionIds(character: Character): Character;
 }
 
+declare module '@frontend/lib/server/cbBundle' {
+  export const BUNDLE_PROJECT: string;
+  export const BUNDLE_MEDIA: string;
+  /** Character package folders and single files a project uses, each with the name of the layer that uses it first. */
+  export function collectMediaRefs(project: unknown): { packages: Map<string, string>; files: Map<string, string> };
+}
+
 declare module '@frontend/lib/server/flaTimeline' {
   export const FLA_TIMELINE_VERSION: number;
 }

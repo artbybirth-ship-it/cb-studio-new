@@ -7,7 +7,7 @@ banati hain.
 
 | Folder | Kya hai |
 |---|---|
-| `mobile/` (repo mein sabse upar, `frontend/` ke barabar mein) | Phone app: Home, projects ki list, phone mein save, backup (React Native / Expo) |
+| `mobile/` (repo mein sabse upar, `frontend/` ke barabar mein) | Phone app: Home, projects ki list, phone mein save, `.cb` file banana aur kholna (React Native / Expo) |
 | `frontend/lib/mobile/` (yeh folder) | Editor ka phone wala layout, ungli ka kaam, aur phone app se baat-cheet (web code) |
 
 Phone app editor ko WebView mein dikhati hai.

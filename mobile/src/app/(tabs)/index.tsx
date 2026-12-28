@@ -10,7 +10,7 @@ import { RenameDialog } from '@/components/rename-dialog';
 import { EmptyState, Screen } from '@/components/screen';
 import { Colors, MaxContentWidth, Spacing } from '@/constants/theme';
 import { shareFile } from '@/editor/export-receiver';
-import { backupProject, pickBackup, restoreBackup } from '@/lib/project-backup';
+import { addProjectFromFile, type MissingItem, pickProjectFile, saveStoredProject } from '@/lib/project-file';
 import { deleteProject, duplicateProject, listProjects, renameProject } from '@/lib/project-store';
 import type { ProjectSummary } from '@/lib/project-types';
 
@@ -23,6 +23,12 @@ function openProject(id: string) {
 
 function newProject() {
   router.push('/new-project');
+}
+
+/** "Rudra, bg.png": what a project uses that is not here. */
+function namesOf(missing: MissingItem[]) {
+  const names = [...new Set(missing.map((item) => (item.what === 'character' ? item.name : item.path.split('/').pop() || item.name)))];
+  return names.length > 4 ? `${names.slice(0, 4).join(', ')} and ${names.length - 4} more` : names.join(', ');
 }
 
 export default function ProjectsScreen() {
@@ -70,29 +76,39 @@ export default function ProjectsScreen() {
 
   const percent = (label: string) => (done: number, total: number) => setBusy(`${label} ${Math.round((done / total) * 100)}%`);
 
-  const backUp = async (project: ProjectSummary) => {
-    setBusy('Making the backup…');
+  const saveFile = async (project: ProjectSummary) => {
+    setBusy('Making the .cb file…');
     try {
-      const file = await backupProject(project.id, percent('Making the backup…'));
+      const { file, missing } = await saveStoredProject(project.id, percent('Making the .cb file…'));
       setBusy(null);
-      await shareFile(file);
+      if (missing.length) {
+        Alert.alert('Some things are missing', `These are not on this phone, so the file does not have them: ${namesOf(missing)}`, [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Share anyway', onPress: () => run(() => shareFile(file), 'Could not share') },
+        ]);
+      } else await shareFile(file);
     } catch (error) {
       setBusy(null);
-      Alert.alert('Could not back up', error instanceof Error ? error.message : String(error));
+      Alert.alert('Could not save the file', error instanceof Error ? error.message : String(error));
     }
   };
 
-  const restore = async () => {
+  const openFile = async () => {
     try {
-      const file = await pickBackup();
-      if (!file) return;
-      setBusy('Restoring…');
-      const project = await restoreBackup(file, percent('Restoring…'));
+      const picked = await pickProjectFile();
+      if (!picked) return;
+      setBusy('Opening…');
+      const { project, missing } = await addProjectFromFile(picked, percent('Opening…'));
       setBusy(null);
-      Alert.alert('Project restored', `"${project.title}" is in your projects.`);
+      Alert.alert(
+        'Project added',
+        missing.length
+          ? `"${project.title}" is in your projects, but the file does not have everything it uses, so some layers are empty: ${namesOf(missing)}. Save the .cb again on the device it was made on.`
+          : `"${project.title}" is in your projects.`,
+      );
     } catch (error) {
       setBusy(null);
-      Alert.alert('Could not restore', error instanceof Error ? error.message : String(error));
+      Alert.alert('Could not open the file', error instanceof Error ? error.message : String(error));
     }
     await refresh();
   };
@@ -106,7 +122,7 @@ export default function ProjectsScreen() {
       action={
         hasProjects ? (
           <View style={styles.actions}>
-            <SecondaryButton label="Restore" onPress={restore} />
+            <SecondaryButton label="Open .cb" onPress={openFile} />
             <PrimaryButton label="+ New" onPress={newProject} />
           </View>
         ) : undefined
@@ -116,7 +132,7 @@ export default function ProjectsScreen() {
       ) : !hasProjects ? (
         <EmptyState title="No projects yet" hint="Make your first animation. Everything is saved on this phone.">
           <PrimaryButton label="New project" onPress={newProject} style={styles.emptyButton} />
-          <SecondaryButton label="Restore a backup" onPress={restore} />
+          <SecondaryButton label="Open a .cb file" onPress={openFile} />
         </EmptyState>
       ) : (
         <FlatList
@@ -148,7 +164,7 @@ export default function ProjectsScreen() {
                 { label: 'Open', onPress: () => openProject(menuFor.id) },
                 { label: 'Rename', onPress: () => setRenaming(menuFor) },
                 { label: 'Duplicate', onPress: () => run(() => duplicateProject(menuFor.id), 'Could not duplicate') },
-                { label: 'Backup', onPress: () => backUp(menuFor) },
+                { label: 'Save as .cb file', onPress: () => saveFile(menuFor) },
                 { label: 'Delete', destructive: true, onPress: () => confirmDelete(menuFor) },
               ]
             : []

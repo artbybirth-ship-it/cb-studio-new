@@ -347,3 +347,44 @@ html.cb-phone body { overscroll-behavior: none; }
   .cb-phone .cb-ap .cb-ap-row .cb-ap-group + .cb-ap-group { margin-top: 6px; }
   .cb-phone .cb-ap .cb-ap-btn { width: 100%; height: 36px; border-left: 0; border-top: 1px solid #727272; }
 }
+
+/* Swap (another pose or character, another head or hand): a sheet, its two lists one above the other; sideways, side by side beside the tools. */
+.cb-phone .cb-swap-panel {
+  top: auto !important; left: var(--pb-side) !important; right: 0 !important; bottom: var(--pb-bar) !important; width: auto !important;
+  height: min(68dvh, 600px) !important; max-height: none !important; z-index: 84; border: 0; border-radius: 16px 16px 0 0;
+  box-shadow: 0 -10px 30px rgba(0, 0, 0, .45); display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 54px minmax(0, 1fr) 34px minmax(0, 1fr);
+}
+.cb-phone .cb-swap-top, .cb-phone .cb-swap-section, .cb-phone .cb-swap-divider { position: static; height: auto; }
+.cb-phone .cb-swap-top { padding: 0 14px; gap: 10px; cursor: default; }
+.cb-phone .cb-swap-back { flex: none; width: 48px; height: 38px; border-radius: 19px; }
+.cb-phone .cb-swap-search { flex: 1 1 auto; width: auto; min-width: 0; height: 38px; border-radius: 19px; }
+.cb-phone .cb-swap-search input { font-size: 16px; } /* smaller: iPhones zoom the page in on it */
+.cb-phone .cb-swap-section { padding: 4px 14px 8px; overscroll-behavior: contain; }
+.cb-phone .cb-swap-grid { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 10px; }
+.cb-phone .cb-swap-card, .cb-phone .cb-swap-card-face { width: 100%; }
+.cb-phone .cb-swap-card-face { height: 110px; }
+.cb-phone .cb-swap-card-playbutton { width: 30px; height: 30px; }
+.cb-phone .cb-swap-divider { margin: 0 14px; font-size: 13px; cursor: default; }
+.cb-phone .cb-swap-ask { zoom: 1.6; }
+@media (orientation: landscape) {
+  .cb-phone .cb-swap-panel {
+    top: var(--pb-top) !important; right: auto !important; width: min(520px, 66vw) !important; height: auto !important; border-radius: 0 16px 16px 0;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: 46px 26px minmax(0, 1fr);
+  }
+  .cb-phone .cb-swap-top { grid-column: 1 / -1; }
+  .cb-phone .cb-swap-own { grid-column: 1; grid-row: 2 / 4; }
+  .cb-phone .cb-swap-divider { grid-column: 2; grid-row: 2; }
+  .cb-phone .cb-swap-others { grid-column: 2; grid-row: 3; }
+}
+
+/* File › Open file (recent projects, Open from device): a sheet too; as on the desktop, its last button would be below the screen. */
+.cb-phone .cb-popover.cb-open-panel {
+  top: auto !important; left: var(--pb-side) !important; right: 0 !important; bottom: var(--pb-bar) !important; width: auto !important;
+  max-height: 68dvh !important; overflow-y: auto !important; z-index: 84; border: 0; border-radius: 16px 16px 0 0; box-shadow: 0 -10px 30px rgba(0, 0, 0, .45);
+}
+.cb-phone .cb-open-panel::before, .cb-phone .cb-open-panel::after { display: none; }
+@media (orientation: landscape) {
+  .cb-phone .cb-popover.cb-open-panel {
+    top: var(--pb-top) !important; right: auto !important; bottom: 0 !important; width: min(340px, 60vw) !important; max-height: none !important; border-radius: 0 16px 16px 0;
+  }
+}

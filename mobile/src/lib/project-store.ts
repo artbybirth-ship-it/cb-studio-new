@@ -205,22 +205,35 @@ export function duplicateProject(id: string): Promise<Project | null> {
   });
 }
 
-/** A project from a backup (src/lib/project-backup.ts), added as a new one with new ids. Its characters and media are already in place. */
-export function restoreProject(source: Project, thumbnail: Uint8Array | null): Promise<Project> {
+/** A project from a .cb file (src/lib/project-file.ts), added as a new one with new ids. Its characters and media are already in place. */
+export function addOpenedProject(source: Pick<Project, 'title' | 'width' | 'height' | 'fps' | 'scenes'>, thumbnail: Uint8Array | null): Promise<Project> {
   return serial(async () => {
     const created = now();
     const id = randomUUID();
     const base = (String(source.title || '').trim() || 'Untitled').slice(0, 180);
     const titles = new Set((await listProjects()).map((project) => project.title));
     let title = base;
-    for (let n = 1; titles.has(title); n += 1) title = n === 1 ? `${base} (restored)` : `${base} (restored ${n})`;
+    for (let n = 2; titles.has(title); n += 1) title = `${base} (${n})`;
     const project: Project = {
-      ...source,
       id,
       title,
+      width: source.width,
+      height: source.height,
+      fps: source.fps,
       status: 'draft',
       thumbnail_url: thumbnail ? await saveMediaFile(`project_thumbnails/${id}.jpg`, thumbnail) : '',
-      scenes: source.scenes.map((scene) => ({ ...scene, id: randomUUID(), project: id })),
+      scenes: [...source.scenes]
+        .sort((a, b) => (a.order || 0) - (b.order || 0))
+        .map((scene, order) => ({
+          id: randomUUID(),
+          project: id,
+          name: String(scene.name || `Scene ${order + 1}`).slice(0, 200),
+          order,
+          duration_seconds: Number(scene.duration_seconds) > 0 ? Number(scene.duration_seconds) : 5,
+          editor_data: scene.editor_data,
+          created_at: created,
+          updated_at: created,
+        })),
       created_at: created,
       updated_at: created,
     };

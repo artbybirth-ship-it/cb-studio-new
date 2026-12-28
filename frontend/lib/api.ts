@@ -170,6 +170,12 @@ export const api = {
     form.append("file", file, name);
     return request<{ file: unknown; installed: string[]; missing: ProjectFileMissing[] }>(`${API}/project-files/unpack`, { method: "POST", body: form });
   },
+  /** Phone app only (mobile/src/lib/project-file.ts): the phone packs the .cb itself and offers to share it. */
+  saveProjectFileOnPhone: (project: unknown, title: string) =>
+    request<{ name: string; missing: ProjectFileMissing[] }>(`${API}/project-files/phone-save`, { method: "POST", body: JSON.stringify({ project, title }) }),
+  /** Phone app only: the phone lets the person pick a .cb and unpacks it. null: cancelled. */
+  openProjectFileOnPhone: () =>
+    request<{ file: unknown; installed: string[]; missing: ProjectFileMissing[] } | null>(`${API}/project-files/phone-open`, { method: "POST" }),
   getAdminSession: () => request<{ authenticated: boolean }>(`${API}/admin/session`),
   adminLogin: (loginId: string, password: string) =>
     request<{ authenticated: boolean }>(`${API}/admin/session`, { method: "POST", body: JSON.stringify({ loginId, password }) }),

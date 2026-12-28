@@ -129,7 +129,7 @@ export default function ProjectEditorScreen() {
     if (message.type === 'api') {
       pendingRequests.current += 1;
       try {
-        const reply = await answerEditorRequest(message);
+        const reply = await answerEditorRequest(message, setExported);
         webview.current?.injectJavaScript(`window.__cbPhoneReply && window.__cbPhoneReply(${JSON.stringify(reply)}); true;`);
       } finally {
         pendingRequests.current -= 1;
@@ -209,7 +209,8 @@ export default function ProjectEditorScreen() {
         visible={exported !== null}
         title={exported ? `${exported.name} · ${sizeLabel(exported.size)}` : undefined}
         actions={exported ? [
-          {
+          // A project file (.cb) is not a picture or a video: it goes to Drive, WhatsApp, Files…
+          ...(/\.cb$/i.test(exported.name) ? [] : [{
             label: 'Save to Gallery',
             onPress: () => runSafely(async () => {
               await saveToGallery(exported);
@@ -218,7 +219,7 @@ export default function ProjectEditorScreen() {
                 { text: 'Done' },
               ]);
             }),
-          },
+          }]),
           { label: 'Share…', onPress: () => runSafely(() => shareFile(exported)) },
         ] : []}
         onClose={() => setExported(null)}

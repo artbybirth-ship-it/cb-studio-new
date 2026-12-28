@@ -5,6 +5,7 @@
  */
 import { randomUUID } from 'expo-crypto';
 
+import type { ExportedFile } from '@/editor/export-receiver';
 import { saveMediaFile } from '@/lib/media';
 import {
   addScene,
@@ -71,7 +72,7 @@ const safeExt = (name: string) => {
 
 const MAX_PICTURE_BYTES = 30 * 1024 * 1024;
 
-async function route(request: PhoneRequest): Promise<Answer> {
+async function route(request: PhoneRequest, onFile: (file: ExportedFile) => void): Promise<Answer> {
   const url = new URL(request.url, 'http://phone');
   const path = url.pathname.replace(/\/+$/, '');
   const method = request.method;
@@ -172,6 +173,19 @@ async function route(request: PhoneRequest): Promise<Answer> {
       return 'error' in result ? { status: 400, body: result } : ok(result);
     }
   }
+  // File › Save and File › Open file (.cb). The phone packs the file and picks it itself: a big one does not go through the page.
+  if (path === '/api/project-files/phone-save' && method === 'POST') {
+    const files = await import('@/lib/project-file');
+    const { project, title } = jsonBody(request);
+    if (!project || typeof project !== 'object') return fail(400, 'project is required');
+    const { file, missing } = await files.saveProjectFile(project as Record<string, unknown>, String(title || ''));
+    onFile(file);
+    return ok({ name: file.name, missing });
+  }
+  if (path === '/api/project-files/phone-open' && method === 'POST') {
+    const files = await import('@/lib/project-file');
+    return ok(await files.openProjectFile());
+  }
   // Backgrounds, FX and SFX libraries: empty on the phone for now.
   if (path === '/api/assets/media-library' && method === 'GET') return ok({ packages: [], items: [] });
   if (path === '/api/assets/fonts' && method === 'GET') return ok([]);
@@ -179,10 +193,10 @@ async function route(request: PhoneRequest): Promise<Answer> {
   return fail(404, `Not available on the phone yet (${method} ${path})`);
 }
 
-/** One request from the editor, answered. Never throws: errors become a 500 the editor can show. */
-export async function answerEditorRequest(request: PhoneRequest): Promise<PhoneReply> {
+/** One request from the editor, answered. Never throws: errors become a 500 the editor can show. onFile: a file made for the person. */
+export async function answerEditorRequest(request: PhoneRequest, onFile: (file: ExportedFile) => void): Promise<PhoneReply> {
   try {
-    const answer = await route(request);
+    const answer = await route(request, onFile);
     return { id: request.id, ...answer };
   } catch (error) {
     return { id: request.id, status: 500, body: { detail: error instanceof Error ? error.message : String(error) } };

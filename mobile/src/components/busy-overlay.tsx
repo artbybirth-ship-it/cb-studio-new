@@ -3,7 +3,7 @@ import { ActivityIndicator, Modal, StyleSheet, View } from 'react-native';
 import { ThemedText } from '@/components/themed-text';
 import { Colors, Spacing } from '@/constants/theme';
 
-/** Covers the screen while something long runs (a project's backup), so nothing else can be tapped. */
+/** Covers the screen while something long runs (saving or opening a .cb file), so nothing else can be tapped. */
 export function BusyOverlay({ message }: { message: string | null }) {
   return (
     <Modal visible={message !== null} transparent animationType="fade" onRequestClose={() => undefined} statusBarTranslucent>
