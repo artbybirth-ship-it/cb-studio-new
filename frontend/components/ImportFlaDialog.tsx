@@ -40,7 +40,8 @@ export default function ImportFlaDialog({ file, onImport, onFallback, onClose }:
   const [progress, setProgress] = useState(0);
   const [characterName, setCharacterName] = useState(() => safeFileName(file.name.replace(/\.fla$/i, "")));
   const [rows, setRows] = useState<Row[]>([]);
-  const [previews, setPreviews] = useState<Record<string, string> | null>(null);
+  const [previews, setPreviews] = useState<Record<string, string>>({});
+  const [previewed, setPreviewed] = useState(false);
   const [skipped, setSkipped] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -87,8 +88,23 @@ export default function ImportFlaDialog({ file, onImport, onFallback, onClose }:
         if (cancelled) return;
         setOpened(result);
         setRows(result.poses.map((pose) => ({ item: pose.item, library: pose.name, generic: pose.generic, name: pose.name, edited: false, include: true })));
-        const drawn = await posePreviews(result).catch(() => ({ images: {}, skipped: [] }));
-        if (!cancelled) { setPreviews(drawn.images); setSkipped(drawn.skipped); }
+        // Each pose's first frame, drawn as the canvas and the library draw it; each picture shows as it is made.
+        const missing: string[] = [];
+        const loaded = await (source.current ||= loadedFrom(result.doc)).catch(() => { source.current = null; return null; });
+        for (const { item } of result.poses) {
+          if (cancelled) return;
+          let image = "";
+          try {
+            if (loaded && !drawings.current.has(item)) drawings.current.set(item, drawingOfItem(loaded.renderer, item, result.doc.fps || 30));
+            const pose = drawings.current.get(item);
+            if (pose) image = poseFrameImage(pose, 0);
+          } catch { /* drawn by the web player below */ }
+          if (image) setPreviews((now) => ({ ...now, [item]: image })); else missing.push(item);
+          await new Promise((resolve) => setTimeout(resolve));
+        }
+        if (cancelled) return;
+        const rest = await posePreviews(result, missing).catch(() => ({ images: {}, skipped: [] }));
+        if (!cancelled) { setPreviews((now) => ({ ...now, ...rest.images })); setSkipped(rest.skipped); setPreviewed(true); }
       } catch (cause) {
         if (!cancelled) onFallback(file, cause instanceof Error ? cause.message : "unreadable file");
       }
@@ -167,7 +183,7 @@ export default function ImportFlaDialog({ file, onImport, onFallback, onClose }:
                   <label className="cb-fla-import-pick" title={row.include ? "Untick to leave this pose out" : "Tick to import this pose"}>
                     <input type="checkbox" checked={row.include} onChange={(event) => setRow(row.item, { include: event.target.checked })} />
                     <span className="cb-fla-import-thumb">
-                      {thumbs[row.item] || previews?.[row.item] ? <img src={thumbs[row.item]?.image ?? previews?.[row.item]} alt="" /> : <i>{previews ? "No preview" : "Drawing…"}</i>}
+                      {thumbs[row.item] || previews[row.item] ? <img src={thumbs[row.item]?.image ?? previews[row.item]} alt="" /> : <i>{previewed ? "No preview" : "Drawing…"}</i>}
                     </span>
                   </label>
                   <button type="button" className="cb-fla-import-auto" disabled={drawing || busy || still(row.item)} onClick={() => void autoThumbnail([row.item])}

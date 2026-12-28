@@ -48,11 +48,12 @@ function stableId(bytes: Uint8Array, extra: string): string {
   return (hash(1) + hash(2)).toUpperCase();
 }
 
-/** Frame 0 of every pose, fitted into width × height (data URLs by library item), and what the
- *  poses use that is not imported yet. */
-export async function posePreviews(opened: OpenedFla, width = 150, height = 190): Promise<{ images: Record<string, string>; skipped: string[] }> {
+/** What the poses use that is not imported yet, and frame 0 of the poses in `items` as the web player draws it, fitted into width × height
+ *  (data URLs by library item): for the poses the native drawing (lib/poseThumbs drawingOfItem) could not draw. */
+export async function posePreviews(opened: OpenedFla, items: readonly string[], width = 150, height = 190): Promise<{ images: Record<string, string>; skipped: string[] }> {
   const id = `PREVIEW${Date.now().toString(16).toUpperCase()}`;
   const result = await writeCreateJs(opened.doc, "Preview", opened.poses.map((pose) => ({ item: pose.item, name: pose.name, include: true })), id);
+  if (!items.length) return { images: {}, skipped: result.skipped };
   const jsUrl = URL.createObjectURL(new Blob([result.js], { type: "text/javascript" }));
   const iframe = document.createElement("iframe");
   iframe.setAttribute("aria-hidden", "true");
@@ -75,6 +76,7 @@ export async function posePreviews(opened: OpenedFla, width = 150, height = 190)
     })));
     const out: Record<string, string> = {};
     for (const pose of opened.poses) {
+      if (!items.includes(pose.item)) continue;
       try {
         type Clip = { nominalBounds?: { x: number; y: number; width: number; height: number } | null; scaleX: number; scaleY: number; x: number; y: number; gotoAndStop(frame: number): void };
         const Pose = lib[result.poseClasses[pose.item]] as (new () => Clip) | undefined;
