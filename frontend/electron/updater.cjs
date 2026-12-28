@@ -22,6 +22,8 @@
  *
  * Only command line tools and options that macOS 10.15 has may be used here (plutil's "raw", which the version check used up to 0.1.30,
  * came with macOS 12: no update ever got through on 10.15 and 11). tools/desktop/catalina-update-test.cjs runs a whole update that way.
+ * Unpacked apps are deleted with original-fs: Electron's fs reads app.asar as a folder and fails on it (up to 0.1.33, what a failed
+ * update left in updates/ then stopped every later one).
  *
  * CB_UPDATE_URL overrides the server (checks); CB_UPDATE_OFF=1 turns updates off; CB_UPDATE_TEST=1 installs and restarts without asking,
  * CB_UPDATE_SOON=1 checks 3 s after start (checks).
@@ -29,6 +31,8 @@
 const { app, dialog, BrowserWindow, screen, shell } = require("electron");
 const crypto = require("crypto");
 const fs = require("fs");
+// The file system without Electron's reading of .asar files as folders: an unpacked app can only be deleted with it.
+const plainFs = require("original-fs");
 const http = require("http");
 const https = require("https");
 const os = require("os");
@@ -250,7 +254,10 @@ function createUpdater({ log, window }) {
     if (!zip || !zip.url || !/^[0-9a-f]{128}$/.test(String(zip.sha512 || ""))) throw new Error("The update lists no download");
     fs.mkdirSync(folder, { recursive: true });
     // Earlier downloads and unpacked versions are let go.
-    for (const name of fs.readdirSync(folder)) fs.rmSync(path.join(folder, name), { recursive: true, force: true });
+    // One that cannot be removed never stops the update.
+    for (const name of fs.readdirSync(folder)) {
+      try { plainFs.rmSync(path.join(folder, name), { recursive: true, force: true }); } catch (error) { log("Old download not removed", name, error); }
+    }
     const zipFile = path.join(folder, `${data.version}.zip`);
     let shown = -1;
     const title = `Downloading CharacterBazaar Studio ${data.version}`;
@@ -269,7 +276,8 @@ function createUpdater({ log, window }) {
       fs.rmSync(zipFile, { force: true });
       throw new Error("The downloaded update is not the one signed: not installed");
     }
-    const unpacked = path.join(folder, data.version);
+    // A folder of its own each time: never on top of what an earlier try left.
+    const unpacked = fs.mkdtempSync(path.join(folder, `${data.version}-`));
     setProgress({ line: "Unpacking…", amount: "", fraction: -1, busy: true });
     await run("/usr/bin/ditto", ["-x", "-k", zipFile, unpacked]);
     fs.rmSync(zipFile, { force: true });

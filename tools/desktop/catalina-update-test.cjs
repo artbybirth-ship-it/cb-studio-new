@@ -7,6 +7,8 @@
  *        [--channel main] (the build for macOS 12 and later, with nothing held back)
  *
  * As on Catalina: the system says it is Darwin 19, and the command line options it does not have fail as they do there (plutil's "raw").
+ * The cases that update start with an app a failed update left unpacked in updates/ (up to 0.1.33 it could not be deleted: Electron
+ * reads app.asar as a folder, "ENOTDIR … rmdir", so nothing was downloaded again).
  * It cannot show what Catalina itself draws. Everything is in a temporary folder; the user's own app, data and log are not touched.
  *   auto     the check a start makes: downloaded, installed, opened again        menu     "Check for Updates…"
  *   late     the menu while the first page has not loaded yet                    damaged  a damaged download: told, Download button
@@ -27,6 +29,7 @@ const asar = path.join(front, "node_modules/.bin/asar");
 const T = fs.mkdtempSync(path.join(os.tmpdir(), "cb-catalina-"));
 // Up to 0.1.30 the packed updater used a macOS 12 option: on Catalina its updates always failed.
 const faulty = channel === "legacy" && Number(release.split(".")[2]) <= 30 && release.startsWith("0.1.");
+const newerThan33 = !release.startsWith("0.1.") || Number(release.split(".")[2]) > 33;
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 /** Loaded before the app: Catalina's answers, the menu clicked, messages answered and written down, windows written down. */
@@ -110,6 +113,10 @@ async function runCase(name) {
   if (name === "late") env.CBT_MENU = "ready";
   if (name === "damaged") env.CBT_GET = "1";
   if (name === "locked") { env.CBT_MENU = "shown"; fs.chmodSync(path.dirname(bundle), 0o555); }
+  // What a failed update leaves behind: an unpacked app in updates/. (A packed updater from before 0.1.34 cannot get past it.)
+  const left = path.join(dir, "data", "updates", "0.1.22");
+  const leftover = name !== "built" || newerThan33;
+  if (leftover) { fs.mkdirSync(left, { recursive: true }); execFileSync("/bin/cp", ["-Rc", path.join(T, "base/CharacterBazaar Studio.app"), left]); }
   const child = spawn(path.join(bundle, "Contents/MacOS/CharacterBazaar Studio"), [], { env, stdio: "ignore" });
   let gone = false; child.on("exit", () => { gone = true; });
   const events = () => { try { return fs.readFileSync(path.join(dir, "events.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l)); } catch { return []; } };
@@ -135,6 +142,7 @@ async function runCase(name) {
     current: [["says up to date", said.some((s) => /up to date/.test(s.message))], ["progress closed", !shown.some((s) => s.error)]],
     built: !faulty ? [["updated", version === release], ["opened again", reopened], ["progress seen", shown.some((s) => s.visible && /\d+%/.test(s.amount))]] : [["never gets through (the old fault)", version === from && /Unknown format specifier/.test(log())]],
   }[name];
+  if (leftover && updates) checks.push(["leftover cleared", !fs.existsSync(left)]);
   const bad = checks.filter(([, ok]) => !ok);
   console.log(`${bad.length ? "FAIL" : "ok  "} ${name}: ${checks.map(([what, ok]) => `${what}${ok ? "" : " NO"}`).join(", ")}`);
   if (bad.length || process.argv.includes("--events")) console.log(e.filter((x, i) => x.what !== "shows" || i % 4 === 0).map((x) => `      ${JSON.stringify(x)}`).join("\n"), "\n", log().split("\n").filter((l) => /pdat|rror/.test(l)).slice(-12).join("\n"));
