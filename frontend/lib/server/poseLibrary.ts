@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto";
 import { promises as fs } from "fs";
 import path from "path";
-import type { Html5CharacterLibraryAction, Html5CharacterLibraryCharacter, PoseThumb } from "@/lib/html5CharacterCatalog";
+import type { Html5CharacterLibraryAction, Html5CharacterLibraryCharacter, MasterThumb, PoseThumb } from "@/lib/html5CharacterCatalog";
 import { localMediaRoot, updateStore, type LocalCharacterPackage } from "@/lib/server/localStore";
 import { BACKUPS_DIR } from "@/lib/server/characterRig";
 
@@ -10,6 +10,7 @@ import { BACKUPS_DIR } from "@/lib/server/characterRig";
  *
  * - setPoseThumb: a pose's picture (drawn by the app, a frame picked with Auto thumbnail, or an image the user added), kept in the
  *   package's cb-thumbs folder under a random name (a duplicated package keeps working: only its id changes in the address).
+ * - setMasterThumb: the picture on the character's own card: one of its poses, or an image the user added (kept in cb-thumbs too).
  * - removePose: takes one pose out of a character for good; its player folder and picture go to the backups folder (pruned like Auto rig's).
  */
 export const THUMBS_DIR = "cb-thumbs";
@@ -30,7 +31,7 @@ const inside = (url: unknown, packageId: string): string | null => {
   try { plain = decodeURIComponent(plain); } catch { /* as it is */ }
   return plain.startsWith(prefix) && !plain.split("/").includes("..") ? plain.slice(prefix.length) : null;
 };
-const thumbFileOf = (thumb: PoseThumb | undefined, packageId: string): string | null => {
+const thumbFileOf = (thumb: { url?: string } | undefined, packageId: string): string | null => {
   const rel = thumb ? inside(thumb.url, packageId) : null;
   return rel && rel.startsWith(`${THUMBS_DIR}/`) && !rel.slice(THUMBS_DIR.length + 1).includes("/") ? path.join(rootOf(packageId), rel) : null;
 };
@@ -95,6 +96,39 @@ export async function setPoseThumb(packageId: string, data: PoseThumbRequest, op
   }
   if (old) await fs.rm(old, { force: true }).catch(() => undefined);
   return { actionId: String(data.actionId), poseThumb: next };
+}
+
+/** masterThumb: { actionId } = that pose's picture, { image } = a picture of the user's own, null = chosen automatically. Mirrors set_master_thumb. */
+export async function setMasterThumb(packageId: string, data: { characterId?: string; masterThumb?: unknown }): Promise<{ characterId: string; masterThumb: MasterThumb | null }> {
+  checkId(packageId);
+  if (data.masterThumb !== null && (typeof data.masterThumb !== "object" || Array.isArray(data.masterThumb))) throw new Error("masterThumb must be an object");
+  const body = data.masterThumb as { actionId?: unknown; image?: unknown } | null;
+  let written = "";
+  let next: MasterThumb | null = null;
+  if (body?.image !== undefined) {
+    const { bytes, ext } = imageOf(body.image);
+    const name = `${randomUUID().replace(/-/g, "")}.${ext}`, folder = path.join(rootOf(packageId), THUMBS_DIR);
+    await fs.mkdir(folder, { recursive: true });
+    written = path.join(folder, name);
+    await fs.writeFile(written, bytes);
+    next = { url: `/media/character_libraries/${packageId}/${THUMBS_DIR}/${name}` };
+  } else if (body) next = { actionId: String(body.actionId || "") };
+  let old: string | null = null;
+  try {
+    await updateStore((store) => {
+      const pkg = store.characterPackages.find((item) => item.id === packageId);
+      if (!pkg) throw new Error("Character library package not found");
+      const character = next?.actionId !== undefined ? poseOf(pkg, data.characterId, next.actionId).character : pkg.characters.find((item) => item.id === String(data.characterId || ""));
+      if (!character) throw new Error("Character not found");
+      old = thumbFileOf(character.masterThumb, packageId);
+      if (next) character.masterThumb = next; else delete character.masterThumb;
+    });
+  } catch (error) {
+    if (written) await fs.rm(written, { force: true }).catch(() => undefined);
+    throw error;
+  }
+  if (old) await fs.rm(old, { force: true }).catch(() => undefined);
+  return { characterId: String(data.characterId), masterThumb: next };
 }
 
 /** After a character's drawing changed (Auto rig "Move up"): the pictures the app drew are drawn again. Chosen images stay. */
@@ -162,6 +196,7 @@ export async function removePose(packageId: string, data: RemovePoseRequest): Pr
     }
     character.actions = character.actions.filter((item) => item !== action);
     if (character.rig?.poses?.[actionId]) delete character.rig.poses[actionId];
+    if (character.masterThumb?.actionId === actionId) delete character.masterThumb; // chosen automatically again
     pkg.actionCount = pkg.characters.reduce((sum, item) => sum + item.actions.length, 0);
 
     const kept = (await fs.readdir(backups).catch(() => [] as string[])).filter((item) => item.startsWith(`${packageId}-pose-`)).sort();

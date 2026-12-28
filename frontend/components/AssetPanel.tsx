@@ -7,10 +7,13 @@ import type { MediaLibraryItem } from "@/lib/mediaLibrary";
 import MediaLibraryBrowser from "./MediaLibraryBrowser";
 import CharacterThumb from "./CharacterThumb";
 import Popover from "./Popover";
-import { PoseEditPencil, usePoseEditMenu } from "./PoseEditButton";
+import { useEscClose } from "@/lib/escClose";
+import { MasterThumbIcon, PoseEditPencil, usePoseEditMenu } from "./PoseEditButton";
 import { api } from "@/lib/api";
 import { resolvePoseSource } from "@/lib/native/resolve";
 import { colourKeyOf } from "@/lib/poseThumbs";
+import MasterThumbnailDialog from "./MasterThumbnailDialog";
+import { masterPose } from "@/lib/masterThumb";
 import ImportFlaDialog, { type FlaImportExtras } from "./ImportFlaDialog";
 import { isFlaFile } from "@/lib/fla/importFla";
 
@@ -76,13 +79,13 @@ const sameCategory = (a: string, b: string) => a.trim().toLowerCase() === b.trim
 
 const renderCharacterThumb = (thumbUrl: string | undefined, label: string) => <CharacterThumb thumbUrl={thumbUrl} label={label} />;
 
-/** Cover pose for a character card, chosen automatically: Front, then any front view, then idle/standing, then the first pose. */
-const coverPose = (character: Html5CharacterLibraryCharacter) => {
-  const withThumb = character.actions.filter((action) => action.thumbUrl);
-  const find = (test: (name: string) => boolean) => withThumb.find((action) => test(action.actionName.toLowerCase()));
-  return find((name) => name === "front") || find((name) => /\bfront\b/.test(name)) || find((name) => name.includes("front"))
-    || find((name) => /idle|stand/.test(name)) || withThumb[0] || character.actions[0];
-};
+/** The picture on a character's own card: the user's own picture, else its master pose's (lib/masterThumb.ts). */
+function CharacterCover({ character }: { character: Html5CharacterLibraryCharacter }) {
+  const url = character.masterThumb?.url;
+  const [broken, setBroken] = useState<string | null>(null); // its file is gone: the automatic one
+  return url && url !== broken ? <img src={url} alt={character.name} className="cb-thumb-fit-image" draggable={false} onError={() => setBroken(url)} />
+    : renderCharacterThumb(masterPose(character)?.thumbUrl, character.name);
+}
 
 // Tile and tool icons traced from "Library Panel.svg" so they stay sharp at any panel width.
 const TILE_STROKE = { fill: "none", stroke: "#3a3a3a", strokeWidth: 4, strokeMiterlimit: 10 } as const;
@@ -220,7 +223,7 @@ export default function AssetPanel({ onAddReferenceCharacter, selectedReferenceC
   const zipInput = useRef<HTMLInputElement>(null);
   const flaInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement | null>(null);
-  const { characters, packages, loading: libraryLoading, uploading, error: libraryError, uploadCustom, deleteCustom, refresh: refreshLibrary } = useCharacterLibrary();
+  const { characters, loading: libraryLoading, uploading, error: libraryError, uploadCustom, deleteCustoms, refresh: refreshLibrary } = useCharacterLibrary();
   const [characterView, setCharacterView] = useState<string | null>(() => readRememberedView().characterView);
   // Inside My characters: the character whose poses are open (null = the character list).
   const [openCharacterId, setOpenCharacterId] = useState<string | null>(() => readRememberedView().openCharacterId ?? null);
@@ -296,13 +299,16 @@ export default function AssetPanel({ onAddReferenceCharacter, selectedReferenceC
     const result = await uploadCustom(zip);
     let done = "", failed = "";
     // A package already there keeps what it has.
-    if (!result.duplicate && (extras.removed.length || extras.thumbs.length)) {
+    if (!result.duplicate) {
       try {
         for (const character of result.characters) {
           if (extras.removed.length) await api.setLibraryRemoved(result.packageId, character.id, extras.removed);
-          for (const action of extras.thumbs.length ? character.actions : []) {
+          let master = extras.master; // the starred pose, until it is found
+          for (const action of character.actions) {
+            if (!master && !extras.thumbs.length) break;
             const pose = await resolvePoseSource(action.assetUrl);
             const found = pose && [pose.item, pose.item.trim(), extras.itemOfClass(pose.js)];
+            if (found && master && found.includes(master)) { await api.setMasterThumb(result.packageId, character.id, { actionId: action.id }); master = null; }
             const thumb = found && extras.thumbs.find((item) => found.includes(item.item));
             if (thumb) await api.setPoseThumb(result.packageId, character.id, action.id, { image: thumb.image, kind: "frame", frame: thumb.frame, colors: colourKeyOf(undefined) });
           }
@@ -356,11 +362,6 @@ export default function AssetPanel({ onAddReferenceCharacter, selectedReferenceC
     }
   };
 
-  const removeCustom = async (packageId: string, name: string) => {
-    if (!window.confirm(`Delete "${name}" from your library? Characters already placed on a canvas will stop working.`)) return;
-    try { await deleteCustom(packageId); } catch { /* shown via library error */ }
-  };
-
   const generateImage = async () => {
     const value = prompt.trim();
     if (!value || working) return;
@@ -392,15 +393,17 @@ export default function AssetPanel({ onAddReferenceCharacter, selectedReferenceC
   })));
 
   // Edit (Character Pose editor) is offered on My characters only; the pencil and the menu never place the character.
-  const poseMenu = usePoseEditMenu(onEditPose);
+  const [thumbnailOf, setThumbnailOf] = useState<string | null>(null); // the character whose Master thumbnail box is open
+  const thumbnailCharacter = thumbnailOf ? characters.find((item) => item.id === thumbnailOf) : undefined;
+  const poseMenu = usePoseEditMenu(onEditPose, setThumbnailOf);
   const canEditPoses = (characterId: string) => {
     const found = characters.find((item) => item.id === characterId);
     return Boolean(onEditPose && found?.origin === "custom" && found.libraryPackageId);
   };
   const editPencil = (characterId: string, actionId: string | undefined, label: string) => (actionId && canEditPoses(characterId)
     ? <PoseEditPencil label={label} onEdit={() => onEditPose?.(characterId, actionId)} /> : null);
-  const editMenuProps = (characterId: string, actionId: string | undefined) => (actionId && canEditPoses(characterId)
-    ? { onContextMenu: (event: ReactMouseEvent) => poseMenu.open(event, characterId, actionId) } : {});
+  const editMenuProps = (characterId: string, actionId: string | undefined, own = false) => (actionId && canEditPoses(characterId)
+    ? { onContextMenu: (event: ReactMouseEvent) => poseMenu.open(event, characterId, actionId, own) } : {});
 
   const drawCards = (items: ReturnType<typeof toCards>) => items.map((card) => {
     const rigs = rigging?.characterId === card.characterId, rigged = rigs && rigging?.actionId === card.actionId;
@@ -420,16 +423,57 @@ export default function AssetPanel({ onAddReferenceCharacter, selectedReferenceC
     );
   });
 
-  // One card per character; opening it shows all of its poses.
-  const drawCharacterCards = (items: Html5CharacterLibraryCharacter[]) => items.map((character) => (
-    <button key={character.id} type="button" className="cb-visual-card cb-character-card" onClick={() => { setSearch(""); setOpenCharacterId(character.id); }}
-      {...editMenuProps(character.id, coverPose(character)?.id)}
-      title={`${character.name} — ${character.actions.length} pose${character.actions.length === 1 ? "" : "s"}`}>
-      <strong className="cb-pose-label">{character.name}</strong>
-      <span className="cb-visual-card-thumb portrait">{renderCharacterThumb(coverPose(character)?.thumbUrl, character.name)}{editPencil(character.id, coverPose(character)?.id, coverPose(character)?.actionName || character.name)}</span>
-    </button>
-  ));
   const packageIdOf = (character: Html5CharacterLibraryCharacter) => character.libraryPackageId || character.packageId || character.id;
+
+  // Select multiple (My characters): the ticked uploads, or null when not selecting. Characters uploaded together are one package, ticked
+  // and deleted together; the shared library's characters cannot be ticked.
+  const [picking, setPicking] = useState<ReadonlySet<string> | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const listShown = activeTab === "characters" && characterView === MY_CHARACTERS && !openCharacter && !searchQuery;
+  useEffect(() => { if (!listShown) setPicking(null); }, [listShown]);
+  useEscClose(picking !== null, () => { if (!deleting) setPicking(null); });
+  const ownCharacters = characters.filter((character) => character.origin === "custom");
+  const picked = picking ? ownCharacters.filter((character) => picking.has(packageIdOf(character))) : [];
+  const allPicked = picked.length > 0 && picked.length === ownCharacters.length;
+  const togglePick = (character: Html5CharacterLibraryCharacter) => {
+    if (deleting || character.origin !== "custom") return;
+    const packageId = packageIdOf(character);
+    setPicking((now) => { const next = new Set(now); if (!next.delete(packageId)) next.add(packageId); return next; });
+  };
+  const deletePicked = async () => {
+    if (!picked.length || deleting) return;
+    const names = picked.map((character) => `"${character.name}"`).join(", ");
+    if (!window.confirm(`Delete ${picked.length === 1 ? names : `${picked.length} characters`} from your library?${picked.length === 1 ? "" : ` ${names}.`} Characters already placed on a canvas will stop working.`)) return;
+    setDeleting(true);
+    try {
+      const failed = await deleteCustoms([...new Set(picked.map(packageIdOf))]);
+      if (failed.length) {
+        const left = picked.filter((character) => failed.some((item) => item.packageId === packageIdOf(character))).map((character) => `"${character.name}"`).join(", ");
+        setUploadNotice(`Not deleted: ${left}. ${failed[0].reason}`);
+      }
+      setPicking(null);
+    } finally { setDeleting(false); }
+  };
+
+  // One card per character; opening it shows all of its poses. While selecting, a click ticks it instead.
+  const drawCharacterCards = (items: Html5CharacterLibraryCharacter[]) => items.map((character) => {
+    const cover = masterPose(character);
+    const own = character.origin === "custom", ticked = Boolean(picking && own && picking.has(packageIdOf(character)));
+    return (
+    <button key={character.id} type="button" className={`cb-visual-card cb-character-card ${picking ? "picking" : ""} ${ticked ? "picked" : ""}`}
+      aria-pressed={picking ? ticked : undefined} disabled={Boolean(picking) && (!own || deleting)}
+      onClick={() => { if (picking) togglePick(character); else { setSearch(""); setOpenCharacterId(character.id); } }}
+      {...(picking ? {} : editMenuProps(character.id, cover?.id, true))}
+      title={picking ? (own ? `${ticked ? "Untick" : "Tick"} ${character.name}` : `${character.name} belongs to the shared library and cannot be deleted here`)
+        : `${character.name} — ${character.actions.length} pose${character.actions.length === 1 ? "" : "s"}`}>
+      <strong className="cb-pose-label">{character.name}</strong>
+      <span className="cb-visual-card-thumb portrait"><CharacterCover character={character} />
+        {picking ? own && <span className="cb-character-tick" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3.4 8.4l3 3 6.2-6.6" /></svg></span>
+          : <>{canEditPoses(character.id) && <MasterThumbIcon label={character.name} onEdit={() => setThumbnailOf(character.id)} />}
+            {editPencil(character.id, cover?.id, cover?.actionName || character.name)}</>}</span>
+    </button>
+    );
+  });
 
   return (
     <aside className={`cb-library-panel cb-reference-library-panel cb-library-v2 ${activeTab ? "" : "is-home"} ${dropActive ? "is-drop-target" : ""}`}
@@ -549,15 +593,28 @@ export default function AssetPanel({ onAddReferenceCharacter, selectedReferenceC
             : characterView === MY_CHARACTERS && !searchQuery ? (
               openCharacter ? (
                 <section className="cb-similar-characters cb-my-character-package">
-                  <h3><span>{openCharacter.name}</span>{openCharacter.origin === "custom" && (
-                    <button type="button" onClick={() => void removeCustom(packageIdOf(openCharacter), packages.find((pkg) => pkg.id === packageIdOf(openCharacter))?.name || openCharacter.name)}
-                      aria-label={`Delete ${openCharacter.name} from library`} title="Delete this upload from your library">Delete from library</button>
-                  )}</h3>
+                  <h3><span>{openCharacter.name}</span></h3>
                   <div className="cb-visual-browser-grid cb-first-screen-character-grid">{drawCards(toCards([openCharacter]))}</div>
                 </section>
               ) : (
                 <section className="cb-similar-characters cb-pose-browser">
-                  <h3><span>My characters</span></h3>
+                  <h3><span>My characters</span>
+                    {picking ? (
+                      <span className="cb-pick-tools">
+                        <span aria-live="polite">{deleting ? "Deleting…" : `${picked.length} selected`}</span>
+                        <button type="button" disabled={deleting} onClick={() => setPicking(new Set(allPicked ? [] : ownCharacters.map(packageIdOf)))}>{allPicked ? "Select none" : "Select all"}</button>
+                        <button type="button" className="cb-pick-icon cb-pick-delete" disabled={deleting || !picked.length} onClick={() => void deletePicked()} aria-label="Delete selected" title="Delete the selected characters from your library">
+                          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.8 4.4h10.4M6.2 4.4V2.6h3.6v1.8M4.2 4.4l.6 9h6.4l.6-9M6.8 6.9v4.2M9.2 6.9v4.2" /></svg>
+                        </button>
+                        <button type="button" disabled={deleting} onClick={() => setPicking(null)}>Cancel</button>
+                      </span>
+                    ) : ownCharacters.length > 0 && (
+                      <span className="cb-pick-tools">
+                        <button type="button" className="cb-pick-icon" onClick={() => setPicking(new Set())} aria-label="Select multiple" title="Select multiple">
+                          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 2.4h8.4v8.4H5.2zM10.8 13.6H2.4V5.2M7.2 6.5l1.7 1.7 3-3.2" /></svg>
+                        </button>
+                      </span>
+                    )}</h3>
                   <div className="cb-visual-browser-grid cb-first-screen-character-grid">{drawCharacterCards(characters)}</div>
                 </section>
               )
@@ -619,6 +676,7 @@ export default function AssetPanel({ onAddReferenceCharacter, selectedReferenceC
         </div>
       </div>
       {poseMenu.menu}
+      {thumbnailCharacter && <MasterThumbnailDialog key={thumbnailCharacter.id} character={thumbnailCharacter} onSaved={refreshLibrary} onClose={() => setThumbnailOf(null)} />}
       {flaQueue[0] && (
         <ImportFlaDialog key={flaQueue[0].id} file={flaQueue[0].file} onImport={importFlaPackage}
           onFallback={(file, reason) => { setFlaQueue((queue) => queue.slice(1)); void importWithAnimate(file, reason); }}

@@ -21,6 +21,7 @@ exports.colourAtPoint = colourAtPoint;
 exports.paletteOf = paletteOf;
 exports.relativesOf = relativesOf;
 const fixes_1 = require("lib/native/fixes");
+const weights_1 = require("lib/native/weights");
 const loadDoc_1 = require("lib/native/loadDoc");
 const library_1 = require("lib/native/library");
 const render_1 = require("lib/native/render");
@@ -261,6 +262,7 @@ function createNativeCharacter(object) {
                 renderer.stage = { width: source.width, height: source.height };
             for (const edit of edits) {
                 const own = new Map(Object.entries(edit.symbols).filter(([name]) => loaded.doc.symbols.has(name)));
+                (0, weights_1.settleWeights)(own, (name) => loaded.doc.symbols.get(name)?.timeline);
                 // Saved before the character's fixes (lib/native/fixes): brought in line with them.
                 (0, fixes_1.settleFixes)(own, (0, fixes_1.fixesOf)(loaded.doc), (name) => loaded.doc.symbols.get(name)?.timeline);
                 for (const [name, timeline] of own)
@@ -1902,6 +1904,7 @@ exports.cubicToQuads = cubicToQuads;
 exports.asQuads = asQuads;
 exports.quadShape = quadShape;
 exports.xflNumber = xflNumber;
+exports.keepWeights = keepWeights;
 exports.readFla = readFla;
 /**
  * Adobe Animate .fla (XFL) reader for the browser importer: the document, its library symbols
@@ -2134,6 +2137,36 @@ function strokeOf(el) {
     }
     return out;
 }
+/**
+ * Animate keeps a line's weight when the shape itself is enlarged, shrunk or stretched (Free Transform, Scale): only the outline grows, and
+ * the weight goes on being that of the symbol the shape is in. The file says so with a matrix on the shape. So such a shape's outline is
+ * taken through its matrix here (all but its place), and its lines are then drawn, picked, erased and exported at their own weight.
+ */
+function keepWeights(shape) {
+    const [a, b, c, d, x, y] = shape.m;
+    if (!shape.strokes.length || (Math.abs(Math.hypot(a, b) - 1) < 0.001 && Math.abs(Math.hypot(c, d) - 1) < 0.001 && Math.abs(a * c + b * d) < 0.001))
+        return shape;
+    const r = (v) => Math.round(v * 1e4) / 1e4;
+    const along = (list) => list.map((v, i) => (i % 2 ? r(b * list[i - 1] + d * v) : r(a * v + c * list[i + 1])));
+    const path = (cmds) => cmds.map((cmd) => [cmd[0], ...along(cmd.slice(1))]);
+    const fills = new Map(), lines = new Map();
+    const fill = (style) => {
+        if (style.t === "solid")
+            return style;
+        const [e, f, g, h, tx, ty] = style.m;
+        return fills.get(style) ?? fills.set(style, { ...style, m: [a * e + c * f, b * e + d * f, a * g + c * h, b * g + d * h, a * tx + c * ty, b * tx + d * ty] }).get(style);
+    };
+    const line = (style) => (style.fill.t === "solid" ? style : lines.get(style) ?? lines.set(style, { ...style, fill: fill(style.fill) }).get(style));
+    const each = (styles, change) => Object.fromEntries(Object.entries(styles).map(([key, style]) => [key, change(style)]));
+    return {
+        ...shape, m: [1, 0, 0, 1, x, y], grown: [a, b, c, d],
+        fills: shape.fills.map((f) => ({ style: fill(f.style), paths: f.paths.map(path) })),
+        strokes: shape.strokes.map((s) => ({ style: line(s.style), paths: s.paths.map(path) })),
+        fillStyles: each(shape.fillStyles, fill), strokeStyles: each(shape.strokeStyles, line),
+        ...(shape.cubics ? { cubics: shape.cubics.map((run) => [...along(run.slice(0, 8)), run[8]]) } : {}),
+        ...(shape.cuts ? { cuts: shape.cuts.map((cut) => along(cut)) } : {}),
+    };
+}
 function shapeOf(el) {
     const fillStyles = {};
     for (const f of kids(child(el, "fills"), "FillStyle"))
@@ -2165,13 +2198,13 @@ function shapeOf(el) {
             (byStroke.get(s) || byStroke.set(s, []).get(s)).push(...pieces);
     }
     const sorted = (map) => [...map.entries()].sort((a, b) => a[0] - b[0]);
-    return {
+    return keepWeights({
         k: "shape", m: matrixOf(el),
         fills: sorted(byFill).map(([index, pieces]) => ({ style: fillStyles[index] || { t: "solid", color: "#000000", alpha: 0 }, paths: contours(pieces) })),
         strokes: sorted(byStroke).filter(([index]) => strokeStyles[index]).map(([index, pieces]) => ({ style: strokeStyles[index], paths: strokePaths(pieces) })),
         fillStyles, strokeStyles,
         ...(cubics.length ? { cubics } : {}),
-    };
+    });
 }
 function instanceOf(el, warnings) {
     const pivot = path_(el, "transformationPoint", "Point");
@@ -2438,7 +2471,7 @@ async function readFla(file, name, onProgress) {
  */
 exports.FLA_READER_STAMP = (() => {
     const source = [kids, child, path_, num, exports.displayName, xflNumber, matrixOf, parseEdges, parseCubics, reversePiece, endOf, keyOf, px, toPath, contours, strokePaths,
-        fillOf, strokeOf, shapeOf, instanceOf, elementsOf, pair, morphOf, easeOf, timelineOf, brushesOf, text, LibrarySymbols, attributeOf, rootTagOf, readFla, zip_1.readZip].map(String).join("\n") + TOKEN.source;
+        fillOf, strokeOf, keepWeights, shapeOf, instanceOf, elementsOf, pair, morphOf, easeOf, timelineOf, brushesOf, text, LibrarySymbols, attributeOf, rootTagOf, readFla, zip_1.readZip].map(String).join("\n") + TOKEN.source;
     let hash = 0x811c9dc5;
     for (let index = 0; index < source.length; index += 1)
         hash = Math.imul(hash ^ source.charCodeAt(index), 0x01000193) >>> 0;
@@ -2646,6 +2679,64 @@ function autoNameAt(names, key, i, e) {
         else
             break;
     return row?.names[e] ?? "";
+}
+
+};
+defs["lib/native/weights"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.settleWeights = settleWeights;
+/**
+ * Line weights in saved pose edits. Animate keeps a line's weight when the shape itself is enlarged or shrunk (lib/fla/xfl keepWeights), but
+ * edits saved before CB Studio did the same hold copies of the shapes as they were read then, with Animate's matrix still on them, so their
+ * lines were enlarged too. Such a copy is known by its matrix: the one Animate gave a shape of the same symbol (`grown`). A shape turned or
+ * scaled in CB since has another, and stays as it was saved. A weight set in CB (one the file does not have there) was set to look right
+ * enlarged: that line goes on looking just as it did.
+ */
+const xfl_1 = require("lib/fla/xfl");
+const keyOf = (m) => m.slice(0, 4).map((v) => Math.round(v * 1e4)).join(",");
+const LENGTHS = new Set(["dash", "gap", "dash2", "gap2"]);
+/** A line as thick (and its dashes as long) as its shape's matrix made it, but for what is still as the file has it (`own`). */
+function asSeen(style, k, own) {
+    const w = own.has(`w${style.w}`) ? style.w : style.w * k;
+    const line = !style.line || own.has(JSON.stringify(style.line)) ? style.line
+        : Object.fromEntries(Object.entries(style.line).map(([key, v]) => [key, LENGTHS.has(key) && typeof v === "number" ? v * k : v]));
+    return w === style.w && line === style.line ? style : { ...style, w, ...(line ? { line } : {}) };
+}
+/** Brings the lines of saved timelines in line with the document's own (`base`): changes the map, never a timeline in it. */
+function settleWeights(symbols, base) {
+    for (const [name, timeline] of symbols) {
+        /** Each matrix Animate gave a shape here, with the weights and dashes such shapes have in the file. */
+        const grown = new Map();
+        for (const layer of base(name)?.layers || [])
+            for (const key of layer.frames)
+                for (const el of key.elements) {
+                    if (el.k !== "shape" || !el.grown)
+                        continue;
+                    const at = keyOf(el.grown), own = grown.get(at) ?? grown.set(at, new Set()).get(at);
+                    for (const { style } of el.strokes) {
+                        own.add(`w${style.w}`);
+                        if (style.line)
+                            own.add(JSON.stringify(style.line));
+                    }
+                }
+        if (!grown.size)
+            continue;
+        let changed = false;
+        const settled = (el) => {
+            const own = el.k === "shape" && !el.grown ? grown.get(keyOf(el.m)) : undefined;
+            if (!own || el.k !== "shape")
+                return el;
+            changed = true;
+            const k = Math.sqrt(Math.abs(el.m[0] * el.m[3] - el.m[1] * el.m[2])) || 1;
+            const seen = { ...el, strokes: el.strokes.map((s) => ({ ...s, style: asSeen(s.style, k, own) })),
+                strokeStyles: Object.fromEntries(Object.entries(el.strokeStyles).map(([key, style]) => [key, asSeen(style, k, own)])) };
+            return (0, xfl_1.keepWeights)(seen);
+        };
+        const layers = timeline.layers.map((layer) => ({ ...layer, frames: layer.frames.map((key) => ({ ...key, elements: key.elements.map(settled) })) }));
+        if (changed)
+            symbols.set(name, { ...timeline, layers });
+    }
 }
 
 };

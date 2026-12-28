@@ -249,6 +249,29 @@ class PoseLibraryTests(CharacterRigTests):
         self.assertEqual(self.patch(actionId="a1", poseThumb={"image": self.PNG, "kind": "custom"}).status_code, 400)
         self.assertEqual(self.patch(removePose="a2").status_code, 403)
 
+    def test_master_thumbnail(self):
+        def master():
+            self.asset.refresh_from_db()
+            return self.asset.metadata["characters"][0].get("masterThumb")
+        self.assertEqual(self.patch(masterThumb={"actionId": "a2"}).status_code, 200)
+        self.assertEqual(master(), {"actionId": "a2"})
+        self.assertEqual(self.patch(masterThumb={"actionId": "nope"}).status_code, 400)
+        self.assertEqual(self.patch(masterThumb="a1").status_code, 400)
+        self.assertEqual(self.patch(masterThumb={"image": self.PNG}).status_code, 200)
+        file = self.root / "cb-thumbs" / master()["url"].rsplit("/", 1)[1]
+        self.assertTrue(file.is_file())
+        self.assertEqual(self.patch(masterThumb={"actionId": "a2"}).status_code, 200)
+        self.assertFalse(file.exists(), "the replaced picture's file goes")
+        self.assertNotIn("poseThumb", self.action(1), "the pose's own picture is not touched")
+        # The master pose deleted: chosen automatically again.
+        self.assertEqual(self.patch(removePose="a2").status_code, 200)
+        self.assertIsNone(master())
+        self.patch(masterThumb={"actionId": "a1"})
+        self.assertEqual(self.patch(masterThumb=None).status_code, 200)
+        self.assertIsNone(master())
+        meta = self.asset.metadata; meta["scope"] = "admin"; self.asset.metadata = meta; self.asset.save()
+        self.assertEqual(self.patch(masterThumb={"actionId": "a1"}).status_code, 403)
+
     def test_delete_pose(self):
         self.patch(actionId="a1", poseThumb={"image": self.PNG, "kind": "custom"})
         dry = self.patch(removePose="a1", dryRun=True)

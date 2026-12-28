@@ -16,7 +16,7 @@ from rest_framework.response import Response
 from .models import Asset, Project, RenderJob, Scene
 from .serializers import AssetSerializer, ProjectSerializer, RenderJobSerializer, SceneSerializer
 from .tasks import render_project
-from .pose_library import forget_drawn_thumbs, remove_pose, set_pose_thumb
+from .pose_library import forget_drawn_thumbs, remove_pose, set_master_thumb, set_pose_thumb
 from .character_library import CHARACTER_BRIDGE_VERSION, FLA_TIMELINE_VERSION, POSE_LENGTH_VERSION, attach_fla_timelines, duplicate_character_package, install_character_library_zip, package_fingerprint, refresh_pose_lengths, upgrade_package_bridges, with_character_category
 from .character_rig import set_rig_code, set_rig_fixes, set_rig_names, set_library_removed, without_code
 from .media_library import LIBRARY_ASSET_KIND, LIBRARY_TYPES, delete_media_library_files, install_media_library_zip
@@ -207,6 +207,11 @@ class AssetViewSet(viewsets.ModelViewSet):
                     return Response(remove_pose(asset.pk, request.data))
                 except (ValueError, TypeError, OSError) as exc:
                     return Response({"detail": str(exc) or "Could not delete the pose"}, status=status.HTTP_400_BAD_REQUEST)
+            if "masterThumb" in request.data:
+                try:
+                    return Response(set_master_thumb(asset.pk, request.data))
+                except (ValueError, TypeError, OSError) as exc:
+                    return Response({"detail": str(exc) or "Could not save the thumbnail"}, status=status.HTTP_400_BAD_REQUEST)
             if "libraryRemoved" in request.data:
                 try:
                     return Response(set_library_removed(asset.pk, request.data))

@@ -3,6 +3,7 @@
 - set_pose_thumb: a pose's picture (drawn by the app, a frame picked with Auto thumbnail, or an image the user added), kept in the
   package's cb-thumbs folder under a random name.
 - forget_drawn_thumbs: after Auto rig "Move up" changed the drawing, the pictures the app drew are drawn again (chosen images stay).
+- set_master_thumb: the picture on the character's own card: one of its poses, or an image the user added (kept in cb-thumbs too).
 - remove_pose: takes one pose out of a character for good; its player folder and picture go to the backups folder.
 
 Mirrors frontend/lib/server/poseLibrary.ts (the desktop backend).
@@ -148,6 +149,51 @@ def set_pose_thumb(asset_id: Any, data: dict[str, Any], custom_only: bool) -> di
     return {"actionId": str(data.get("actionId")), "poseThumb": new}
 
 
+def set_master_thumb(asset_id: Any, data: dict[str, Any]) -> dict[str, Any]:
+    """data: characterId, masterThumb {actionId} (that pose's picture), {image} (a data: address, the user's own picture) or None (automatic)."""
+    body = data.get("masterThumb")
+    if body is not None and not isinstance(body, dict):
+        raise ValueError("masterThumb must be an object")
+    package_hex = _package_hex(Asset.objects.get(pk=asset_id).metadata or {})
+    character_id = str(data.get("characterId") or "")
+    written: Path | None = None
+    new: dict[str, Any] | None = None
+    if body is not None and "image" in body:
+        content, ext = _image(body.get("image"))
+        name = f"{uuid.uuid4().hex}.{ext}"
+        folder = _root(package_hex) / THUMBS_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        written = folder / name
+        written.write_bytes(content)
+        new = {"url": f"/media/character_libraries/{package_hex}/{THUMBS_DIR}/{name}"}
+    elif body is not None:
+        new = {"actionId": str(body.get("actionId") or "")}
+    old: Path | None = None
+    try:
+        with transaction.atomic():
+            asset, metadata, catalog = _locked(asset_id)
+            if new and "actionId" in new:
+                character, _ = _pose(catalog, character_id, new["actionId"])
+            else:
+                character = next((item for item in catalog if item.get("id") == character_id), None)
+            if not character:
+                raise ValueError("Character not found")
+            old = _thumb_file(character.get("masterThumb"), package_hex)
+            if new:
+                character["masterThumb"] = new
+            else:
+                character.pop("masterThumb", None)
+            asset.metadata = {**metadata, "characters": catalog}
+            asset.save(update_fields=["metadata"])
+    except Exception:
+        if written:
+            written.unlink(missing_ok=True)
+        raise
+    if old:
+        old.unlink(missing_ok=True)
+    return {"characterId": character_id, "masterThumb": new}
+
+
 def forget_drawn_thumbs(asset_id: Any) -> None:
     files: list[Path] = []
     with transaction.atomic():
@@ -218,6 +264,9 @@ def remove_pose(asset_id: Any, data: dict[str, Any]) -> dict[str, Any]:
         character["actions"] = [item for item in actions if item is not action]
         if isinstance(rig_pose, dict):
             character["rig"]["poses"].pop(action_id, None)
+        master = character.get("masterThumb")
+        if isinstance(master, dict) and master.get("actionId") == action_id:
+            character.pop("masterThumb")  # chosen automatically again
         asset.metadata = {**metadata, "characters": catalog}
         asset.save(update_fields=["metadata"])
         # The files last: anything that failed above has changed nothing.

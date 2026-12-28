@@ -15,6 +15,7 @@ import { useEscClose } from "@/lib/escClose";
 import type { Html5CharacterLibraryAction, Html5CharacterLibraryCharacter } from "@/lib/html5CharacterCatalog";
 import { autoCode, withCode, withoutEnding, type CodeChange } from "@/lib/rig";
 import { colourKeyOf, playPoseOnce, poseDrawing, poseFrameImage, savedThumbOf, type PoseDrawing } from "@/lib/poseThumbs";
+import { PICTURE_TYPES, pictureAsThumb } from "@/lib/pictureFile";
 import CharacterThumb from "./CharacterThumb";
 
 // While it is open the keys are its own: none reaches the editor's shortcuts (typing in its boxes still types).
@@ -134,18 +135,9 @@ export default function CharacterPoseEditor({ characterId, actionId: firstAction
     if (!file) return;
     setError("");
     try {
-      const url = URL.createObjectURL(file);
-      const image = new Image();
-      await new Promise<void>((resolve, reject) => { image.onload = () => resolve(); image.onerror = () => reject(new Error("bad")); image.src = url; });
-      // Kept as a PNG the size of a pose (720 × 960), the picture whole in it.
-      const canvas = document.createElement("canvas");
-      canvas.width = 720; canvas.height = 960;
-      const w = image.naturalWidth || image.width, h = image.naturalHeight || image.height;
-      const s = Math.min(canvas.width / w, canvas.height / h);
-      canvas.getContext("2d")!.drawImage(image, (canvas.width - w * s) / 2, (canvas.height - h * s) / 2, w * s, h * s);
-      URL.revokeObjectURL(url);
+      const image = await pictureAsThumb(file);
       endPlay();
-      setPicture({ image: canvas.toDataURL("image/png"), kind: "custom" });
+      setPicture({ image, kind: "custom" });
       setStatus("idle");
     } catch { setError("That file could not be read as a picture."); }
   };
@@ -333,7 +325,7 @@ export default function CharacterPoseEditor({ characterId, actionId: firstAction
         <button type="button" className="cb-pe-btn cb-pe-add" style={at(18.9, 194.85, 104.66, 23.64)} disabled={busy} onClick={() => fileInput.current?.click()} title="Choose a picture on this computer for this pose">
           <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 0.6v10.8M0.6 6h10.8" /></svg>Add thumbnail
         </button>
-        <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" hidden onChange={(event) => { void addThumbnail(event.target.files?.[0]); event.target.value = ""; }} />
+        <input ref={fileInput} type="file" accept={PICTURE_TYPES} hidden onChange={(event) => { void addThumbnail(event.target.files?.[0]); event.target.value = ""; }} />
         <button type="button" className="cb-pe-btn" style={at(136.9, 194.85, 92.66, 23.64)} disabled={busy || !drawing || drawing === "none"} onClick={autoThumbnail}
           title={drawing === "none" ? "This pose cannot be drawn here (no Animate file)" : "A frame of the pose's animation: click again for another one, then Save"}>
           {drawing ? "Auto thumbnail" : "Loading…"}

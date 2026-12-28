@@ -7,6 +7,8 @@ import { drawingOfItem, poseFrameImage, type PoseDrawing } from "@/lib/poseThumb
 import { buildFlaPackage, openFla, posePreviews, safeFileName, type OpenedFla } from "@/lib/fla/importFla";
 import { poseClassName } from "@/lib/fla/createjsWriter";
 import { useEscClose } from "@/lib/escClose";
+import { masterOf } from "@/lib/masterThumb";
+import { MasterStar } from "./MasterThumbnailDialog";
 import PanelClose from "./PanelClose";
 
 /**
@@ -26,6 +28,8 @@ type Props = {
 export type FlaImportExtras = {
   removed: string[];
   thumbs: Array<{ item: string; image: string; frame: number }>;
+  /** The starred pose (its library item): the character's master thumbnail. */
+  master: string | null;
   /** The .fla's own drawing, to tell which pose of the library is which symbol. */
   itemOfClass: (name: string) => string | null | undefined;
 };
@@ -52,6 +56,7 @@ export default function ImportFlaDialog({ file, onImport, onFallback, onClose }:
   // Thumbnails chosen here (by library item); a pose without one keeps its first frame.
   const [thumbs, setThumbs] = useState<Record<string, { image: string; frame: number }>>({});
   const [drawing, setDrawing] = useState(false);
+  const [starred, setStarred] = useState<string | null>(null); // the pose the user starred
   const source = useRef<ReturnType<typeof loadedFrom> | null>(null);
   const drawings = useRef(new Map<string, PoseDrawing | null>());
   /** Each click shows another frame of each of these poses (frames that look like the one shown are skipped, a few tries). */
@@ -115,6 +120,8 @@ export default function ImportFlaDialog({ file, onImport, onFallback, onClose }:
   const nameOf = (row: Row, index: number) => (row.edited ? row.name
     : row.generic ? `${characterName.trim() || "Pose"} ${String(index + 1).padStart(2, "0")}` : row.library);
   const chosen = rows.filter((row) => row.include);
+  // The master thumbnail: the starred pose while it is ticked, else the one the library would choose.
+  const master = (chosen.find((row) => row.item === starred) || masterOf(chosen, (row) => nameOf(row, rows.indexOf(row))))?.item ?? null;
   const badName = (row: Row, index: number) => row.include && !poseClassName(nameOf(row, index));
   const canImport = Boolean(opened) && !busy && chosen.length > 0 && characterName.trim() !== "" && !rows.some(badName);
   const choices = () => rows.map((row, index) => ({ item: row.item, name: nameOf(row, index).trim(), include: row.include }));
@@ -128,6 +135,7 @@ export default function ImportFlaDialog({ file, onImport, onFallback, onClose }:
       await onImport(zip, {
         removed: removeUnused ? opened.unused : [],
         thumbs: chosen.flatMap((row) => (thumbs[row.item] ? [{ item: row.item, ...thumbs[row.item] }] : [])),
+        master,
         itemOfClass: (name) => renderer.itemOfClass(name),
       });
     } catch (cause) {
@@ -186,6 +194,9 @@ export default function ImportFlaDialog({ file, onImport, onFallback, onClose }:
                       {thumbs[row.item] || previews[row.item] ? <img src={thumbs[row.item]?.image ?? previews[row.item]} alt="" /> : <i>{previewed ? "No preview" : "Drawing…"}</i>}
                     </span>
                   </label>
+                  {row.include && <button type="button" className={`cb-master-star${row.item === master ? " on" : ""}`} aria-pressed={row.item === master} disabled={busy} onClick={() => setStarred(row.item)}
+                    aria-label={`Master thumbnail: ${nameOf(row, index)}`} title={row.item === master ? "Shown on the character's card in the library" : "Make this pose the character's master thumbnail"}>
+                    <MasterStar />{row.item === master && "Master"}</button>}
                   <button type="button" className="cb-fla-import-auto" disabled={drawing || busy || still(row.item)} onClick={() => void autoThumbnail([row.item])}
                     title={still(row.item) ? "This pose has only one frame" : "A picture from another frame; click again for another"}>Auto thumbnail</button>
                   <input className={`cb-fla-import-pose-name ${badName(row, index) ? "bad" : ""}`} value={nameOf(row, index)} aria-label="Pose name" maxLength={60}

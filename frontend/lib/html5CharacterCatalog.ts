@@ -30,6 +30,9 @@ export type Html5CharacterLibraryAction = {
 
 export type PoseThumb = { url: string; kind: "auto" | "frame" | "custom"; frame?: number; colors?: string };
 
+/** The picture on a character's own card, chosen by the user: one of its poses (that pose's picture), or a picture of their own. */
+export type MasterThumb = { actionId: string; url?: undefined } | { url: string; actionId?: undefined };
+
 /** The names given to a pose's parts: by the library symbol a part sits in, then by its place there (lib/rig.ts placeKey). Without the code. */
 export type RigNames = Record<string, Record<string, string>>;
 export type CharacterRig = {
@@ -63,5 +66,7 @@ export type Html5CharacterLibraryCharacter = {
   rig?: CharacterRig;
   /** Unused library symbols left out at Import .fla: not listed in its Library (the .fla keeps them; Put back lists them again). */
   libraryRemoved?: string[];
+  /** Master thumbnail; none = chosen automatically (lib/masterThumb.ts). */
+  masterThumb?: MasterThumb;
   actions: Html5CharacterLibraryAction[];
 };

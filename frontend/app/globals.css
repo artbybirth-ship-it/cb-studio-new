@@ -2239,8 +2239,6 @@ header .cb-header-user-icon:focus-visible{outline:2px solid #8ca3f8;outline-offs
 .cb-library-v2 .cb-character-category-card:focus-visible{outline:0}
 .cb-library-v2 .cb-character-library .cb-similar-characters{margin-top:0}
 .cb-library-v2 .cb-my-character-package+.cb-my-character-package{margin-top:24px}
-.cb-library-v2 .cb-my-character-package h3 button{order:3;height:24px;padding:0 10px;border:0;border-radius:12px;background:#3a3a3a;color:#c5c5c5;font-size:11px;cursor:pointer}
-.cb-library-v2 .cb-my-character-package h3 button:hover{background:#b33a3a;color:#fff}
 
 /* v114: shared popover menus render into <body> (components/Popover.tsx) so panels and scroll areas never clip them. */
 .cb-popover{position:fixed;z-index:1000;box-sizing:border-box;max-height:var(--cb-popover-max-height,none);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#6b6b6b transparent}
@@ -2283,7 +2281,6 @@ header .cb-header-user-icon:focus-visible{outline:2px solid #8ca3f8;outline-offs
 
 /* v115: upload confirmation in the Characters library. */
 .cb-library-v2 .cb-upload-notice{margin:0 8.4% 22px 64px;color:#d8d8d8}
-.cb-library-v2 .cb-my-character-package h3 button{white-space:nowrap}
 
 /* v116: Adobe Animate selection model.
    Selection tool (V) and multi-selection: thin blue box hugging the artwork.
@@ -4664,12 +4661,51 @@ button.cb-rig-pill.cb-rig-exit{position:absolute;right:18px;top:14px}
 .cb-pe-ask-box .cb-pe-danger:hover:not(:disabled){background:#dc4a3e}
 
 /* Library pose cards: Edit (the pencil, on hover; right-click › Edit pose… too). */
-.cb-visual-card-thumb:has(> .cb-pose-edit){position:relative}
+.cb-visual-card-thumb:has(> .cb-pose-edit),.cb-visual-card-thumb:has(> .cb-character-tick){position:relative}
 .cb-pose-edit{position:absolute;top:6px;right:6px;z-index:2;width:26px;height:26px;border-radius:13px;display:grid;place-items:center;background:rgba(20,20,20,.72);color:#fff;
   opacity:0;transition:opacity .12s;cursor:pointer}
 .cb-pose-edit svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
 .cb-visual-card:hover .cb-pose-edit,.cb-visual-card:focus-visible .cb-pose-edit,.cb-pose-edit:focus-visible{opacity:1}
 .cb-pose-edit:hover{background:#0069e6}
+.cb-pose-edit.cb-master-edit{right:38px}
+/* Master thumbnail: the star on Import .fla's poses, and the box opened from a character's card. */
+.cb-fla-import-poses li{position:relative}
+.cb-master-star,.cb-master-label{position:absolute;top:7px;right:7px;z-index:1;display:flex;align-items:center;gap:4px;height:22px;padding:0 4px;border:0;border-radius:11px;background:rgba(20,20,20,.72);color:#fff;font:400 11px/1 system-ui,sans-serif}
+.cb-master-star{cursor:pointer}
+.cb-master-star:hover:not(:disabled){background:#0069e6}
+.cb-master-star:focus-visible{outline:2px solid #8ca3f8;outline-offset:1px}
+.cb-master-star.on,.cb-master-label{padding:0 8px 0 5px;background:#0069e6}
+.cb-master-star svg,.cb-master-label svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.2;stroke-linejoin:round}
+.cb-master-star.on svg,.cb-master-label svg{fill:currentColor}
+.cb-master{width:min(640px,100%)}
+.cb-master .cb-fla-import-info{display:block}
+.cb-master .cb-fla-import-info b{font-weight:600;color:#fff}
+.cb-master .cb-fla-import-tools{justify-content:flex-start}
+.cb-master .cb-fla-import-tools>button[aria-pressed=true]{background:#0069e6}
+.cb-master-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(124px,1fr));gap:12px;flex:1;min-height:110px;padding:3px;overflow:auto}
+.cb-master-tile{display:grid;gap:6px;align-content:start;min-width:0;padding:0;border:0;background:transparent;color:#fff;cursor:pointer}
+.cb-master-tile-name{overflow:hidden;font:300 12px/1.3 system-ui,sans-serif;text-overflow:ellipsis;white-space:nowrap}
+.cb-master-tile-thumb{position:relative;display:grid;place-items:center;aspect-ratio:3/4;border-radius:10px;background:#f7f7f7;overflow:hidden}
+.cb-master-tile-thumb:has(> .cb-thumb-fit){container-type:size}
+.cb-master-tile-thumb img{display:block;width:100%;height:100%;min-height:0;object-fit:contain}
+.cb-master-tile:hover:not(:disabled) .cb-master-tile-thumb,.cb-master-tile:focus-visible .cb-master-tile-thumb{box-shadow:0 0 0 2px #8ca3f8}
+.cb-master-tile:focus-visible{outline:none}
+.cb-master-tile[aria-checked=true] .cb-master-tile-thumb{box-shadow:0 0 0 3px #4285f4}
+/* My characters › Select multiple: the tools at the end of the heading's line, and the tick on each card. */
+.cb-pick-tools{order:3;flex:none;display:flex;align-items:center;gap:8px;font-size:12px;color:#c5c5c5;white-space:nowrap}
+.cb-pick-tools button{height:26px;padding:0 10px;border:0;border-radius:13px;background:#3a3a3a;color:#e2e2e2;font:inherit;cursor:pointer}
+.cb-pick-tools button:hover:not(:disabled){background:#4a4a4a;color:#fff}
+.cb-pick-tools button:disabled{opacity:.45;cursor:default}
+.cb-pick-tools button:focus-visible{outline:2px solid #8ca3f8;outline-offset:1px}
+.cb-pick-tools .cb-pick-icon{width:26px;padding:0;display:grid;place-items:center}
+.cb-pick-tools .cb-pick-delete:hover:not(:disabled){background:#b33a3a}
+.cb-pick-icon svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round}
+.cb-character-tick{position:absolute;top:7px;left:7px;z-index:2;width:22px;height:22px;box-sizing:border-box;border-radius:6px;border:1.5px solid #6b6b6b;background:#fff;display:grid;place-items:center}
+.cb-character-tick svg{width:16px;height:16px;fill:none;stroke:#fff;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;visibility:hidden}
+.cb-visual-card.picked .cb-character-tick{background:#0069e6;border-color:#0069e6}
+.cb-visual-card.picked .cb-character-tick svg{visibility:visible}
+.cb-reference-library-panel .cb-visual-card.picked .cb-visual-card-thumb.portrait{box-shadow:0 0 0 3px #3d8bfd}
+.cb-visual-card.picking:disabled{opacity:.45;cursor:default}
 /* Auto rig: the pose being rigged, selected in the library (AssetPanel). */
 .cb-visual-card{scroll-margin:14px}
 .cb-reference-library-panel .cb-visual-card.rigged .cb-visual-card-thumb.portrait{box-shadow:0 0 0 3px #3d8bfd}

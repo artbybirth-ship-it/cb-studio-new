@@ -25,7 +25,7 @@ type Rules = Html5CharacterLibraryCharacter["colorReplacements"];
 const plainRules = (rules: Rules): ColourRule[] => (rules || []).map(({ from, to, target, scope, match }) => ({ from, to, target, scope, match }));
 const hashOf = (text: string) => { let h = 2166136261; for (let i = 0; i < text.length; i += 1) h = Math.imul(h ^ text.charCodeAt(i), 16777619); return (h >>> 0).toString(36); };
 /** Raised when pictures are drawn differently: saved ones drawn before are drawn again. */
-const DRAWN_WITH = "4"; // 4: layer parenting and width profiles
+const DRAWN_WITH = "5"; // 5: lines keep their weight in shapes enlarged in Animate
 /** How a saved picture was drawn: this drawing code and the character's colour rules. A saved picture is used only when it matches. */
 export const colourKeyOf = (rules: Rules): string => `${DRAWN_WITH}.${rules?.length ? hashOf(JSON.stringify(plainRules(rules))) : ""}`;
 

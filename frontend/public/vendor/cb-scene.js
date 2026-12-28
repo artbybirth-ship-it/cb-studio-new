@@ -103,7 +103,8 @@ async function loadCharacter(o) {
     const legacy = (0, character_1.hasNativePose)(o) ? undefined : (0, legacyConvert_1.legacyFieldsOf)(o);
     if (legacy) {
         const source = await (0, resolve_1.resolvePoseSource)(o.assetUrl);
-        if (source) {
+        // A whole-stage pose (lib/native/resolve) has no pose-view edits to convert: its page's own edits stay with the page.
+        if (source && !source.stage) {
             const made = await (0, legacyConvert_1.convertLegacyEdits)(await (0, loadDoc_1.loadNativeDoc)(source.flaUrl), legacy, source.flaUrl, source.item, source.js).catch(() => null);
             if (made?.edits)
                 drawn = { ...o, nativePose: { [source.js]: { ...made.edits, pose: source.item } } };
@@ -323,7 +324,7 @@ function characterBoxToStage(element, seconds, live) {
         m = m.scale(-1, 1);
     return m.translate(-w / 2, -h / 2).scale(w / character_1.BOX_W, h / character_1.BOX_H);
 }
-function drawCharacter(ctx, entry, element, base, seconds, extra, live) {
+function drawCharacter(ctx, entry, element, base, seconds, extra, live, sprites) {
     const o = element.source;
     const { handle, fit } = entry;
     const partEdits = live?.partEdits ?? (o.partOverrides || o.partKeyframes ? (0, partKeyframes_1.resolvePartOverridesAtTime)(o, seconds) : null);
@@ -339,6 +340,17 @@ function drawCharacter(ctx, entry, element, base, seconds, extra, live) {
         o.characterBrightness != null && o.characterBrightness !== 100 ? `brightness(${o.characterBrightness}%)` : "", extra.filter].filter(Boolean).join(" ");
     const alpha = Number(o.opacity ?? 1) * extra.alpha;
     const focus = live?.focus ? live.focus.split("|").filter(Boolean) : [];
+    if (sprites && !focus.length) {
+        const stamp = `${handle.frameAt(seekMs)}|${parts}|${JSON.stringify([o.colorReplacements, o.onlyParts, fit])}`;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        if (filters)
+            ctx.filter = filters;
+        const done = sprites.draw(ctx, handle, base.multiply(boxToStage), seekMs, fit, stamp);
+        ctx.restore();
+        if (done)
+            return;
+    }
     if (!filters && alpha >= 1 && !focus.length) {
         // Straight onto the scene: no measuring, no extra canvas, the scene's own sharpness.
         handle.drawInto(ctx, base.multiply(boxToStage), seekMs, fit);
@@ -400,12 +412,12 @@ function veilFor(ctx) {
     layer.save();
     return layer;
 }
-function drawElement(ctx, prepared, element, base, seconds, stage, away, patch) {
+function drawElement(ctx, prepared, element, base, seconds, stage, away, patch, sprites) {
     ctx.save();
     if (element.k === "character") {
         const entry = prepared.characters.get(element.id);
         if (entry)
-            drawCharacter(ctx, entry, element, base, seconds, { alpha: away ? FADE_ALPHA : 1, filter: away ? FADE_FILTER : "" }, patch);
+            drawCharacter(ctx, entry, element, base, seconds, { alpha: away ? FADE_ALPHA : 1, filter: away ? FADE_FILTER : "" }, patch, sprites);
     }
     else {
         // A drawing in a shape tween: its see-through blends into the next keyframe's too.
@@ -567,7 +579,7 @@ function drawSceneWith(ctx, prepared, stage, options) {
     const legacy = doc.backgroundImage && !options.contentOnly ? prepared.images.get(doc.backgroundImage) : null;
     // The still bottom (none under onion skins or for an onion skin's own drawing).
     let still = 0;
-    if (!options.under && !options.contentOnly && globalThis.__CBS_STILL__ !== false)
+    if (!options.under && !options.over && !options.contentOnly && globalThis.__CBS_STILL__ !== false)
         while (still < ordered.length && isStill(ordered[still]) && !live?.get(ordered[still].id))
             still += 1;
     const stillKey = still || legacy ? [
@@ -640,10 +652,20 @@ function drawSceneWith(ctx, prepared, stage, options) {
             ctx.restore();
             continue;
         }
-        drawElement(ctx, prepared, element, base, seconds, stage, Boolean(faded?.(element)), live?.get(element.id));
+        const patch = live?.get(element.id);
+        // Option/Alt + drag: the original stays drawn where it was, and the copy being dragged goes on just above it.
+        if (patch?.keepOriginal)
+            drawElement(ctx, prepared, element, base, seconds, stage, Boolean(faded?.(element)), patch.partEdits ? { partEdits: patch.partEdits } : undefined, options.sprites);
+        drawElement(ctx, prepared, element, base, seconds, stage, Boolean(faded?.(element)), patch, options.sprites);
     }
     if (!underDrawn)
         drawUnder();
+    if (options.over) {
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        options.over(ctx);
+        ctx.restore();
+    }
     ctx.restore();
 }
 /**
@@ -1454,6 +1476,8 @@ const upsertPartKeyframe = (object, partKey, timeSeconds, transform, generatedBy
 };
 exports.upsertPartKeyframe = upsertPartKeyframe;
 const resolveSourceSeekMs = (object, timeSeconds) => {
+    if (object.sourceStill)
+        return Math.max(0, Number(object.sourceOffsetMs || 0));
     const layerStart = Math.max(0, Number(object.startTime || 0));
     const localTime = Math.max(0, timeSeconds - layerStart);
     const clips = [...(object.sourceAnimationClips || [])].sort((a, b) => a.start - b.start);
@@ -1988,8 +2012,8 @@ function drawingShapes(style, paths) {
 defs["lib/drawing"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.deleteSegment = exports.deleteAnchorsSplit = exports.segmentEnds = exports.lineBox = exports.aspectBox = exports.linePaths = exports.gridPaths = exports.starPaths = exports.polygonPaths = exports.regularBox = exports.starAspect = exports.polygonAspect = exports.GRID_DEFAULTS = exports.STAR_DEFAULTS = exports.POLYGON_DEFAULTS = exports.rectPaths = exports.rectCornerRadii = exports.RECT_DEFAULTS = exports.dragBox = exports.ovalPaths = exports.OVAL_DEFAULTS = exports.smoothResult = exports.smoothAdd = exports.smoothStart = exports.smoothPath = exports.reshapePath = exports.continuePath = exports.isEndAnchor = exports.reversePath = exports.closeFitted = exports.fitCurve = exports.makeDrawing = exports.convertAnchor = exports.deleteAnchor = exports.insertAnchor = exports.segmentsInBox = exports.hitSegment = exports.hitHandle = exports.hitAnchor = exports.recentre = exports.plainShape = exports.SHAPE_KEYS = exports.drawingLineScale = exports.worldToDrawing = exports.drawingToWorld = exports.pathsBounds = exports.pathD = exports.dragOutHandle = exports.hasHandles = exports.cornerAnchor = void 0;
-exports.cutOff = exports.cutPath = exports.joinOpenPaths = exports.liveCornerKnobs = exports.shiftAnchor = exports.moveHandle = exports.isSmoothAnchor = exports.dragSegment = void 0;
+exports.deleteAnchorsSplit = exports.segmentEnds = exports.lineBox = exports.snapMove45 = exports.aspectBox = exports.linePaths = exports.gridPaths = exports.starPaths = exports.polygonPaths = exports.regularBox = exports.starAspect = exports.polygonAspect = exports.GRID_DEFAULTS = exports.STAR_DEFAULTS = exports.POLYGON_DEFAULTS = exports.rectPaths = exports.rectCornerRadii = exports.RECT_DEFAULTS = exports.dragBox = exports.ovalPaths = exports.OVAL_DEFAULTS = exports.smoothResult = exports.smoothAdd = exports.smoothStart = exports.smoothPath = exports.reshapePath = exports.continuePath = exports.isEndAnchor = exports.reversePath = exports.closeFitted = exports.fitCurve = exports.makeDrawing = exports.convertAnchor = exports.deleteAnchor = exports.insertAnchor = exports.segmentsInBox = exports.hitSegment = exports.hitHandle = exports.hitAnchor = exports.recentre = exports.plainShape = exports.SHAPE_KEYS = exports.drawingLineScale = exports.worldToDrawing = exports.drawingToWorld = exports.pathsBounds = exports.pathD = exports.dragOutHandle = exports.hasHandles = exports.cornerAnchor = void 0;
+exports.cutOff = exports.cutPath = exports.joinOpenPaths = exports.liveCornerKnobs = exports.shiftAnchor = exports.moveHandle = exports.isSmoothAnchor = exports.dragSegment = exports.deleteSegment = void 0;
 exports.copiedPieces = copiedPieces;
 const cornerAnchor = (x, y) => ({ x, y, inX: x, inY: y, outX: x, outY: y });
 exports.cornerAnchor = cornerAnchor;
@@ -3239,6 +3263,16 @@ const aspectBox = (a, b, aspect, fromCentre) => {
     return fromCentre ? { x0: a.x - dx, y0: a.y - dy, x1: a.x + dx, y1: a.y + dy } : { x0: a.x, y0: a.y, x1: a.x + dx, y1: a.y + dy };
 };
 exports.aspectBox = aspectBox;
+/** A move dragged with Shift held (Illustrator, Animate): kept to the nearest 45° line, as far as the pointer went. */
+const snapMove45 = (dx, dy) => {
+    const length = Math.hypot(dx, dy);
+    if (!length)
+        return [0, 0];
+    const step = Math.PI / 4, angle = Math.round(Math.atan2(dy, dx) / step) * step;
+    const x = length * Math.cos(angle), y = length * Math.sin(angle);
+    return [Math.abs(x) < 1e-9 ? 0 : x, Math.abs(y) < 1e-9 ? 0 : y];
+};
+exports.snapMove45 = snapMove45;
 /** A Line-tool drag: from the press to the pointer; Shift keeps it to 45° steps, Option draws it out both ways from the press (Illustrator). */
 const lineBox = (a, b, snap, fromCentre) => {
     let dx = b.x - a.x, dy = b.y - a.y;
@@ -3805,6 +3839,7 @@ defs["lib/native/character"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.hasNativePose = exports.artworkFit = exports.BOX_H = exports.BOX_W = void 0;
+exports.stagePose = stagePose;
 exports.playerFitOf = playerFitOf;
 exports.drawsNatively = drawsNatively;
 exports.partKeysUsed = partKeysUsed;
@@ -3813,15 +3848,42 @@ exports.colourAtPoint = colourAtPoint;
 exports.paletteOf = paletteOf;
 exports.relativesOf = relativesOf;
 const fixes_1 = require("lib/native/fixes");
+const weights_1 = require("lib/native/weights");
 const loadDoc_1 = require("lib/native/loadDoc");
 const library_1 = require("lib/native/library");
 const render_1 = require("lib/native/render");
+const bucket_1 = require("lib/native/bucket");
 // Pose lines with dashes, width shapes or arrowheads are drawn with the scene's line code (registered by drawShape).
 require("lib/native/drawShape");
 const colour_1 = require("lib/native/colour");
 const resolve_1 = require("lib/native/resolve");
 const pieces_1 = require("lib/native/pieces");
 exports.BOX_W = 720, exports.BOX_H = 960;
+/** What a whole-stage pose's library item is (lib/native/resolve PoseSource.stage): not a symbol of the file. */
+const STAGE_POSE = "stage";
+/**
+ * A character that is its Animate export's own page (PoseSource.stage) shows the whole stage, stretched over the character's box as that
+ * page stretches it (its W × H onto the box). Added to the document as library item `source.item` ("Scene 1"): one layer holding the
+ * stage's own timeline, scaled onto the 720 × 960 box, so the pose fits its box as drawn (fit 1, 0, 0) and plays frame for frame with it.
+ * False when the file has a symbol of that name of its own.
+ */
+function stagePose(loaded, source) {
+    const doc = loaded.doc, item = source.item;
+    const have = doc.symbols.get(item);
+    if (have)
+        return have.type === STAGE_POSE;
+    const inner = `${item} · stage`, length = Math.max(1, doc.stage.length);
+    const width = source.width || doc.width, height = source.height || doc.height;
+    doc.symbols.set(inner, { name: inner, type: "graphic", timeline: doc.stage, warnings: doc.warnings });
+    doc.symbols.set(item, {
+        name: item, type: STAGE_POSE, warnings: [],
+        timeline: { name: item, length, layers: [{ name: item, type: "normal", parent: null, hidden: false, frames: [{ i: 0, d: length, elements: [
+                                { k: "instance", item: inner, symbolType: "graphic", m: [exports.BOX_W / width, 0, 0, exports.BOX_H / height, 0, 0], pivot: [0, 0], loop: "loop", first: 0 },
+                            ] }] }] },
+    });
+    return true;
+}
+const isStagePose = (loaded, item) => loaded.doc.symbols.get(item)?.type === STAGE_POSE;
 /** A part of the character's box, as 0..1 of it. */
 /** The most pixels one character canvas may have (about 32 million: a 5K screen's worth with a margin). */
 const MAX_CANVAS_PIXELS = 32000000;
@@ -3844,6 +3906,12 @@ function fitOf(key, loaded, item) {
     const cached = fitCache.get(key);
     if (cached)
         return cached;
+    // A whole-stage pose is already laid over its box as its page shows it.
+    if (isStagePose(loaded, item)) {
+        const fit = { s: 1, tx: 0, ty: 0 };
+        fitCache.set(key, fit);
+        return fit;
+    }
     const SIZE = 1400, S = 0.5;
     const scratch = new OffscreenCanvas(SIZE, SIZE), ctx = scratch.getContext("2d", { willReadFrequently: true });
     const plain = new render_1.NativeRenderer(loaded.doc, loaded.renderer.assets);
@@ -3999,6 +4067,8 @@ function createNativeCharacter(object) {
             if (!source)
                 return false;
             const loaded = await (0, loadDoc_1.loadNativeDoc)(source.flaUrl);
+            if (source.stage && !stagePose(loaded, source))
+                return false;
             for (const edit of edits)
                 await (0, library_1.registerLibrary)(loaded, edit.library);
             // This character's own renderer over the shared document: its edits are laid over the pose, other placed characters keep theirs.
@@ -4019,6 +4089,7 @@ function createNativeCharacter(object) {
                 renderer.stage = { width: source.width, height: source.height };
             for (const edit of edits) {
                 const own = new Map(Object.entries(edit.symbols).filter(([name]) => loaded.doc.symbols.has(name)));
+                (0, weights_1.settleWeights)(own, (name) => loaded.doc.symbols.get(name)?.timeline);
                 // Saved before the character's fixes (lib/native/fixes): brought in line with them.
                 (0, fixes_1.settleFixes)(own, (0, fixes_1.fixesOf)(loaded.doc), (name) => loaded.doc.symbols.get(name)?.timeline);
                 for (const [name, timeline] of own)
@@ -4243,6 +4314,58 @@ function createNativeCharacter(object) {
 }
 // ---------- the colour tools' questions, for any drawing (the scene's character, or the level open in the native pose editor)
 const huesOf = (style) => (style.t === "solid" ? [style] : style.stops.map(([, color, alpha]) => ({ color, alpha }))).flatMap((c) => (c.alpha >= 0.05 ? [(0, colour_1.hexOf)((0, colour_1.parseColour)(c.color) ?? { r: 0, g: 0, b: 0, a: 1 })] : []));
+/**
+ * The fill and the stroke of the object hit, from that drawn shape alone: a fill clicked and the line drawn along its edge (a line the
+ * shape holds on the outline of the area clicked), or a line clicked and the area of that shape along it. A line with no fill beside it
+ * in its shape gives no fill; a fill with no line on its edge gives no stroke.
+ */
+function pairOfHit(renderer, hit) {
+    const { shape, at, unit } = hit;
+    if (!shape || !at)
+        return undefined;
+    const px = unit || 1;
+    const colourOf = (style, stroke) => {
+        const raw = (0, render_1.styleColour)(style);
+        if (!raw)
+            return null;
+        const original = (0, colour_1.hexOf)((0, colour_1.parseColour)(raw) ?? { r: 0, g: 0, b: 0, a: 1 });
+        return { original, current: renderer.shownColour(raw, stroke, hit.trail, hit.part) };
+    };
+    if (hit.stroke) {
+        const line = (0, bucket_1.lineAt)(shape, at, 3 * px), width = line ? shape.strokes[line.stroke].style.w : 0;
+        const self = line ? colourOf(shape.strokes[line.stroke].style.fill, true) : null;
+        // The area of this shape the line runs along: under the click, else just beside the line, all round.
+        let area = (0, bucket_1.fillAt)(shape, at);
+        for (const reach of [width / 2 + 1.5 * px, width / 2 + 3 * px, width / 2 + 5 * px]) {
+            for (let k = 0; !area && k < 8; k += 1)
+                area = (0, bucket_1.fillAt)(shape, { x: at.x + Math.cos((k * Math.PI) / 4) * reach, y: at.y + Math.sin((k * Math.PI) / 4) * reach });
+            if (area)
+                break;
+        }
+        return { fill: area ? colourOf(shape.fills[area.fill].style, false) : null, stroke: self };
+    }
+    const area = (0, bucket_1.fillAt)(shape, at);
+    const self = area ? colourOf(shape.fills[area.fill].style, false) : null;
+    if (!area || !shape.strokes.length)
+        return { fill: self, stroke: null };
+    // The line on the edge of the area clicked: the shape's line that runs along most of the outline's points.
+    const tally = new Map();
+    let points = 0;
+    for (const index of area.paths)
+        for (const cmd of shape.fills[area.fill].paths[index] ?? []) {
+            const nums = cmd.filter((v) => typeof v === "number");
+            if (nums.length < 2)
+                continue;
+            points += 1;
+            const spot = { x: nums[nums.length - 2], y: nums[nums.length - 1] };
+            const near = (0, bucket_1.lineAt)(shape, spot, 1.5 * px);
+            if (near)
+                tally.set(near.stroke, (tally.get(near.stroke) ?? 0) + 1);
+        }
+    const best = [...tally.entries()].sort((a, b) => b[1] - a[1])[0];
+    const enough = best && best[1] >= Math.max(2, points * 0.2);
+    return { fill: self, stroke: enough ? colourOf(shape.strokes[best[0]].style.fill, true) : null };
+}
 function colourAtPoint(renderer, item, frame, fit, px, py, scope) {
     const ctx = new OffscreenCanvas(1, 1).getContext("2d");
     const m = "s" in fit ? [fit.s, 0, 0, fit.s, fit.tx, fit.ty] : fit;
@@ -4254,7 +4377,8 @@ function colourAtPoint(renderer, item, frame, fit, px, py, scope) {
         return null;
     const shown = renderer.shownColour(hit.color, hit.stroke, hit.trail, hit.part);
     const path = hit.trail.map((t) => t.name).filter(Boolean).join("/"), last = hit.trail[hit.trail.length - 1];
-    return { picked: shown, original: (0, colour_1.hexOf)((0, colour_1.parseColour)(hit.color) ?? { r: 0, g: 0, b: 0, a: 1 }), current: shown, stroke: hit.stroke, symbol: last?.item, path, ...(last?.name && last.cls ? { inPart: `@${last.cls}/${last.name}` } : {}), ...(hit.part ? { part: hit.part } : {}) };
+    const pair = pairOfHit(renderer, hit);
+    return { picked: shown, original: (0, colour_1.hexOf)((0, colour_1.parseColour)(hit.color) ?? { r: 0, g: 0, b: 0, a: 1 }), current: shown, stroke: hit.stroke, symbol: last?.item, path, ...(last?.name && last.cls ? { inPart: `@${last.cls}/${last.name}` } : {}), ...(hit.part ? { part: hit.part } : {}), ...(pair ? { pair } : {}) };
 }
 /** The colours `item` is drawn with (most used first), each with what it shows as now. */
 function paletteOf(renderer, item, scope) {
@@ -4552,6 +4676,10 @@ exports.copyFrames = copyFrames;
 exports.pasteFrames = pasteFrames;
 exports.cutFrames = cutFrames;
 exports.swapSymbol = swapSymbol;
+exports.swapSymbolFit = swapSymbolFit;
+exports.synchronizeSymbols = synchronizeSymbols;
+exports.setSwapLinked = setSwapLinked;
+exports.carryLinkedMoves = carryLinkedMoves;
 exports.reverseFrames = reverseFrames;
 exports.blankKeyframes = blankKeyframes;
 exports.moveFrames = moveFrames;
@@ -4839,6 +4967,190 @@ function swapSymbol(layer, from, to, scale = 1) {
     return changed ? withFrames(layer, frames) : layer;
 }
 /**
+ * Swap (the Swap panel, lib/swapParts): every keyframe's instance of `from` on the layer becomes the part `to`, placed by the old placement
+ * times `fit` (lib/swapParts fitMatrix: the new transformation point where the old one was, its own turn and size), so each keyframe's move,
+ * turn and tween still apply. The new part plays as it does in its own pose (its loop and first frame).
+ */
+/**
+ * `still` (Swap's "Without Animation"): the new part holds its first drawing (a graphic on a single frame) instead of playing.
+ * `sync` (Swap's "Auto synchronize"): it plays on from keyframe to keyframe (synchronizeSymbols) instead of starting again on each.
+ */
+function swapSymbolFit(layer, from, to, fit, linked = true, still = false, sync = false) {
+    let changed = false;
+    const frames = layer.frames.map((k) => {
+        if (!k.elements.some((el) => el.k === "instance" && el.item === from))
+            return k;
+        changed = true;
+        return {
+            ...k,
+            elements: k.elements.map((el) => {
+                if (el.k !== "instance" || el.item !== from)
+                    return el;
+                const m = el.m, f = fit;
+                const placed = [
+                    m[0] * f[0] + m[2] * f[1], m[1] * f[0] + m[3] * f[1], m[0] * f[2] + m[2] * f[3], m[1] * f[2] + m[3] * f[3],
+                    m[0] * f[4] + m[2] * f[5] + m[4], m[1] * f[4] + m[3] * f[5] + m[5],
+                ];
+                const { carried: _carried, ...rest } = el;
+                const play = still ? { symbolType: "graphic", loop: "single frame", first: to.symbolType === "graphic" ? to.first || 0 : 0 } : { symbolType: to.symbolType, loop: to.loop, first: to.first };
+                return { ...rest, item: to.item, ...play, pivot: to.pivot, m: placed, swapLinked: linked };
+            }),
+        };
+    });
+    if (!changed)
+        return layer;
+    const swapped = withFrames(layer, frames);
+    return sync && !still ? synchronizeSymbols(swapped, 0, Number.MAX_SAFE_INTEGER, to.item) : swapped;
+}
+/**
+ * Animate's Synchronize Symbols: on the keyframes after the first one touched by from…to, each symbol carries on from the frame of its own
+ * timeline it had reached on the keyframe before, so its animation runs through instead of jumping. With one keyframe touched, the one that
+ * follows it (where its tween ends) is synchronized to it. A symbol is followed while the next keyframe holds it too, playing the same way;
+ * "single frame" graphics (mouth shapes) stay. `only`: just that symbol. The same layer back when all are in step already.
+ */
+function synchronizeSymbols(layer, from, to, only) {
+    const frames = sorted(layer.frames);
+    const start = frames.findIndex((k) => end(k) > from && k.i <= to);
+    if (start < 0)
+        return layer;
+    let last = start;
+    while (last + 1 < frames.length && frames[last + 1].i <= to)
+        last += 1;
+    if (last === start)
+        last = Math.min(start + 1, frames.length - 1);
+    let changed = false;
+    for (let i = start + 1; i <= last; i += 1) {
+        const before = frames[i - 1], key = frames[i];
+        if (end(before) !== key.i)
+            continue;
+        const seen = new Map();
+        const elements = key.elements.map((el) => {
+            if (el.k !== "instance" || (only !== undefined && el.item !== only))
+                return el;
+            const nth = seen.get(el.item) ?? 0;
+            seen.set(el.item, nth + 1);
+            const was = before.elements.filter((b) => b.k === "instance" && b.item === el.item)[nth];
+            if (!was || was.symbolType !== el.symbolType || (el.symbolType === "graphic" && (was.loop !== el.loop || el.loop === "single frame")))
+                return el;
+            const [on] = carriedOn([was], before.d);
+            if (el.symbolType === "graphic" ? (el.first || 0) === on.first : (el.carried || 0) === (on.carried || 0))
+                return el;
+            changed = true;
+            return el.symbolType === "graphic" ? { ...el, first: on.first } : { ...el, carried: on.carried };
+        });
+        if (elements.some((el, n) => el !== key.elements[n]))
+            frames[i] = { ...key, elements };
+    }
+    return changed ? withFrames(layer, frames) : layer;
+}
+/** The chain button: the swapped part `item` on the layer is linked (moves as one piece on every keyframe) or not. */
+function setSwapLinked(layer, item, linked) {
+    let changed = false;
+    const frames = layer.frames.map((k) => (!k.elements.some((el) => el.k === "instance" && el.item === item && el.swapLinked !== undefined) ? k : {
+        ...k, elements: k.elements.map((el) => { if (el.k !== "instance" || el.item !== item || el.swapLinked === undefined || el.swapLinked === linked)
+            return el; changed = true; return { ...el, swapLinked: linked }; }),
+    }));
+    return changed ? withFrames(layer, frames) : layer;
+}
+const mulM = (a, b) => [
+    a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+    a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5],
+];
+const invertM = (m) => {
+    const det = m[0] * m[3] - m[1] * m[2] || 1;
+    const a = m[3] / det, b = -m[1] / det, c = -m[2] / det, d = m[0] / det;
+    return [a, b, c, d, -(a * m[4] + c * m[5]), -(b * m[4] + d * m[5])];
+};
+const sameEl = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
+const isLinked = (el) => el?.k === "instance" && el.swapLinked === true;
+/** The one linked part whose place (matrix, transformation point) differs between `was` and `now`, all else alike; null otherwise. */
+function linkedChange(was, now, inSpan = false) {
+    if (was.length !== now.length)
+        return null;
+    // A keyframe added inside a span starts every part's own timeline further on (first): not a change of place.
+    const started = (el) => (inSpan && el.k === "instance" ? { ...el, first: 0, carried: undefined } : el);
+    let found = null;
+    for (let i = 0; i < was.length; i += 1) {
+        const a = was[i], b = now[i];
+        if (sameEl(started(a), started(b)))
+            continue;
+        if (found || !isLinked(a) || !isLinked(b) || a.item !== b.item)
+            return null;
+        // (A keyframe added inside a span starts the part's own timeline further on: not a change of place.)
+        const place = (el) => ({ ...el, m: [0, 0, 0, 0, 0, 0], pivot: [0, 0], first: 0, carried: undefined });
+        if (!sameEl(place(a), place(b)))
+            return null;
+        // Only its own timeline starts elsewhere (Synchronize Symbols on one keyframe): nothing moved, nothing to carry.
+        if (!inSpan && [0, 1, 2, 3, 4, 5].every((n) => a.m[n] === b.m[n]) && a.pivot[0] === b.pivot[0] && a.pivot[1] === b.pivot[1])
+            return null;
+        found = { item: a.item, from: a, to: b };
+    }
+    return found;
+}
+/**
+ * Swap's link (the user's request, 26 Dec 2026: "align it once, it holds all over the timeline", like Animate's parenting): after any edit,
+ * a linked swapped part that was moved, turned or scaled on one frame only gets the same change on every keyframe of its layer, as a change
+ * in its own space (so the layer's own animation stays and only the correction is added on top). A move inside a tween does not leave a new
+ * keyframe behind: the change goes to all the keyframes instead. `before`: each symbol's timeline before the edit.
+ */
+function carryLinkedMoves(before, after) {
+    let out = after;
+    for (const [name, timeline] of after) {
+        const was = before(name);
+        if (!was || was === timeline || was.layers.length !== timeline.layers.length)
+            continue;
+        let layers = timeline.layers, touched = false;
+        timeline.layers.forEach((now, li) => {
+            const old = was.layers[li];
+            if (!old || old === now || !old.frames.some((k) => k.elements.some(isLinked)))
+                return;
+            const starts = (l) => l.frames.map((k) => `${k.i}:${k.d}`).join(",");
+            let change = null;
+            if (starts(old) === starts(now)) {
+                // Edited on one keyframe.
+                const diff = now.frames.map((k, i) => (k === old.frames[i] ? null : i)).filter((i) => i != null);
+                if (diff.length !== 1)
+                    return;
+                change = linkedChange(old.frames[diff[0]].elements, now.frames[diff[0]].elements);
+            }
+            else {
+                // Edited inside a span: one keyframe was added there (what the span showed, then the change).
+                const added = now.frames.filter((k) => !old.frames.some((o) => o.i === k.i));
+                if (added.length !== 1 || now.frames.length !== old.frames.length + 1)
+                    return;
+                const f = added[0].i;
+                if (now.frames.some((k) => k.i !== f && old.frames.find((o) => o.i === k.i)?.elements !== k.elements && !sameElements(old.frames.find((o) => o.i === k.i)?.elements, k.elements)))
+                    return;
+                change = linkedChange(resolveElements(old, f), added[0].elements, true);
+            }
+            if (!change)
+                return;
+            const pivotMoved = change.from.pivot[0] !== change.to.pivot[0] || change.from.pivot[1] !== change.to.pivot[1];
+            const item = change.item, a = change.from.m, b = change.to.m;
+            // A plain move (arrow keys, a drag) is the same move on screen on every frame (lined up with the neck everywhere); a turn, scale
+            // or skew is made in the part's own space, so each keyframe's own turn and squash stay on top of it.
+            const moveOnly = [0, 1, 2, 3].every((i) => Math.abs(a[i] - b[i]) < 1e-9);
+            const delta = mulM(invertM(a), b), dx = b[4] - a[4], dy = b[5] - a[5];
+            const placed = (m) => (moveOnly ? [m[0], m[1], m[2], m[3], m[4] + dx, m[5] + dy] : mulM(m, delta));
+            const carried = withFrames(old, old.frames.map((k) => (!k.elements.some((el) => isLinked(el) && el.item === item) ? k : {
+                ...k, elements: k.elements.map((el) => (isLinked(el) && el.item === item ? { ...el, m: placed(el.m), ...(pivotMoved ? { pivot: change.to.pivot } : {}) } : el)),
+            })));
+            if (!touched) {
+                layers = layers.slice();
+                touched = true;
+            }
+            layers[li] = carried;
+        });
+        if (touched) {
+            if (out === after)
+                out = new Map(after);
+            out.set(name, { ...timeline, layers, length: Math.max(1, ...layers.flatMap((l) => l.frames.map((k) => k.i + k.d))) });
+        }
+    }
+    return out;
+}
+const sameElements = (a, b) => Boolean(a) && a.length === b.length && a.every((el, i) => sameEl(el, b[i]));
+/**
  * Animate's Reverse Frames: the keyframes that start in from…to play in the opposite order. Each one moves to its mirror frame (about the
  * first and last of them), the span after the last keeps its length, and a tween goes with the span it covered (the span before a keyframe
  * in the old order tweens in the new one). Fewer than two keyframes there: nothing changes.
@@ -4964,6 +5276,7 @@ exports.lerp = void 0;
 exports.easeFunction = easeFunction;
 exports.layerStateAt = layerStateAt;
 exports.tweenProgress = tweenProgress;
+exports.parentMatrix = parentMatrix;
 exports.innerFrame = innerFrame;
 exports.tweenMatrix = tweenMatrix;
 exports.frameStyles = frameStyles;
@@ -5051,6 +5364,30 @@ function tweenProgress(state) {
     if (!key.tween || !next || offset <= 0)
         return null;
     return easeFunction(key.ease)(offset / key.d);
+}
+const times = (a, b) => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
+/**
+ * Animate's layer parenting: what carries `layer` on this frame, the matrix its parent layer's symbol has there (and that one's parent's),
+ * or null when the layer is not parented. A parented layer's own matrices are inside this one.
+ */
+function parentMatrix(timeline, layer, frame) {
+    const at = frame % Math.max(1, timeline.length);
+    let found = null;
+    let child = layer;
+    for (let depth = 0; depth < 30; depth += 1) {
+        const rig = layerStateAt(child, at)?.key.parentRig;
+        const parent = rig == null ? undefined : timeline.layers.find((l) => l.rig === rig);
+        const state = parent && parent !== child ? layerStateAt(parent, at) : null;
+        const el = state?.key.elements.find((e) => e.k === "instance");
+        if (!parent || !state || !el)
+            break;
+        const t = state.key.tween === "motion" ? tweenProgress(state) : null;
+        const end = t != null ? state.next?.elements[state.key.elements.indexOf(el)] : undefined;
+        const m = t != null && end?.k === "instance" ? tweenMatrix(el.m, end.m, el.pivot, t, state.key.rotate) : el.m;
+        found = found ? times(m, found) : m;
+        child = parent;
+    }
+    return found;
 }
 /** The frame a symbol instance shows, given how long its parent has been on this keyframe. */
 function innerFrame(el, offset, length) {
@@ -5394,6 +5731,7 @@ exports.cubicToQuads = cubicToQuads;
 exports.asQuads = asQuads;
 exports.quadShape = quadShape;
 exports.xflNumber = xflNumber;
+exports.keepWeights = keepWeights;
 exports.readFla = readFla;
 /**
  * Adobe Animate .fla (XFL) reader for the browser importer: the document, its library symbols
@@ -5617,7 +5955,44 @@ function strokeOf(el) {
         out.caps = "round";
         out.line = { dash: 0, gap: num(s.getAttribute("dotSpace"), 3) + out.w };
     }
+    // Animate's width profile (lib/native/widthLine): thin, pointed ends and the like.
+    const profile = child(s, "VariablePointWidth");
+    if (profile) {
+        const widths = kids(profile, "WidthMarker").map((mark) => [num(mark.getAttribute("position")), num(mark.getAttribute("left")), num(mark.getAttribute("right")), mark.getAttribute("type") === "corner"]);
+        if (widths.length > 1)
+            out.line = { ...out.line, widths };
+    }
     return out;
+}
+/**
+ * Animate keeps a line's weight when the shape itself is enlarged, shrunk or stretched (Free Transform, Scale): only the outline grows, and
+ * the weight goes on being that of the symbol the shape is in. The file says so with a matrix on the shape. So such a shape's outline is
+ * taken through its matrix here (all but its place), and its lines are then drawn, picked, erased and exported at their own weight.
+ */
+function keepWeights(shape) {
+    const [a, b, c, d, x, y] = shape.m;
+    if (!shape.strokes.length || (Math.abs(Math.hypot(a, b) - 1) < 0.001 && Math.abs(Math.hypot(c, d) - 1) < 0.001 && Math.abs(a * c + b * d) < 0.001))
+        return shape;
+    const r = (v) => Math.round(v * 1e4) / 1e4;
+    const along = (list) => list.map((v, i) => (i % 2 ? r(b * list[i - 1] + d * v) : r(a * v + c * list[i + 1])));
+    const path = (cmds) => cmds.map((cmd) => [cmd[0], ...along(cmd.slice(1))]);
+    const fills = new Map(), lines = new Map();
+    const fill = (style) => {
+        if (style.t === "solid")
+            return style;
+        const [e, f, g, h, tx, ty] = style.m;
+        return fills.get(style) ?? fills.set(style, { ...style, m: [a * e + c * f, b * e + d * f, a * g + c * h, b * g + d * h, a * tx + c * ty, b * tx + d * ty] }).get(style);
+    };
+    const line = (style) => (style.fill.t === "solid" ? style : lines.get(style) ?? lines.set(style, { ...style, fill: fill(style.fill) }).get(style));
+    const each = (styles, change) => Object.fromEntries(Object.entries(styles).map(([key, style]) => [key, change(style)]));
+    return {
+        ...shape, m: [1, 0, 0, 1, x, y], grown: [a, b, c, d],
+        fills: shape.fills.map((f) => ({ style: fill(f.style), paths: f.paths.map(path) })),
+        strokes: shape.strokes.map((s) => ({ style: line(s.style), paths: s.paths.map(path) })),
+        fillStyles: each(shape.fillStyles, fill), strokeStyles: each(shape.strokeStyles, line),
+        ...(shape.cubics ? { cubics: shape.cubics.map((run) => [...along(run.slice(0, 8)), run[8]]) } : {}),
+        ...(shape.cuts ? { cuts: shape.cuts.map((cut) => along(cut)) } : {}),
+    };
 }
 function shapeOf(el) {
     const fillStyles = {};
@@ -5650,13 +6025,13 @@ function shapeOf(el) {
             (byStroke.get(s) || byStroke.set(s, []).get(s)).push(...pieces);
     }
     const sorted = (map) => [...map.entries()].sort((a, b) => a[0] - b[0]);
-    return {
+    return keepWeights({
         k: "shape", m: matrixOf(el),
         fills: sorted(byFill).map(([index, pieces]) => ({ style: fillStyles[index] || { t: "solid", color: "#000000", alpha: 0 }, paths: contours(pieces) })),
         strokes: sorted(byStroke).filter(([index]) => strokeStyles[index]).map(([index, pieces]) => ({ style: strokeStyles[index], paths: strokePaths(pieces) })),
         fillStyles, strokeStyles,
         ...(cubics.length ? { cubics } : {}),
-    };
+    });
 }
 function instanceOf(el, warnings) {
     const pivot = path_(el, "transformationPoint", "Point");
@@ -5739,6 +6114,7 @@ function timelineOf(el, warnings) {
         type: layer.getAttribute("layerType") || "normal",
         parent: layer.hasAttribute("parentLayerIndex") ? num(layer.getAttribute("parentLayerIndex")) : null,
         hidden: layer.getAttribute("visible") === "false",
+        ...(layer.hasAttribute("layerRiggingIndex") ? { rig: num(layer.getAttribute("layerRiggingIndex")) } : {}),
         ...(layer.getAttribute("color") ? { color: layer.getAttribute("color") } : {}),
         frames: kids(child(layer, "frames"), "DOMFrame").map((frame) => {
             const out = { i: num(frame.getAttribute("index")), d: num(frame.getAttribute("duration"), 1), elements: elementsOf(child(frame, "elements"), warnings) };
@@ -5754,6 +6130,8 @@ function timelineOf(el, warnings) {
                 if (tween === "motion object")
                     warnings.add("Motion Tweens (the newer kind) — shown without their motion");
             }
+            if (frame.hasAttribute("parentLayerIndex"))
+                out.parentRig = num(frame.getAttribute("parentLayerIndex"));
             if (frame.getAttribute("name"))
                 out.label = frame.getAttribute("name");
             if (frame.getAttribute("soundName")) {
@@ -5920,7 +6298,7 @@ async function readFla(file, name, onProgress) {
  */
 exports.FLA_READER_STAMP = (() => {
     const source = [kids, child, path_, num, exports.displayName, xflNumber, matrixOf, parseEdges, parseCubics, reversePiece, endOf, keyOf, px, toPath, contours, strokePaths,
-        fillOf, strokeOf, shapeOf, instanceOf, elementsOf, pair, morphOf, easeOf, timelineOf, brushesOf, text, LibrarySymbols, attributeOf, rootTagOf, readFla, zip_1.readZip].map(String).join("\n") + TOKEN.source;
+        fillOf, strokeOf, keepWeights, shapeOf, instanceOf, elementsOf, pair, morphOf, easeOf, timelineOf, brushesOf, text, LibrarySymbols, attributeOf, rootTagOf, readFla, zip_1.readZip].map(String).join("\n") + TOKEN.source;
     let hash = 0x811c9dc5;
     for (let index = 0; index < source.length; index += 1)
         hash = Math.imul(hash ^ source.charCodeAt(index), 0x01000193) >>> 0;
@@ -6131,11 +6509,71 @@ function autoNameAt(names, key, i, e) {
 }
 
 };
+defs["lib/native/weights"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.settleWeights = settleWeights;
+/**
+ * Line weights in saved pose edits. Animate keeps a line's weight when the shape itself is enlarged or shrunk (lib/fla/xfl keepWeights), but
+ * edits saved before CB Studio did the same hold copies of the shapes as they were read then, with Animate's matrix still on them, so their
+ * lines were enlarged too. Such a copy is known by its matrix: the one Animate gave a shape of the same symbol (`grown`). A shape turned or
+ * scaled in CB since has another, and stays as it was saved. A weight set in CB (one the file does not have there) was set to look right
+ * enlarged: that line goes on looking just as it did.
+ */
+const xfl_1 = require("lib/fla/xfl");
+const keyOf = (m) => m.slice(0, 4).map((v) => Math.round(v * 1e4)).join(",");
+const LENGTHS = new Set(["dash", "gap", "dash2", "gap2"]);
+/** A line as thick (and its dashes as long) as its shape's matrix made it, but for what is still as the file has it (`own`). */
+function asSeen(style, k, own) {
+    const w = own.has(`w${style.w}`) ? style.w : style.w * k;
+    const line = !style.line || own.has(JSON.stringify(style.line)) ? style.line
+        : Object.fromEntries(Object.entries(style.line).map(([key, v]) => [key, LENGTHS.has(key) && typeof v === "number" ? v * k : v]));
+    return w === style.w && line === style.line ? style : { ...style, w, ...(line ? { line } : {}) };
+}
+/** Brings the lines of saved timelines in line with the document's own (`base`): changes the map, never a timeline in it. */
+function settleWeights(symbols, base) {
+    for (const [name, timeline] of symbols) {
+        /** Each matrix Animate gave a shape here, with the weights and dashes such shapes have in the file. */
+        const grown = new Map();
+        for (const layer of base(name)?.layers || [])
+            for (const key of layer.frames)
+                for (const el of key.elements) {
+                    if (el.k !== "shape" || !el.grown)
+                        continue;
+                    const at = keyOf(el.grown), own = grown.get(at) ?? grown.set(at, new Set()).get(at);
+                    for (const { style } of el.strokes) {
+                        own.add(`w${style.w}`);
+                        if (style.line)
+                            own.add(JSON.stringify(style.line));
+                    }
+                }
+        if (!grown.size)
+            continue;
+        let changed = false;
+        const settled = (el) => {
+            const own = el.k === "shape" && !el.grown ? grown.get(keyOf(el.m)) : undefined;
+            if (!own || el.k !== "shape")
+                return el;
+            changed = true;
+            const k = Math.sqrt(Math.abs(el.m[0] * el.m[3] - el.m[1] * el.m[2])) || 1;
+            const seen = { ...el, strokes: el.strokes.map((s) => ({ ...s, style: asSeen(s.style, k, own) })),
+                strokeStyles: Object.fromEntries(Object.entries(el.strokeStyles).map(([key, style]) => [key, asSeen(style, k, own)])) };
+            return (0, xfl_1.keepWeights)(seen);
+        };
+        const layers = timeline.layers.map((layer) => ({ ...layer, frames: layer.frames.map((key) => ({ ...key, elements: key.elements.map(settled) })) }));
+        if (changed)
+            symbols.set(name, { ...timeline, layers });
+    }
+}
+
+};
 defs["lib/native/loadDoc"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.nativeDocUrls = void 0;
 exports.loadNativeFromBlob = loadNativeFromBlob;
+exports.loadedFrom = loadedFrom;
+exports.docStampOf = docStampOf;
 exports.forgetKeptDoc = forgetKeptDoc;
 exports.primeNativeDoc = primeNativeDoc;
 exports.readNativeDoc = readNativeDoc;
@@ -6150,6 +6588,8 @@ const bitmaps_1 = require("lib/fla/bitmaps");
 const render_1 = require("lib/native/render");
 const fixes_1 = require("lib/native/fixes");
 const cache = new Map();
+/** Each loaded file's stamp (its size and date, the reading code and its fixes): what a kept document is matched by. */
+const stamps = new Map();
 async function loadNativeFromBlob(blob, name, onProgress) {
     return loadedFrom(await (0, xfl_1.readFla)(blob, name, onProgress));
 }
@@ -6245,6 +6685,14 @@ async function fixesTextOf(flaUrl) {
 }
 const hashOf = (text) => { let h = 2166136261; for (let i = 0; i < text.length; i += 1)
     h = Math.imul(h ^ text.charCodeAt(i), 16777619); return (h >>> 0).toString(36); };
+/**
+ * The stamp of a loaded file ("" when its server gave no size and date): anything worked out from the file alone (Swap's measures,
+ * lib/swapParts) can be kept under it and trusted while the stamp is the same.
+ */
+async function docStampOf(url) {
+    await cache.get(url)?.catch(() => null);
+    return stamps.get(url) || "";
+}
 /** After a character's fixes changed: the next load reads the .fla again (the kept document had the old ones). */
 async function forgetKeptDoc(url) {
     const db = await keptDocs();
@@ -6291,6 +6739,8 @@ function loadNativeDoc(url, onProgress) {
             // The same file (size and date) read by the same code, with the same fixes: the kept document.
             const size = response.headers.get("content-length"), date = response.headers.get("last-modified") || response.headers.get("etag");
             const key = size && date ? `${xfl_1.FLA_READER_STAMP}|${size}|${date}|${hashOf(fixesText || "")}` : "";
+            if (key)
+                stamps.set(url, key);
             const kept = key ? await keptDoc(url, key) : null;
             if (kept) {
                 response.body?.cancel().catch(() => undefined);
@@ -6429,6 +6879,7 @@ const colour_1 = require("lib/native/colour");
 const names_1 = require("lib/native/names");
 const colour_2 = require("lib/native/colour");
 const evaluate_1 = require("lib/native/evaluate");
+const widthLine_1 = require("lib/native/widthLine");
 const pieces_1 = require("lib/native/pieces");
 /** The box the player is shown in (lib/native/character.ts BOX_W / BOX_H). */
 const BOX_W = 720, BOX_H = 960;
@@ -6517,13 +6968,21 @@ function strokeSetup(ctx, s, width = s.w) {
 }
 let lineShapes = null;
 function setLineShapes(make) { lineShapes = make; }
+/** Animate's width profile, when the line has one and no width shape chosen in CB instead. */
+const widthsOf = (s) => (s.line?.widths && !s.line.profile ? s.line.widths : null);
 const linePieces = new WeakMap();
 function piecesOfLine(entry) {
-    if (!lineShapes)
-        return null;
     const had = linePieces.get(entry);
     if (had)
         return had;
+    const widths = widthsOf(entry.style);
+    if (widths) {
+        const filled = entry.paths.map((cmds) => ({ path: new Path2D((0, widthLine_1.widthOutline)(cmds, entry.style.w, widths)) }));
+        linePieces.set(entry, filled);
+        return filled;
+    }
+    if (!lineShapes)
+        return null;
     const make = lineShapes;
     const pieces = entry.paths.flatMap((cmds) => make(entry.style, cmds).map((shape) => ({ path: new Path2D(shape.d), width: shape.width, dash: shape.dash })));
     linePieces.set(entry, pieces);
@@ -6562,11 +7021,19 @@ class NativeRenderer {
         this.probe = null;
         /** The export's name of the shape being drawn now ("" for pictures, shape tweens, or when shapes are not named). */
         this.drawingName = "";
+        /** The drawn shape whose fills and lines are being tested against the probe now (null for pictures and shape tweens). */
+        this.probeShape = null;
         this.collecting = null;
         /** Library items whose Animate class is not their own name (a pose called "Symbol 1" that the player knows as "Sardar_01"). */
         this.classes = new Map();
         this.exportClasses = null;
         this.rulesWhole = false;
+        /**
+         * Where a symbol stepped into sits in the character: the instances from the pose down to it (NativePoseEditor sets them for each level
+         * open). When that symbol is drawn as the root, the colour rules see them first, so a rule made on the stage for "every use of" it, or
+         * for a part round it, shows inside it too (Animate's Edit in Place).
+         */
+        this.levelTrails = new Map();
         this.rulesSets = new Map();
         this.partEdits = new Map();
         this.partBase = null;
@@ -6634,8 +7101,15 @@ class NativeRenderer {
             return;
         }
         const part = this.partOf(this.inside[0], this.trail);
-        if (inside && (!probe.partsOnly || part) && (0, colour_2.scopeMatches)(probe.scope, this.trail, part))
-            probe.hit = { color, stroke, trail: this.trail.map((t) => ({ ...t })), part };
+        if (inside && (!probe.partsOnly || part) && (0, colour_2.scopeMatches)(probe.scope, this.trail, part)) {
+            // Its trail from the character's own root (a symbol stepped into sits inside the pose): what its colour rules match.
+            probe.hit = { color, stroke, trail: this.fullTrail().map((t) => ({ ...t })), part };
+            const shape = this.probeShape;
+            if (shape) {
+                const back = ctx.getTransform().invertSelf(), at = back.transformPoint({ x: probe.x, y: probe.y }), next = back.transformPoint({ x: probe.x + 1, y: probe.y });
+                Object.assign(probe.hit, { shape, at: { x: at.x, y: at.y }, unit: Math.hypot(next.x - at.x, next.y - at.y) || 1 });
+            }
+        }
     }
     /**
      * The top-most shape under one point, as the Animate player's colour picker finds it: its original
@@ -6721,6 +7195,8 @@ class NativeRenderer {
     }
     /** Every shape of the pose (all frames, every symbol inside it), once each, with where it sits when `scope` names a part; the whole character when scope is empty. */
     eachShape(item, scope, fn) {
+        // A symbol stepped into: what it sits inside comes first (its colour rules).
+        const outer = this.levelTrails.get(item) ?? [];
         if (!scope) {
             const seenItems = new Set(), seenShapes = new Set();
             const visit = (name) => {
@@ -6733,7 +7209,7 @@ class NativeRenderer {
                             if (el.k === "shape") {
                                 if (!seenShapes.has(el)) {
                                     seenShapes.add(el);
-                                    fn(el, [], name);
+                                    fn(el, outer, name);
                                 }
                             }
                             else if (el.k === "instance")
@@ -6744,7 +7220,7 @@ class NativeRenderer {
             return;
         }
         let budget = 400000;
-        const trail = [];
+        const trail = [...outer];
         const walk = (name, depth) => {
             const timeline = this.timelineOf(name);
             if (!timeline || depth > 14)
@@ -6759,7 +7235,7 @@ class NativeRenderer {
                         if (budget-- < 0)
                             return;
                         if (el.k === "shape") {
-                            const part = this.partOf(item, trail);
+                            const part = this.partOf(item, outer.length ? trail.slice(outer.length) : trail);
                             if ((0, colour_2.scopeMatches)(scope, trail, part))
                                 fn(el, trail, name, part);
                             return;
@@ -6840,12 +7316,37 @@ class NativeRenderer {
     rulesHere() {
         if (!this.rules.length || this.rulesWhole)
             return this.rules;
-        const found = (0, colour_2.rulesAt)(this.rules, this.trail, this.partOf(this.inside[0], this.trail));
+        const found = (0, colour_2.rulesAt)(this.rules, this.fullTrail(), this.partOf(this.inside[0], this.trail));
         const key = found.map((rule) => this.rules.indexOf(rule)).join(",");
         let kept = this.rulesSets.get(key);
         if (!kept)
             this.rulesSets.set(key, kept = found);
         return kept;
+    }
+    setLevelTrail(item, trail) { if (trail?.length)
+        this.levelTrails.set(item, trail);
+    else
+        this.levelTrails.delete(item); this.rulesSets.clear(); }
+    clearLevelTrails() { this.levelTrails.clear(); this.rulesSets.clear(); }
+    /** The instances passed through from `root` by `steps` (each: the frame, layer and element index of an instance in the level above), as
+     *  the drawing itself names them: what NativePoseEditor hands to setLevelTrail for a symbol stepped into. */
+    trailOf(root, steps) {
+        const out = [];
+        let name = root;
+        for (const step of steps) {
+            const timeline = this.timelineOf(name), layer = timeline?.layers[step.layer];
+            const key = layer ? (0, evaluate_1.layerStateAt)(layer, step.frame)?.key : undefined, el = key?.elements[step.el];
+            if (!timeline || !layer || !key || !el || el.k !== "instance")
+                break;
+            out.push({ cls: this.classFor(name), name: this.nameAt(name, this.namesOf(name), (0, names_1.layerKey)(timeline.layers, step.layer), layer, step.layer, key, step.el), item: el.item });
+            name = el.item;
+        }
+        return out;
+    }
+    /** The trail of what is drawn now, from the character's own root (with the instances round a symbol stepped into). */
+    fullTrail() {
+        const outer = this.inside.length ? this.levelTrails.get(this.inside[0]) : undefined;
+        return outer?.length ? [...outer, ...this.trail] : this.trail;
     }
     /** The part edits to draw with (by rig part key); only parts that change something are kept. */
     setPartEdits(edits) {
@@ -7367,6 +7868,21 @@ class NativeRenderer {
         const join = stroke.joints === "miter" ? "miter" : stroke.joints === "bevel" ? "bevel" : "round";
         out.body.push(`${head} fill="none" stroke=${this.svgPaint(solid)}${svgAlpha("stroke-opacity", solid.t === "solid" ? solid.alpha : 1)} stroke-width="${svgNum(width)}" stroke-linecap="${CAPS[stroke.caps] || "round"}" stroke-linejoin="${join}" stroke-miterlimit="${svgNum(stroke.miter || 3)}"/>`);
     }
+    /** A line as SVG: one with a width profile as its filled outline. */
+    svgLine(ctx, paths, st) {
+        const widths = widthsOf(st);
+        if (!widths) {
+            this.svgPath(ctx, paths, st.fill, false, st);
+            return;
+        }
+        for (const cmds of paths) {
+            // The outline's points, as path commands (svgPath draws those).
+            const numbers = (0, widthLine_1.widthOutline)(cmds, st.w, widths).match(/-?[\d.]+/g)?.map(Number) || [];
+            const outline = numbers.flatMap((_, i) => (i % 2 ? [] : [[i ? "L" : "M", numbers[i], numbers[i + 1]]]));
+            if (outline.length)
+                this.svgPath(ctx, [outline], st.fill, false);
+        }
+    }
     svgImage(ctx, item, image) {
         const out = this.svg;
         if (out.clipping)
@@ -7505,15 +8021,21 @@ class NativeRenderer {
             ctx.transform(...el.m);
             el.fills.forEach((f) => this.svgPath(ctx, f.paths, (0, colour_2.recolourFill)(f.style, rules, false), true));
             el.strokes.forEach((s0) => { const st = (0, colour_2.recolourStroke)(s0.style, rules); if (st.brush)
-                this.svgSkip("art brush"); this.svgPath(ctx, s0.paths, st.fill, false, st); });
+                this.svgSkip("art brush"); this.svgLine(ctx, s0.paths, st); });
             ctx.restore();
             return;
         }
         if (this.probe) {
             ctx.save();
             ctx.transform(...el.m);
-            el.fills.forEach((f, i) => this.probeTest(ctx, cached.fills[i], f.style, false, "evenodd"));
-            el.strokes.forEach((s, i) => { strokeSetup(ctx, s.style); this.probeTest(ctx, cached.strokes[i], s.style.fill, true); });
+            this.probeShape = el;
+            try {
+                el.fills.forEach((f, i) => this.probeTest(ctx, cached.fills[i], f.style, false, "evenodd"));
+                el.strokes.forEach((s, i) => { strokeSetup(ctx, s.style); this.probeTest(ctx, cached.strokes[i], s.style.fill, true); });
+            }
+            finally {
+                this.probeShape = null;
+            }
             ctx.restore();
             return;
         }
@@ -7578,9 +8100,9 @@ class NativeRenderer {
             }
             const k = `${seg.f1}|${seg.f2}|${seg.s1}|${seg.s2}`;
             const group = groups.get(k) || groups.set(k, { seg, path: new Path2D(), paths: [], ends: [] }).get(k);
-            if (this.svg)
+            if (this.svg || widthsOf(A.strokes[seg.s1] || {}))
                 group.paths.push(cmds);
-            else
+            if (!this.svg)
                 group.path.addPath(pathOf(cmds));
             group.ends.push([x0, y0, x1, y1]);
         }
@@ -7593,7 +8115,7 @@ class NativeRenderer {
                 }
                 const sa = A.strokes[seg.s1], sb = B.strokes[seg.s2] || sa;
                 if (sa)
-                    this.svgPath(ctx, paths, (0, colour_2.recolourFill)(mixFill(sa.fill, sb.fill, t), rules, true), false, { ...sa, w: (0, evaluate_1.lerp)(sa.w, sb.w, t) });
+                    this.svgLine(ctx, paths, { ...sa, w: (0, evaluate_1.lerp)(sa.w, sb.w, t), fill: (0, colour_2.recolourFill)(mixFill(sa.fill, sb.fill, t), rules, true) });
                 continue;
             }
             if (this.probe) {
@@ -7617,6 +8139,13 @@ class NativeRenderer {
                 continue;
             if (sa.brush && ends.every((e) => this.drawBrush(ctx, sa, ...e)))
                 continue;
+            const widths = widthsOf(sa);
+            if (widths) {
+                const colour = (0, colour_2.recolourFill)(mixFill(sa.fill, sb.fill, t), rules, true);
+                for (const cmds of paths)
+                    paint(ctx, colour, new Path2D((0, widthLine_1.widthOutline)(cmds, (0, evaluate_1.lerp)(sa.w, sb.w, t), widths)), "nonzero");
+                continue;
+            }
             strokeSetup(ctx, sa, (0, evaluate_1.lerp)(sa.w, sb.w, t));
             paint(ctx, (0, colour_2.recolourFill)(mixFill(sa.fill, sb.fill, t), rules, true), path, null, true);
         }
@@ -7759,6 +8288,23 @@ class NativeRenderer {
         }
         key.elements.forEach((el, e) => this.drawElement(ctx, el, offset, undefined, auto(e)));
     }
+    /** A layer of `timeline`, carried by the layer it is parented to on this frame (Animate's layer parenting). */
+    drawPlaced(ctx, timeline, index, frame) {
+        const layer = timeline.layers[index], carried = (0, evaluate_1.parentMatrix)(timeline, layer, frame);
+        const draw = () => this.drawLayer(ctx, layer, frame, timeline.length, (0, names_1.layerKey)(timeline.layers, index), index);
+        if (!carried) {
+            draw();
+            return;
+        }
+        ctx.save();
+        ctx.transform(...carried);
+        try {
+            draw();
+        }
+        finally {
+            ctx.restore();
+        }
+    }
     drawTimeline(ctx, timeline, frame) {
         const layers = timeline.layers;
         const done = new Set();
@@ -7775,7 +8321,7 @@ class NativeRenderer {
                 continue;
             const maskIndex = layer.type === "mask" ? i : layer.parent != null && layers[layer.parent]?.type === "mask" ? layer.parent : null;
             if (maskIndex == null) {
-                this.drawLayer(ctx, layer, frame, timeline.length, (0, names_1.layerKey)(layers, i), i);
+                this.drawPlaced(ctx, timeline, i, frame);
                 continue;
             }
             // Masked group: the content layers, then keep only what the mask layer covers.
@@ -7791,13 +8337,13 @@ class NativeRenderer {
                 // As SVG: the content layers inside a clip path made of the mask layer's shapes (the outer box grows by the content only).
                 const out = this.svg, body = out.body;
                 out.body = [];
-                kids.forEach((j) => this.drawLayer(ctx, layers[j], frame, timeline.length, (0, names_1.layerKey)(layers, j), j));
+                kids.forEach((j) => this.drawPlaced(ctx, timeline, j, frame));
                 const content = out.body, box = { ...out.box };
                 out.body = [];
                 out.clipping += 1;
                 this.inMask += 1;
                 try {
-                    this.drawLayer(ctx, layers[maskIndex], frame, timeline.length, (0, names_1.layerKey)(layers, maskIndex), maskIndex);
+                    this.drawPlaced(ctx, timeline, maskIndex, frame);
                 }
                 finally {
                     out.clipping -= 1;
@@ -7825,12 +8371,12 @@ class NativeRenderer {
                 const outer = this.probe;
                 const inner = outer ? { ...outer, hit: null } : null;
                 this.probe = inner;
-                kids.forEach((j) => this.drawLayer(cc, layers[j], frame, timeline.length, (0, names_1.layerKey)(layers, j), j));
+                kids.forEach((j) => this.drawPlaced(cc, timeline, j, frame));
                 const coverage = outer ? { x: outer.x, y: outer.y, scope: "", hit: null } : null;
                 this.probe = coverage;
                 this.inMask += 1;
                 try {
-                    this.drawLayer(mc, layers[maskIndex], frame, timeline.length, (0, names_1.layerKey)(layers, maskIndex), maskIndex);
+                    this.drawPlaced(mc, timeline, maskIndex, frame);
                 }
                 finally {
                     this.inMask -= 1;
@@ -8060,6 +8606,84 @@ const recolourStroke = (style, rules) => {
     return fill === style.fill ? style : { ...style, fill };
 };
 exports.recolourStroke = recolourStroke;
+
+};
+defs["lib/native/widthLine"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.widthOutline = widthOutline;
+/** Points along the line (curves cut finely), without the ones that repeat. */
+function flatten(cmds) {
+    const out = [];
+    let x = 0, y = 0;
+    const push = (px, py) => { const last = out[out.length - 1]; if (!last || Math.hypot(px - last[0], py - last[1]) > 1e-4)
+        out.push([px, py]); };
+    for (const c of cmds) {
+        const n = c;
+        if (c[0] === "M" || c[0] === "L")
+            push(n[1], n[2]);
+        else if (c[0] === "Q" || c[0] === "C") {
+            const cubic = c[0] === "C", ex = n[cubic ? 5 : 3], ey = n[cubic ? 6 : 4];
+            const rough = Math.hypot(n[1] - x, n[2] - y) + Math.hypot(ex - n[1], ey - n[2]);
+            const steps = Math.max(4, Math.min(64, Math.ceil(rough / 1.5)));
+            for (let i = 1; i <= steps; i += 1) {
+                const t = i / steps, u = 1 - t;
+                if (cubic)
+                    push(u * u * u * x + 3 * u * u * t * n[1] + 3 * u * t * t * n[3] + t * t * t * ex, u * u * u * y + 3 * u * u * t * n[2] + 3 * u * t * t * n[4] + t * t * t * ey);
+                else
+                    push(u * u * x + 2 * u * t * n[1] + t * t * ex, u * u * y + 2 * u * t * n[2] + t * t * ey);
+            }
+        }
+        else
+            continue; // "Z": the line's own points close it
+        x = n[n.length - 2];
+        y = n[n.length - 1];
+    }
+    return out;
+}
+function sideAt(markers, u, side) {
+    if (u <= markers[0][0])
+        return markers[0][side];
+    for (let i = 1; i < markers.length; i += 1) {
+        const a = markers[i - 1], b = markers[i];
+        if (u > b[0])
+            continue;
+        const t = b[0] > a[0] ? (u - a[0]) / (b[0] - a[0]) : 1;
+        const eased = a[3] && b[3] ? t : a[3] ? Math.sin((t * Math.PI) / 2) : b[3] ? 1 - Math.cos((t * Math.PI) / 2) : (1 - Math.cos(t * Math.PI)) / 2;
+        return a[side] + (b[side] - a[side]) * eased;
+    }
+    return markers[markers.length - 1][side];
+}
+/** The outline of one line of weight `weight` with these width markers, as SVG path data ("" for a line with no length). */
+function widthOutline(cmds, weight, markers) {
+    const rough = flatten(cmds);
+    if (rough.length < 2 || !markers.length)
+        return "";
+    // Points close enough that the width changes smoothly, also along straight runs.
+    let length = 0;
+    for (let i = 1; i < rough.length; i += 1)
+        length += Math.hypot(rough[i][0] - rough[i - 1][0], rough[i][1] - rough[i - 1][1]);
+    const step = Math.max(0.25, length / 160);
+    const pts = [rough[0]];
+    for (let i = 1; i < rough.length; i += 1) {
+        const [ax, ay] = rough[i - 1], [bx, by] = rough[i], parts = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / step));
+        for (let k = 1; k <= parts; k += 1)
+            pts.push([ax + ((bx - ax) * k) / parts, ay + ((by - ay) * k) / parts]);
+    }
+    const left = [], right = [];
+    let s = 0;
+    for (let i = 0; i < pts.length; i += 1) {
+        const [x, y] = pts[i];
+        if (i)
+            s += Math.hypot(x - pts[i - 1][0], y - pts[i - 1][1]);
+        const before = pts[Math.max(0, i - 1)], after = pts[Math.min(pts.length - 1, i + 1)];
+        const tx = after[0] - before[0], ty = after[1] - before[1], l = Math.hypot(tx, ty) || 1;
+        const u = Math.min(1, s / length), a = sideAt(markers, u, 1) * weight, b = sideAt(markers, u, 2) * weight;
+        left.push(`${(x - (ty / l) * a).toFixed(2)} ${(y + (tx / l) * a).toFixed(2)}`);
+        right.push(`${(x + (ty / l) * b).toFixed(2)} ${(y - (tx / l) * b).toFixed(2)}`);
+    }
+    return `M${left.join(" L")} L${right.reverse().join(" L")}Z`;
+}
 
 };
 defs["lib/native/pieces"] = function (exports, require) {
@@ -8914,6 +9538,195 @@ async function addPicture(target, picture) {
 }
 
 };
+defs["lib/native/bucket"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.spotOf = exports.endOf = void 0;
+exports.fillAt = fillAt;
+exports.fillRegion = fillRegion;
+exports.lineColour = lineColour;
+exports.addFill = addFill;
+exports.pointOn = pointOn;
+exports.nearestOnLine = nearestOnLine;
+exports.splitCmd = splitCmd;
+exports.lineAt = lineAt;
+function pathOf(cmds) {
+    const p = new Path2D();
+    for (const c of cmds) {
+        if (c[0] === "M")
+            p.moveTo(c[1], c[2]);
+        else if (c[0] === "L")
+            p.lineTo(c[1], c[2]);
+        else if (c[0] === "C")
+            p.bezierCurveTo(c[1], c[2], c[3], c[4], c[5], c[6]);
+        else
+            p.quadraticCurveTo(c[1], c[2], c[3], c[4]);
+    }
+    return p;
+}
+let probe = null;
+const ctx = () => (probe ?? (probe = new OffscreenCanvas(4, 4).getContext("2d")));
+const inside = (cmds, at) => Boolean(ctx()?.isPointInPath(pathOf(cmds), at.x, at.y, "nonzero"));
+const boxOf = (cmds) => {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const c of cmds)
+        for (let i = 1; i < c.length; i += 2) {
+            const x = c[i], y = c[i + 1];
+            x0 = Math.min(x0, x);
+            y0 = Math.min(y0, y);
+            x1 = Math.max(x1, x);
+            y1 = Math.max(y1, y);
+        }
+    return { x0, y0, x1, y1, area: Math.max(0, x1 - x0) * Math.max(0, y1 - y0) };
+};
+const solid = (old, hex) => ({ t: "solid", color: hex.toLowerCase(), alpha: old?.t === "solid" ? old.alpha : 1 });
+const nextKey = (record) => Math.max(0, ...Object.keys(record).map(Number).filter(Number.isFinite)) + 1;
+/** Which fill (index) and outlines of it hold `at`: the smallest outline round it, with the outlines inside that one (its holes). */
+function fillAt(shape, at) {
+    for (let f = shape.fills.length - 1; f >= 0; f -= 1) {
+        const paths = shape.fills[f].paths;
+        const whole = new Path2D();
+        paths.forEach((cmds) => whole.addPath(pathOf(cmds)));
+        if (!ctx()?.isPointInPath(whole, at.x, at.y, "evenodd"))
+            continue;
+        const round = paths.map((cmds, i) => ({ i, box: boxOf(cmds) })).filter(({ i }) => inside(paths[i], at)).sort((a, b) => a.box.area - b.box.area);
+        if (!round.length)
+            return { fill: f, paths: paths.map((_, i) => i) };
+        const outer = round[0];
+        // Holes: outlines inside the clicked one that do not hold the click.
+        const holes = paths.map((cmds, i) => i).filter((i) => i !== outer.i && !inside(paths[i], at) && (() => {
+            const c = paths[i][0];
+            return c && inside(paths[outer.i], { x: c[1], y: c[2] });
+        })());
+        return { fill: f, paths: [outer.i, ...holes] };
+    }
+    return null;
+}
+/** The clicked area of fill `fill` (its outlines `paths`) in colour `hex`. */
+function fillRegion(shape, fill, paths, hex) {
+    const entry = shape.fills[fill];
+    const style = solid(entry.style, hex);
+    if (paths.length >= entry.paths.length) {
+        return { ...shape, fills: shape.fills.map((f, i) => (i === fill ? { ...f, style } : f)) };
+    }
+    const moved = paths.map((i) => entry.paths[i]), kept = entry.paths.filter((_, i) => !paths.includes(i));
+    const fills = shape.fills.slice();
+    fills.splice(fill, 1, { ...entry, paths: kept }, { style, paths: moved });
+    return { ...shape, fills, fillStyles: { ...shape.fillStyles, [nextKey(shape.fillStyles)]: style } };
+}
+/** The line (stroke `stroke`, outline `path`) in colour `hex`. */
+function lineColour(shape, stroke, path, hex) {
+    const entry = shape.strokes[stroke];
+    const style = { ...entry.style, fill: solid(entry.style.fill, hex) };
+    if (entry.paths.length === 1)
+        return { ...shape, strokes: shape.strokes.map((s, i) => (i === stroke ? { ...s, style } : s)) };
+    const strokes = shape.strokes.slice();
+    strokes.splice(stroke, 1, { ...entry, paths: entry.paths.filter((_, i) => i !== path) }, { style, paths: [entry.paths[path]] });
+    return { ...shape, strokes, strokeStyles: { ...shape.strokeStyles, [nextKey(shape.strokeStyles)]: style } };
+}
+/** A new fill of colour `hex` with this outline (shape units), drawn under the shape's lines. */
+function addFill(shape, outline, hex) {
+    const cmds = [["M", outline[0].x, outline[0].y], ...outline.slice(1).map((p) => ["L", p.x, p.y]), ["L", outline[0].x, outline[0].y]];
+    const style = solid(undefined, hex);
+    return { ...shape, fills: [...shape.fills, { style, paths: [cmds] }], fillStyles: { ...shape.fillStyles, [nextKey(shape.fillStyles)]: style } };
+}
+// ---- lines: where a point is on them, and cutting one there.
+const lerp = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+/** Point at t of command `c` starting from `from`. */
+function pointOn(c, from, t) {
+    if (c[0] === "L")
+        return lerp(from, { x: c[1], y: c[2] }, t);
+    if (c[0] === "Q") {
+        const q = { x: c[1], y: c[2] }, e = { x: c[3], y: c[4] };
+        return lerp(lerp(from, q, t), lerp(q, e, t), t);
+    }
+    if (c[0] === "C") {
+        const a = { x: c[1], y: c[2] }, b = { x: c[3], y: c[4] }, e = { x: c[5], y: c[6] };
+        const ab = lerp(lerp(from, a, t), lerp(a, b, t), t), bc = lerp(lerp(a, b, t), lerp(b, e, t), t);
+        return lerp(ab, bc, t);
+    }
+    return { x: c[1], y: c[2] };
+}
+const endOf = (c) => (c[0] === "Q" ? { x: c[3], y: c[4] } : c[0] === "C" ? { x: c[5], y: c[6] } : { x: c[1], y: c[2] });
+exports.endOf = endOf;
+/** The nearest spot on a line (outline of commands) to `at`: which command, where on it (t) and how far. */
+function nearestOnLine(cmds, at) {
+    let best = null, from = { x: 0, y: 0 };
+    cmds.forEach((c, index) => {
+        if (c[0] === "M") {
+            from = { x: c[1], y: c[2] };
+            return;
+        }
+        const steps = c[0] === "L" ? 1 : 24;
+        let lo = 0, hi = 1;
+        // Coarse look, then narrow down round the best sample.
+        let bt = 0, bd = Infinity;
+        for (let s = 0; s <= steps; s += 1) {
+            const t = s / steps, p = pointOn(c, from, t), d = Math.hypot(p.x - at.x, p.y - at.y);
+            if (d < bd) {
+                bd = d;
+                bt = t;
+            }
+        }
+        if (c[0] === "L") {
+            const e = (0, exports.endOf)(c), dx = e.x - from.x, dy = e.y - from.y, len = dx * dx + dy * dy;
+            bt = len ? Math.max(0, Math.min(1, ((at.x - from.x) * dx + (at.y - from.y) * dy) / len)) : 0;
+            const p = pointOn(c, from, bt);
+            bd = Math.hypot(p.x - at.x, p.y - at.y);
+        }
+        else {
+            lo = Math.max(0, bt - 1 / steps);
+            hi = Math.min(1, bt + 1 / steps);
+            for (let k = 0; k < 30; k += 1) {
+                const u = lo + (hi - lo) / 3, v = hi - (hi - lo) / 3;
+                const du = Math.hypot(pointOn(c, from, u).x - at.x, pointOn(c, from, u).y - at.y), dv = Math.hypot(pointOn(c, from, v).x - at.x, pointOn(c, from, v).y - at.y);
+                if (du <= dv)
+                    hi = v;
+                else
+                    lo = u;
+            }
+            bt = (lo + hi) / 2;
+            const p = pointOn(c, from, bt);
+            bd = Math.hypot(p.x - at.x, p.y - at.y);
+        }
+        if (!best || bd < best.d)
+            best = { index, t: bt, d: bd };
+        from = (0, exports.endOf)(c);
+    });
+    return best;
+}
+/** The spot a nearestOnLine answer stands for. */
+const spotOf = (cmds, hit) => pointOn(cmds[hit.index], hit.index ? (0, exports.endOf)(cmds[hit.index - 1]) : { x: 0, y: 0 }, hit.t);
+exports.spotOf = spotOf;
+/** Command `c` (from `from`) split at t: the two halves. */
+function splitCmd(c, from, t) {
+    if (c[0] === "L") {
+        const m = lerp(from, { x: c[1], y: c[2] }, t);
+        return [["L", m.x, m.y], c];
+    }
+    if (c[0] === "Q") {
+        const q = { x: c[1], y: c[2] }, e = { x: c[3], y: c[4] }, a = lerp(from, q, t), b = lerp(q, e, t), m = lerp(a, b, t);
+        return [["Q", a.x, a.y, m.x, m.y], ["Q", b.x, b.y, e.x, e.y]];
+    }
+    if (c[0] === "C") {
+        const p1 = { x: c[1], y: c[2] }, p2 = { x: c[3], y: c[4] }, e = { x: c[5], y: c[6] };
+        const a = lerp(from, p1, t), b = lerp(p1, p2, t), cc = lerp(p2, e, t), ab = lerp(a, b, t), bc = lerp(b, cc, t), m = lerp(ab, bc, t);
+        return [["C", a.x, a.y, ab.x, ab.y, m.x, m.y], ["C", bc.x, bc.y, cc.x, cc.y, e.x, e.y]];
+    }
+    return [c, c];
+}
+/** Which line (stroke, outline) is within `reach` of `at`, nearest first. */
+function lineAt(shape, at, reach) {
+    let best = null;
+    shape.strokes.forEach((s, si) => s.paths.forEach((cmds, pi) => {
+        const spot = nearestOnLine(cmds, at), limit = Math.max(reach, s.style.w / 2);
+        if (spot && spot.d <= limit && (!best || spot.d < best.d))
+            best = { stroke: si, path: pi, d: spot.d };
+    }));
+    return best;
+}
+
+};
 defs["lib/native/drawShape"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -9438,6 +10251,52 @@ defs["lib/native/resolve"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.resolvePoseSource = resolvePoseSource;
+const slug = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+/**
+ * A character uploaded as its own Animate export (the page Animate published, with the bridge the importer adds): the .fla beside its
+ * script, and the stage's class and name from the character's cb-fla-timeline index, which the importer keeps in the package's folder
+ * or one above the page.
+ */
+async function resolveWholeStage(assetUrl, html, script, fps) {
+    if (!/data-cb-bridge/.test(html))
+        return null;
+    const width = Number(html.match(/data-width="(\d+)"/)?.[1]) || 0, height = Number(html.match(/data-height="(\d+)"/)?.[1]) || 0;
+    if (!width || !height)
+        return null;
+    const page = new URL(assetUrl, location.origin);
+    const scriptUrl = new URL(script, page);
+    if (scriptUrl.origin !== page.origin)
+        return null;
+    const flaUrl = scriptUrl.pathname.replace(/\.js$/i, ".fla");
+    let fileBase = "";
+    try {
+        fileBase = decodeURIComponent(scriptUrl.pathname.split("/").pop() || "").replace(/\.js$/i, "");
+    }
+    catch {
+        return null;
+    }
+    if (!fileBase)
+        return null;
+    // From the page's folder up to the package's (at most four folders up, never above /media/).
+    const folders = page.pathname.split("/").slice(0, -1);
+    let index = null;
+    for (let up = 0; up < 5 && folders.length > 2 && !index; up += 1, folders.pop()) {
+        const response = await fetch(`${folders.join("/")}/cb-fla-timeline/${slug(fileBase)}/index.json`).catch(() => null);
+        if (response?.ok)
+            index = await response.json().catch(() => null);
+    }
+    const js = index?.stage, item = js ? index?.symbols?.[js]?.name : undefined;
+    if (!js || !item)
+        return null;
+    try {
+        if (!(await fetch(flaUrl, { method: "HEAD" })).ok)
+            return null;
+    }
+    catch {
+        return null;
+    }
+    return { flaUrl, js, item, fps, width, height, stage: true };
+}
 const cache = new Map();
 async function resolve(assetUrl) {
     const page = await fetch(assetUrl);
@@ -9448,12 +10307,15 @@ async function resolve(assetUrl) {
     const script = [...html.matchAll(/<script[^>]+src="([^"]+\.js)(?:\?[^"]*)?"/gi)].map((m) => m[1]).find((src) => !/\/vendor\/|cb-animate-bridge/.test(src));
     const fps = Number(html.match(/data-fps="([\d.]+)"/)?.[1]) || 30;
     const where = assetUrl.match(/^(.*?\/)cb-isolated-symbols\/([^/]+)\//);
-    if (!js || !script || !where)
+    if (!script)
+        return null;
+    if (!js && !where)
+        return resolveWholeStage(assetUrl, html, script, fps);
+    if (!js || !where)
         return null;
     const flaUrl = script.replace(/\.js$/i, ".fla");
     // The timeline index is kept under the pose folder's name; some uploads keep it under the export file's own name instead
     // ("Murali Character_HTML5 Canvas.js" → cb-fla-timeline/murali-character-html5-canvas/).
-    const slug = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
     const fileBase = (() => { try {
         return decodeURIComponent(script.split("/").pop() || "").replace(/\.js$/i, "");
     }
@@ -9633,6 +10495,7 @@ exports.parseEdits = parseEdits;
 exports.applyEdits = applyEdits;
 const library_1 = require("lib/native/library");
 const fixes_1 = require("lib/native/fixes");
+const weights_1 = require("lib/native/weights");
 exports.NATIVE_FORMAT = "cb-native-pose-edits";
 exports.NATIVE_VERSION = 2;
 /**
@@ -9695,6 +10558,7 @@ function applyEdits(doc, edits, working) {
         }
         own.set(name, timeline);
     }
+    (0, weights_1.settleWeights)(own, (name) => doc.symbols.get(name)?.timeline);
     // Saved before the character's fixes (or after one was taken back): brought in line with them.
     (0, fixes_1.settleFixes)(own, (0, fixes_1.fixesOf)(doc), (name) => doc.symbols.get(name)?.timeline);
     for (const [name, timeline] of own)

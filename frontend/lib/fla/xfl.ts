@@ -74,6 +74,8 @@ export type ShapeElement = {
   cubics?: CubicRun[];
   /** CB's own: where the Scissors (C) cut it (shape px, in order), so the next cut knows which part lies between two (lib/native/cutShape). */
   cuts?: Array<[number, number]>;
+  /** The turn and scale Animate had on the shape, already in its outline (keepWeights): what edits saved before that are known by (lib/native/weights). */
+  grown?: [number, number, number, number];
 };
 export type InstanceElement = {
   k: "instance"; item: string; symbolType: string; m: Matrix; pivot: [number, number];
@@ -297,6 +299,35 @@ function strokeOf(el: Element_): Stroke | null {
   return out;
 }
 
+/**
+ * Animate keeps a line's weight when the shape itself is enlarged, shrunk or stretched (Free Transform, Scale): only the outline grows, and
+ * the weight goes on being that of the symbol the shape is in. The file says so with a matrix on the shape. So such a shape's outline is
+ * taken through its matrix here (all but its place), and its lines are then drawn, picked, erased and exported at their own weight.
+ */
+export function keepWeights<T extends ShapeElement>(shape: T): T {
+  const [a, b, c, d, x, y] = shape.m;
+  if (!shape.strokes.length || (Math.abs(Math.hypot(a, b) - 1) < 0.001 && Math.abs(Math.hypot(c, d) - 1) < 0.001 && Math.abs(a * c + b * d) < 0.001)) return shape;
+  const r = (v: number) => Math.round(v * 1e4) / 1e4;
+  const along = (list: readonly number[]) => list.map((v, i) => (i % 2 ? r(b * list[i - 1] + d * v) : r(a * v + c * list[i + 1])));
+  const path = (cmds: Path): Path => cmds.map((cmd) => [cmd[0], ...along(cmd.slice(1) as number[])] as Cmd);
+  const fills = new Map<Fill, Fill>(), lines = new Map<Stroke, Stroke>();
+  const fill = (style: Fill): Fill => {
+    if (style.t === "solid") return style;
+    const [e, f, g, h, tx, ty] = style.m;
+    return fills.get(style) ?? fills.set(style, { ...style, m: [a * e + c * f, b * e + d * f, a * g + c * h, b * g + d * h, a * tx + c * ty, b * tx + d * ty] }).get(style)!;
+  };
+  const line = (style: Stroke): Stroke => (style.fill.t === "solid" ? style : lines.get(style) ?? lines.set(style, { ...style, fill: fill(style.fill) }).get(style)!);
+  const each = <T,>(styles: Record<number, T>, change: (style: T) => T) => Object.fromEntries(Object.entries(styles).map(([key, style]) => [key, change(style)])) as Record<number, T>;
+  return {
+    ...shape, m: [1, 0, 0, 1, x, y], grown: [a, b, c, d],
+    fills: shape.fills.map((f) => ({ style: fill(f.style), paths: f.paths.map(path) })),
+    strokes: shape.strokes.map((s) => ({ style: line(s.style), paths: s.paths.map(path) })),
+    fillStyles: each(shape.fillStyles, fill), strokeStyles: each(shape.strokeStyles, line),
+    ...(shape.cubics ? { cubics: shape.cubics.map((run) => [...along(run.slice(0, 8)), run[8]] as CubicRun) } : {}),
+    ...(shape.cuts ? { cuts: shape.cuts.map((cut) => along(cut) as [number, number]) } : {}),
+  };
+}
+
 function shapeOf(el: Element_): ShapeElement {
   const fillStyles: Record<number, Fill> = {};
   for (const f of kids(child(el, "fills"), "FillStyle")) fillStyles[num(f.getAttribute("index"))] = fillOf(f);
@@ -318,13 +349,13 @@ function shapeOf(el: Element_): ShapeElement {
     if (s) (byStroke.get(s) || byStroke.set(s, []).get(s)!).push(...pieces);
   }
   const sorted = <T,>(map: Map<number, T>) => [...map.entries()].sort((a, b) => a[0] - b[0]);
-  return {
+  return keepWeights({
     k: "shape", m: matrixOf(el),
     fills: sorted(byFill).map(([index, pieces]) => ({ style: fillStyles[index] || { t: "solid", color: "#000000", alpha: 0 }, paths: contours(pieces) })),
     strokes: sorted(byStroke).filter(([index]) => strokeStyles[index]).map(([index, pieces]) => ({ style: strokeStyles[index], paths: strokePaths(pieces) })),
     fillStyles, strokeStyles,
     ...(cubics.length ? { cubics } : {}),
-  };
+  });
 }
 
 function instanceOf(el: Element_, warnings: Set<string>): InstanceElement {
@@ -552,7 +583,7 @@ export async function readFla(file: Blob, name: string, onProgress?: (fraction: 
  */
 export const FLA_READER_STAMP = (() => {
   const source = [kids, child, path_, num, displayName, xflNumber, matrixOf, parseEdges, parseCubics, reversePiece, endOf, keyOf, px, toPath, contours, strokePaths,
-    fillOf, strokeOf, shapeOf, instanceOf, elementsOf, pair, morphOf, easeOf, timelineOf, brushesOf, text, LibrarySymbols, attributeOf, rootTagOf, readFla, readZip].map(String).join("\n") + TOKEN.source;
+    fillOf, strokeOf, keepWeights, shapeOf, instanceOf, elementsOf, pair, morphOf, easeOf, timelineOf, brushesOf, text, LibrarySymbols, attributeOf, rootTagOf, readFla, readZip].map(String).join("\n") + TOKEN.source;
   let hash = 0x811c9dc5;
   for (let index = 0; index < source.length; index += 1) hash = Math.imul(hash ^ source.charCodeAt(index), 0x01000193) >>> 0;
   return `${hash.toString(36)}-${source.length.toString(36)}`;

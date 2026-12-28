@@ -7,6 +7,7 @@
 import type { FlaDocument, Timeline } from "../fla/xfl";
 import { libraryUsedBy, type ImportedLibrary } from "./library";
 import { fixesOf, settleFixes } from "./fixes";
+import { settleWeights } from "./weights";
 
 export const NATIVE_FORMAT = "cb-native-pose-edits";
 export const NATIVE_VERSION = 2;
@@ -70,6 +71,7 @@ export function applyEdits(doc: FlaDocument, edits: NativeEdits, working: Map<st
     if (!doc.symbols.has(name)) { missing.push(name); continue; }
     own.set(name, timeline);
   }
+  settleWeights(own, (name) => doc.symbols.get(name)?.timeline);
   // Saved before the character's fixes (or after one was taken back): brought in line with them.
   settleFixes(own, fixesOf(doc), (name) => doc.symbols.get(name)?.timeline);
   for (const [name, timeline] of own) working.set(name, timeline);

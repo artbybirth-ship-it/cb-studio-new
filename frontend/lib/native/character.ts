@@ -11,6 +11,7 @@
  */
 import type { NativeEdits } from "./store";
 import { fixesOf, settleFixes } from "./fixes";
+import { settleWeights } from "./weights";
 import { loadNativeDoc, type NativeLoaded } from "./loadDoc";
 import { registerLibrary } from "./library";
 import { NativeRenderer, isIdentity, styleColour, type PartEdit, type ShapeHit } from "./render";
@@ -291,6 +292,7 @@ export function createNativeCharacter(object: NativeCharacterSource): NativeChar
       if (source.width && source.height) renderer.stage = { width: source.width, height: source.height };
       for (const edit of edits) {
         const own = new Map(Object.entries(edit.symbols).filter(([name]) => loaded.doc.symbols.has(name)));
+        settleWeights(own, (name) => loaded.doc.symbols.get(name)?.timeline);
         // Saved before the character's fixes (lib/native/fixes): brought in line with them.
         settleFixes(own, fixesOf(loaded.doc), (name) => loaded.doc.symbols.get(name)?.timeline);
         for (const [name, timeline] of own) renderer.overrides.set(name, timeline);

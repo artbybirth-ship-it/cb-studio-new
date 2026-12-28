@@ -84,3 +84,8 @@ node "$out/marks/frame_marks.test.js"
 (cd "$here/../../frontend" && npx tsc lib/swapColours.ts lib/native/ops.ts --outDir "$out/swap" --module commonjs --target es2020 --skipLibCheck --moduleResolution node)
 cp "$here/swap_colours.test.js" "$out/swap/"
 node "$out/swap/swap_colours.test.js"
+
+# Line weights of shapes enlarged in Animate (lib/fla/xfl.ts keepWeights), also in edits saved before (lib/native/weights.ts)
+(cd "$here/../../frontend" && npx tsc lib/native/weights.ts --outDir "$out/weights" --module commonjs --target es2020 --skipLibCheck --moduleResolution node)
+cp "$here/weights.test.js" "$out/weights/"
+node "$out/weights/weights.test.js"

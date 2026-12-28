@@ -32,7 +32,8 @@ type CharacterLibraryContextValue = {
   /** Editor "Upload custom": a ZIP, or every file of a picked HTML5 export folder. */
   /** quiet: don't put a failure in the shared error banner (batch uploads report their own summary). */
   uploadCustom: (input: File | File[], options?: { quiet?: boolean }) => Promise<{ duplicate: boolean; name: string; packageId: string; characters: Html5CharacterLibraryCharacter[] }>;
-  deleteCustom: (packageId: string) => Promise<void>;
+  /** Deletes these My characters packages, one after another; the ones that could not be deleted come back, with why. */
+  deleteCustoms: (packageIds: string[]) => Promise<Array<{ packageId: string; reason: string }>>;
   findCharacter: (id: string) => Html5CharacterLibraryCharacter | null;
 };
 
@@ -120,15 +121,14 @@ export function CharacterLibraryProvider({ children }: { children: React.ReactNo
     }
   }, [refresh]);
 
-  const deleteCustom = useCallback(async (packageId: string) => {
-    try {
-      await api.deleteCustomCharacter(packageId);
-      await refresh();
-      setError("");
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not delete custom character");
-      throw cause;
+  const deleteCustoms = useCallback(async (packageIds: string[]) => {
+    const failed: Array<{ packageId: string; reason: string }> = [];
+    for (const packageId of packageIds) {
+      try { await api.deleteCustomCharacter(packageId); }
+      catch (cause) { failed.push({ packageId, reason: cause instanceof Error ? cause.message : "Could not delete the character" }); }
     }
+    await refresh();
+    return failed;
   }, [refresh]);
 
   const actions = useMemo(() => characters.flatMap((character) => character.actions), [characters]);
@@ -138,8 +138,8 @@ export function CharacterLibraryProvider({ children }: { children: React.ReactNo
   );
 
   const value = useMemo<CharacterLibraryContextValue>(() => ({
-    characters, actions, packages, loading, uploading, error, refresh, uploadLibrary, deletePackage, uploadCustom, deleteCustom, findCharacter,
-  }), [actions, characters, deleteCustom, deletePackage, error, findCharacter, loading, packages, refresh, uploadCustom, uploadLibrary, uploading]);
+    characters, actions, packages, loading, uploading, error, refresh, uploadLibrary, deletePackage, uploadCustom, deleteCustoms, findCharacter,
+  }), [actions, characters, deleteCustoms, deletePackage, error, findCharacter, loading, packages, refresh, uploadCustom, uploadLibrary, uploading]);
 
   return <CharacterLibraryContext.Provider value={value}>{children}</CharacterLibraryContext.Provider>;
 }
