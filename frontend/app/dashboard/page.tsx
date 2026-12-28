@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { formatEditedAgo, openProjectFileAsNew } from "@/lib/projectFile";
 import { clearRecentProjects, recentProjectsOf } from "@/lib/openProjects";
@@ -67,6 +67,18 @@ export default function Dashboard() {
       setOpeningFile(false);
     }
   };
+  // Cmd/Ctrl+O = "Open from device…", as in the editor — also while typing in a box.
+  const openShortcutRef = useRef<() => void>(() => {});
+  openShortcutRef.current = () => { if (!openingFile) void openFromDevice(); };
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.code !== "KeyO") return;
+      event.preventDefault();
+      if (!event.repeat) openShortcutRef.current();
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
   const [tutorialNotice, setTutorialNotice] = useState<number | null>(null);
   const [documentWidth, setDocumentWidth] = useState(1920);
   const [documentHeight, setDocumentHeight] = useState(1080);
