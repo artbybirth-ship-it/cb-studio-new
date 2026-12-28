@@ -3276,6 +3276,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       delete next.dash; delete next.gap; delete next.dash2; delete next.gap2;
       if (want.dash != null) Object.assign(next, { dash: own(want.dash), ...(want.gap ? { gap: own(want.gap) } : {}), ...(want.dash2 ? { dash2: own(want.dash2) } : {}), ...(want.gap2 ? { gap2: own(want.gap2) } : {}) });
     }
+    if (want.profile) delete next.widths; // a shape chosen here takes the place of the file's own
     if (want.profile) { if (want.profile === "uniform") delete next.profile; else next.profile = want.profile; }
     if (want.arrowStart) { if (want.arrowStart === "none") delete next.arrowStart; else next.arrowStart = want.arrowStart; }
     if (want.arrowEnd) { if (want.arrowEnd === "none") delete next.arrowEnd; else next.arrowEnd = want.arrowEnd; }
@@ -3417,6 +3418,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
         delete next.dash; delete next.gap; delete next.dash2; delete next.gap2;
         if (want.dash != null) Object.assign(next, { dash: want.dash, ...(want.gap ? { gap: want.gap } : {}), ...(want.dash2 ? { dash2: want.dash2 } : {}), ...(want.gap2 ? { gap2: want.gap2 } : {}) });
       }
+      if (want.profile) delete next.widths; // a shape chosen here takes the place of the file's own
       if (want.profile) { if (want.profile === "uniform") delete next.profile; else next.profile = want.profile; }
       if (want.arrowStart) { if (want.arrowStart === "none") delete next.arrowStart; else next.arrowStart = want.arrowStart; }
       if (want.arrowEnd) { if (want.arrowEnd === "none") delete next.arrowEnd; else next.arrowEnd = want.arrowEnd; }

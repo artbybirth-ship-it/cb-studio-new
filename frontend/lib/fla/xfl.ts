@@ -58,7 +58,7 @@ export type Fill =
  * Animate's dashed and dotted lines read into it), a width shape and arrowheads. Width shapes and arrowheads are CB's own (kept in
  * CB's save of the pose; Animate has neither).
  */
-export type LineExtras = { dash?: number; gap?: number; dash2?: number; gap2?: number; profile?: string; arrowStart?: string; arrowEnd?: string };
+export type LineExtras = { dash?: number; gap?: number; dash2?: number; gap2?: number; profile?: string; arrowStart?: string; arrowEnd?: string; widths?: Array<[number, number, number, boolean?]> };
 export type Stroke = { w: number; caps: string; joints: string; miter: number; scale: string; fill: Fill; brush?: string; line?: LineExtras };
 export type ShapeElement = {
   k: "shape"; m: Matrix;
@@ -98,12 +98,16 @@ export type Keyframe = {
   i: number; d: number; elements: FlaElement[];
   tween?: "motion" | "shape" | "motion object"; ease?: Ease; rotate?: [string, number];
   morph?: MorphSegment[]; label?: string;
+  /** Animate's layer parenting: on this keyframe the layer is carried by the layer with this `rig` number. */
+  parentRig?: number;
   /** The sound the file plays from this keyframe (its library name): shown on the timeline, not played by the native drawing. */
   sound?: string;
 };
 /** off: switched off in the editor (not drawn, not picked); `hidden` is the file's own visibility flag, which the Animate publish ignores. */
 export type Layer = {
   name: string; type: string; parent: number | null; hidden: boolean; off?: boolean; frames: Keyframe[];
+  /** Animate's layer parenting: the number other layers' keyframes name this layer by (Keyframe.parentRig). */
+  rig?: number;
   /** Locked in the editor: its parts cannot be picked or changed on the stage (Animate's padlock). */
   locked?: boolean;
   /** Made by the character's fix of that id (lib/native/fixes): it draws a part moved up out of the symbol on the layer next to it. */
@@ -284,6 +288,12 @@ function strokeOf(el: Element_): Stroke | null {
   // Animate's dashed line (dash1 long, dash2 apart) and dotted line (round dots the line's weight across, dotSpace apart).
   if (s.localName === "DashedStroke") out.line = { dash: num(s.getAttribute("dash1"), 6), gap: num(s.getAttribute("dash2"), 6) };
   if (s.localName === "DottedStroke") { out.caps = "round"; out.line = { dash: 0, gap: num(s.getAttribute("dotSpace"), 3) + out.w }; }
+  // Animate's width profile (lib/native/widthLine): thin, pointed ends and the like.
+  const profile = child(s, "VariablePointWidth");
+  if (profile) {
+    const widths = kids(profile, "WidthMarker").map((mark) => [num(mark.getAttribute("position")), num(mark.getAttribute("left")), num(mark.getAttribute("right")), mark.getAttribute("type") === "corner"] as [number, number, number, boolean]);
+    if (widths.length > 1) out.line = { ...out.line, widths };
+  }
   return out;
 }
 
@@ -383,6 +393,7 @@ function timelineOf(el: Element_ | null, warnings: Set<string>): Timeline {
     type: layer.getAttribute("layerType") || "normal",
     parent: layer.hasAttribute("parentLayerIndex") ? num(layer.getAttribute("parentLayerIndex")) : null,
     hidden: layer.getAttribute("visible") === "false",
+    ...(layer.hasAttribute("layerRiggingIndex") ? { rig: num(layer.getAttribute("layerRiggingIndex")) } : {}),
     ...(layer.getAttribute("color") ? { color: layer.getAttribute("color")! } : {}),
     frames: kids(child(layer, "frames"), "DOMFrame").map((frame) => {
       const out: Keyframe = { i: num(frame.getAttribute("index")), d: num(frame.getAttribute("duration"), 1), elements: elementsOf(child(frame, "elements"), warnings) };
@@ -395,6 +406,7 @@ function timelineOf(el: Element_ | null, warnings: Set<string>): Timeline {
         if (morph) out.morph = morphOf(morph);
         if (tween === "motion object") warnings.add("Motion Tweens (the newer kind) — shown without their motion");
       }
+      if (frame.hasAttribute("parentLayerIndex")) out.parentRig = num(frame.getAttribute("parentLayerIndex"));
       if (frame.getAttribute("name")) out.label = frame.getAttribute("name")!;
       if (frame.getAttribute("soundName")) { warnings.add("sound"); out.sound = frame.getAttribute("soundName")!; }
       return out;

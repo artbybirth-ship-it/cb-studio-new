@@ -45,8 +45,8 @@ export default function ImportFlaDialog({ file, onImport, onFallback, onClose }:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   useEscClose(!busy, onClose);
-  // Unused symbols: left out of the character's Library when ticked.
-  const [removeUnused, setRemoveUnused] = useState(false);
+  // Unused symbols: left out of the character's Library unless unticked.
+  const [removeUnused, setRemoveUnused] = useState(true);
   const [listUnused, setListUnused] = useState(false);
   // Thumbnails chosen here (by library item); a pose without one keeps its first frame.
   const [thumbs, setThumbs] = useState<Record<string, { image: string; frame: number }>>({});

@@ -4,7 +4,7 @@
  * data in lib/fla/xfl.ts, so the renderer, the editor and the tests share one definition of "what
  * is on screen at frame N" (the old route patched that answer inside Animate's player).
  */
-import type { Ease, FlaElement, InstanceElement, Keyframe, Layer, Matrix, ShapeElement } from "../fla/xfl";
+import type { Ease, FlaElement, InstanceElement, Keyframe, Layer, Matrix, ShapeElement, Timeline } from "../fla/xfl";
 
 export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
@@ -81,6 +81,30 @@ export function tweenProgress(state: LayerState): number | null {
   const { key, next, offset } = state;
   if (!key.tween || !next || offset <= 0) return null;
   return easeFunction(key.ease)(offset / key.d);
+}
+
+const times = (a: Matrix, b: Matrix): Matrix => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
+/**
+ * Animate's layer parenting: what carries `layer` on this frame, the matrix its parent layer's symbol has there (and that one's parent's),
+ * or null when the layer is not parented. A parented layer's own matrices are inside this one.
+ */
+export function parentMatrix(timeline: Timeline, layer: Layer, frame: number): Matrix | null {
+  const at = frame % Math.max(1, timeline.length);
+  let found: Matrix | null = null;
+  let child = layer;
+  for (let depth = 0; depth < 30; depth += 1) {
+    const rig = layerStateAt(child, at)?.key.parentRig;
+    const parent = rig == null ? undefined : timeline.layers.find((l) => l.rig === rig);
+    const state = parent && parent !== child ? layerStateAt(parent, at) : null;
+    const el = state?.key.elements.find((e): e is InstanceElement => e.k === "instance");
+    if (!parent || !state || !el) break;
+    const t = state.key.tween === "motion" ? tweenProgress(state) : null;
+    const end = t != null ? state.next?.elements[state.key.elements.indexOf(el)] : undefined;
+    const m = t != null && end?.k === "instance" ? tweenMatrix(el.m, end.m, el.pivot, t, state.key.rotate) : el.m;
+    found = found ? times(m, found) : m;
+    child = parent;
+  }
+  return found;
 }
 
 /** The frame a symbol instance shows, given how long its parent has been on this keyframe. */

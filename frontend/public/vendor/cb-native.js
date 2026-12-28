@@ -1447,6 +1447,7 @@ exports.lerp = void 0;
 exports.easeFunction = easeFunction;
 exports.layerStateAt = layerStateAt;
 exports.tweenProgress = tweenProgress;
+exports.parentMatrix = parentMatrix;
 exports.innerFrame = innerFrame;
 exports.tweenMatrix = tweenMatrix;
 exports.frameStyles = frameStyles;
@@ -1534,6 +1535,30 @@ function tweenProgress(state) {
     if (!key.tween || !next || offset <= 0)
         return null;
     return easeFunction(key.ease)(offset / key.d);
+}
+const times = (a, b) => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
+/**
+ * Animate's layer parenting: what carries `layer` on this frame, the matrix its parent layer's symbol has there (and that one's parent's),
+ * or null when the layer is not parented. A parented layer's own matrices are inside this one.
+ */
+function parentMatrix(timeline, layer, frame) {
+    const at = frame % Math.max(1, timeline.length);
+    let found = null;
+    let child = layer;
+    for (let depth = 0; depth < 30; depth += 1) {
+        const rig = layerStateAt(child, at)?.key.parentRig;
+        const parent = rig == null ? undefined : timeline.layers.find((l) => l.rig === rig);
+        const state = parent && parent !== child ? layerStateAt(parent, at) : null;
+        const el = state?.key.elements.find((e) => e.k === "instance");
+        if (!parent || !state || !el)
+            break;
+        const t = state.key.tween === "motion" ? tweenProgress(state) : null;
+        const end = t != null ? state.next?.elements[state.key.elements.indexOf(el)] : undefined;
+        const m = t != null && end?.k === "instance" ? tweenMatrix(el.m, end.m, el.pivot, t, state.key.rotate) : el.m;
+        found = found ? times(m, found) : m;
+        child = parent;
+    }
+    return found;
 }
 /** The frame a symbol instance shows, given how long its parent has been on this keyframe. */
 function innerFrame(el, offset, length) {
@@ -2100,6 +2125,13 @@ function strokeOf(el) {
         out.caps = "round";
         out.line = { dash: 0, gap: num(s.getAttribute("dotSpace"), 3) + out.w };
     }
+    // Animate's width profile (lib/native/widthLine): thin, pointed ends and the like.
+    const profile = child(s, "VariablePointWidth");
+    if (profile) {
+        const widths = kids(profile, "WidthMarker").map((mark) => [num(mark.getAttribute("position")), num(mark.getAttribute("left")), num(mark.getAttribute("right")), mark.getAttribute("type") === "corner"]);
+        if (widths.length > 1)
+            out.line = { ...out.line, widths };
+    }
     return out;
 }
 function shapeOf(el) {
@@ -2222,6 +2254,7 @@ function timelineOf(el, warnings) {
         type: layer.getAttribute("layerType") || "normal",
         parent: layer.hasAttribute("parentLayerIndex") ? num(layer.getAttribute("parentLayerIndex")) : null,
         hidden: layer.getAttribute("visible") === "false",
+        ...(layer.hasAttribute("layerRiggingIndex") ? { rig: num(layer.getAttribute("layerRiggingIndex")) } : {}),
         ...(layer.getAttribute("color") ? { color: layer.getAttribute("color") } : {}),
         frames: kids(child(layer, "frames"), "DOMFrame").map((frame) => {
             const out = { i: num(frame.getAttribute("index")), d: num(frame.getAttribute("duration"), 1), elements: elementsOf(child(frame, "elements"), warnings) };
@@ -2237,6 +2270,8 @@ function timelineOf(el, warnings) {
                 if (tween === "motion object")
                     warnings.add("Motion Tweens (the newer kind) — shown without their motion");
             }
+            if (frame.hasAttribute("parentLayerIndex"))
+                out.parentRig = num(frame.getAttribute("parentLayerIndex"));
             if (frame.getAttribute("name"))
                 out.label = frame.getAttribute("name");
             if (frame.getAttribute("soundName")) {
@@ -2619,6 +2654,7 @@ defs["lib/native/loadDoc"] = function (exports, require) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.nativeDocUrls = void 0;
 exports.loadNativeFromBlob = loadNativeFromBlob;
+exports.loadedFrom = loadedFrom;
 exports.docStampOf = docStampOf;
 exports.forgetKeptDoc = forgetKeptDoc;
 exports.primeNativeDoc = primeNativeDoc;
@@ -2925,6 +2961,7 @@ const colour_1 = require("lib/native/colour");
 const names_1 = require("lib/native/names");
 const colour_2 = require("lib/native/colour");
 const evaluate_1 = require("lib/native/evaluate");
+const widthLine_1 = require("lib/native/widthLine");
 const pieces_1 = require("lib/native/pieces");
 /** The box the player is shown in (lib/native/character.ts BOX_W / BOX_H). */
 const BOX_W = 720, BOX_H = 960;
@@ -3013,13 +3050,21 @@ function strokeSetup(ctx, s, width = s.w) {
 }
 let lineShapes = null;
 function setLineShapes(make) { lineShapes = make; }
+/** Animate's width profile, when the line has one and no width shape chosen in CB instead. */
+const widthsOf = (s) => (s.line?.widths && !s.line.profile ? s.line.widths : null);
 const linePieces = new WeakMap();
 function piecesOfLine(entry) {
-    if (!lineShapes)
-        return null;
     const had = linePieces.get(entry);
     if (had)
         return had;
+    const widths = widthsOf(entry.style);
+    if (widths) {
+        const filled = entry.paths.map((cmds) => ({ path: new Path2D((0, widthLine_1.widthOutline)(cmds, entry.style.w, widths)) }));
+        linePieces.set(entry, filled);
+        return filled;
+    }
+    if (!lineShapes)
+        return null;
     const make = lineShapes;
     const pieces = entry.paths.flatMap((cmds) => make(entry.style, cmds).map((shape) => ({ path: new Path2D(shape.d), width: shape.width, dash: shape.dash })));
     linePieces.set(entry, pieces);
@@ -3905,6 +3950,21 @@ class NativeRenderer {
         const join = stroke.joints === "miter" ? "miter" : stroke.joints === "bevel" ? "bevel" : "round";
         out.body.push(`${head} fill="none" stroke=${this.svgPaint(solid)}${svgAlpha("stroke-opacity", solid.t === "solid" ? solid.alpha : 1)} stroke-width="${svgNum(width)}" stroke-linecap="${CAPS[stroke.caps] || "round"}" stroke-linejoin="${join}" stroke-miterlimit="${svgNum(stroke.miter || 3)}"/>`);
     }
+    /** A line as SVG: one with a width profile as its filled outline. */
+    svgLine(ctx, paths, st) {
+        const widths = widthsOf(st);
+        if (!widths) {
+            this.svgPath(ctx, paths, st.fill, false, st);
+            return;
+        }
+        for (const cmds of paths) {
+            // The outline's points, as path commands (svgPath draws those).
+            const numbers = (0, widthLine_1.widthOutline)(cmds, st.w, widths).match(/-?[\d.]+/g)?.map(Number) || [];
+            const outline = numbers.flatMap((_, i) => (i % 2 ? [] : [[i ? "L" : "M", numbers[i], numbers[i + 1]]]));
+            if (outline.length)
+                this.svgPath(ctx, [outline], st.fill, false);
+        }
+    }
     svgImage(ctx, item, image) {
         const out = this.svg;
         if (out.clipping)
@@ -4043,7 +4103,7 @@ class NativeRenderer {
             ctx.transform(...el.m);
             el.fills.forEach((f) => this.svgPath(ctx, f.paths, (0, colour_2.recolourFill)(f.style, rules, false), true));
             el.strokes.forEach((s0) => { const st = (0, colour_2.recolourStroke)(s0.style, rules); if (st.brush)
-                this.svgSkip("art brush"); this.svgPath(ctx, s0.paths, st.fill, false, st); });
+                this.svgSkip("art brush"); this.svgLine(ctx, s0.paths, st); });
             ctx.restore();
             return;
         }
@@ -4122,9 +4182,9 @@ class NativeRenderer {
             }
             const k = `${seg.f1}|${seg.f2}|${seg.s1}|${seg.s2}`;
             const group = groups.get(k) || groups.set(k, { seg, path: new Path2D(), paths: [], ends: [] }).get(k);
-            if (this.svg)
+            if (this.svg || widthsOf(A.strokes[seg.s1] || {}))
                 group.paths.push(cmds);
-            else
+            if (!this.svg)
                 group.path.addPath(pathOf(cmds));
             group.ends.push([x0, y0, x1, y1]);
         }
@@ -4137,7 +4197,7 @@ class NativeRenderer {
                 }
                 const sa = A.strokes[seg.s1], sb = B.strokes[seg.s2] || sa;
                 if (sa)
-                    this.svgPath(ctx, paths, (0, colour_2.recolourFill)(mixFill(sa.fill, sb.fill, t), rules, true), false, { ...sa, w: (0, evaluate_1.lerp)(sa.w, sb.w, t) });
+                    this.svgLine(ctx, paths, { ...sa, w: (0, evaluate_1.lerp)(sa.w, sb.w, t), fill: (0, colour_2.recolourFill)(mixFill(sa.fill, sb.fill, t), rules, true) });
                 continue;
             }
             if (this.probe) {
@@ -4161,6 +4221,13 @@ class NativeRenderer {
                 continue;
             if (sa.brush && ends.every((e) => this.drawBrush(ctx, sa, ...e)))
                 continue;
+            const widths = widthsOf(sa);
+            if (widths) {
+                const colour = (0, colour_2.recolourFill)(mixFill(sa.fill, sb.fill, t), rules, true);
+                for (const cmds of paths)
+                    paint(ctx, colour, new Path2D((0, widthLine_1.widthOutline)(cmds, (0, evaluate_1.lerp)(sa.w, sb.w, t), widths)), "nonzero");
+                continue;
+            }
             strokeSetup(ctx, sa, (0, evaluate_1.lerp)(sa.w, sb.w, t));
             paint(ctx, (0, colour_2.recolourFill)(mixFill(sa.fill, sb.fill, t), rules, true), path, null, true);
         }
@@ -4303,6 +4370,23 @@ class NativeRenderer {
         }
         key.elements.forEach((el, e) => this.drawElement(ctx, el, offset, undefined, auto(e)));
     }
+    /** A layer of `timeline`, carried by the layer it is parented to on this frame (Animate's layer parenting). */
+    drawPlaced(ctx, timeline, index, frame) {
+        const layer = timeline.layers[index], carried = (0, evaluate_1.parentMatrix)(timeline, layer, frame);
+        const draw = () => this.drawLayer(ctx, layer, frame, timeline.length, (0, names_1.layerKey)(timeline.layers, index), index);
+        if (!carried) {
+            draw();
+            return;
+        }
+        ctx.save();
+        ctx.transform(...carried);
+        try {
+            draw();
+        }
+        finally {
+            ctx.restore();
+        }
+    }
     drawTimeline(ctx, timeline, frame) {
         const layers = timeline.layers;
         const done = new Set();
@@ -4319,7 +4403,7 @@ class NativeRenderer {
                 continue;
             const maskIndex = layer.type === "mask" ? i : layer.parent != null && layers[layer.parent]?.type === "mask" ? layer.parent : null;
             if (maskIndex == null) {
-                this.drawLayer(ctx, layer, frame, timeline.length, (0, names_1.layerKey)(layers, i), i);
+                this.drawPlaced(ctx, timeline, i, frame);
                 continue;
             }
             // Masked group: the content layers, then keep only what the mask layer covers.
@@ -4335,13 +4419,13 @@ class NativeRenderer {
                 // As SVG: the content layers inside a clip path made of the mask layer's shapes (the outer box grows by the content only).
                 const out = this.svg, body = out.body;
                 out.body = [];
-                kids.forEach((j) => this.drawLayer(ctx, layers[j], frame, timeline.length, (0, names_1.layerKey)(layers, j), j));
+                kids.forEach((j) => this.drawPlaced(ctx, timeline, j, frame));
                 const content = out.body, box = { ...out.box };
                 out.body = [];
                 out.clipping += 1;
                 this.inMask += 1;
                 try {
-                    this.drawLayer(ctx, layers[maskIndex], frame, timeline.length, (0, names_1.layerKey)(layers, maskIndex), maskIndex);
+                    this.drawPlaced(ctx, timeline, maskIndex, frame);
                 }
                 finally {
                     out.clipping -= 1;
@@ -4369,12 +4453,12 @@ class NativeRenderer {
                 const outer = this.probe;
                 const inner = outer ? { ...outer, hit: null } : null;
                 this.probe = inner;
-                kids.forEach((j) => this.drawLayer(cc, layers[j], frame, timeline.length, (0, names_1.layerKey)(layers, j), j));
+                kids.forEach((j) => this.drawPlaced(cc, timeline, j, frame));
                 const coverage = outer ? { x: outer.x, y: outer.y, scope: "", hit: null } : null;
                 this.probe = coverage;
                 this.inMask += 1;
                 try {
-                    this.drawLayer(mc, layers[maskIndex], frame, timeline.length, (0, names_1.layerKey)(layers, maskIndex), maskIndex);
+                    this.drawPlaced(mc, timeline, maskIndex, frame);
                 }
                 finally {
                     this.inMask -= 1;
@@ -4604,6 +4688,84 @@ const recolourStroke = (style, rules) => {
     return fill === style.fill ? style : { ...style, fill };
 };
 exports.recolourStroke = recolourStroke;
+
+};
+defs["lib/native/widthLine"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.widthOutline = widthOutline;
+/** Points along the line (curves cut finely), without the ones that repeat. */
+function flatten(cmds) {
+    const out = [];
+    let x = 0, y = 0;
+    const push = (px, py) => { const last = out[out.length - 1]; if (!last || Math.hypot(px - last[0], py - last[1]) > 1e-4)
+        out.push([px, py]); };
+    for (const c of cmds) {
+        const n = c;
+        if (c[0] === "M" || c[0] === "L")
+            push(n[1], n[2]);
+        else if (c[0] === "Q" || c[0] === "C") {
+            const cubic = c[0] === "C", ex = n[cubic ? 5 : 3], ey = n[cubic ? 6 : 4];
+            const rough = Math.hypot(n[1] - x, n[2] - y) + Math.hypot(ex - n[1], ey - n[2]);
+            const steps = Math.max(4, Math.min(64, Math.ceil(rough / 1.5)));
+            for (let i = 1; i <= steps; i += 1) {
+                const t = i / steps, u = 1 - t;
+                if (cubic)
+                    push(u * u * u * x + 3 * u * u * t * n[1] + 3 * u * t * t * n[3] + t * t * t * ex, u * u * u * y + 3 * u * u * t * n[2] + 3 * u * t * t * n[4] + t * t * t * ey);
+                else
+                    push(u * u * x + 2 * u * t * n[1] + t * t * ex, u * u * y + 2 * u * t * n[2] + t * t * ey);
+            }
+        }
+        else
+            continue; // "Z": the line's own points close it
+        x = n[n.length - 2];
+        y = n[n.length - 1];
+    }
+    return out;
+}
+function sideAt(markers, u, side) {
+    if (u <= markers[0][0])
+        return markers[0][side];
+    for (let i = 1; i < markers.length; i += 1) {
+        const a = markers[i - 1], b = markers[i];
+        if (u > b[0])
+            continue;
+        const t = b[0] > a[0] ? (u - a[0]) / (b[0] - a[0]) : 1;
+        const eased = a[3] && b[3] ? t : a[3] ? Math.sin((t * Math.PI) / 2) : b[3] ? 1 - Math.cos((t * Math.PI) / 2) : (1 - Math.cos(t * Math.PI)) / 2;
+        return a[side] + (b[side] - a[side]) * eased;
+    }
+    return markers[markers.length - 1][side];
+}
+/** The outline of one line of weight `weight` with these width markers, as SVG path data ("" for a line with no length). */
+function widthOutline(cmds, weight, markers) {
+    const rough = flatten(cmds);
+    if (rough.length < 2 || !markers.length)
+        return "";
+    // Points close enough that the width changes smoothly, also along straight runs.
+    let length = 0;
+    for (let i = 1; i < rough.length; i += 1)
+        length += Math.hypot(rough[i][0] - rough[i - 1][0], rough[i][1] - rough[i - 1][1]);
+    const step = Math.max(0.25, length / 160);
+    const pts = [rough[0]];
+    for (let i = 1; i < rough.length; i += 1) {
+        const [ax, ay] = rough[i - 1], [bx, by] = rough[i], parts = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / step));
+        for (let k = 1; k <= parts; k += 1)
+            pts.push([ax + ((bx - ax) * k) / parts, ay + ((by - ay) * k) / parts]);
+    }
+    const left = [], right = [];
+    let s = 0;
+    for (let i = 0; i < pts.length; i += 1) {
+        const [x, y] = pts[i];
+        if (i)
+            s += Math.hypot(x - pts[i - 1][0], y - pts[i - 1][1]);
+        const before = pts[Math.max(0, i - 1)], after = pts[Math.min(pts.length - 1, i + 1)];
+        const tx = after[0] - before[0], ty = after[1] - before[1], l = Math.hypot(tx, ty) || 1;
+        const u = Math.min(1, s / length), a = sideAt(markers, u, 1) * weight, b = sideAt(markers, u, 2) * weight;
+        left.push(`${(x - (ty / l) * a).toFixed(2)} ${(y + (tx / l) * a).toFixed(2)}`);
+        right.push(`${(x + (ty / l) * b).toFixed(2)} ${(y - (tx / l) * b).toFixed(2)}`);
+    }
+    return `M${left.join(" L")} L${right.reverse().join(" L")}Z`;
+}
 
 };
 defs["lib/native/pieces"] = function (exports, require) {
