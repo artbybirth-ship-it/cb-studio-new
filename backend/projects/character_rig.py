@@ -326,6 +326,21 @@ def clean_removed(value: Any) -> list[str]:
     return out
 
 
+def set_library_removed(asset_id: Any, data: dict[str, Any]) -> dict[str, Any]:
+    """data: characterId, libraryRemoved: unused symbols left out of its Library at Import .fla ([] = all put back)."""
+    removed = clean_removed(data.get("libraryRemoved"))
+    with transaction.atomic():
+        asset, metadata, catalog = _locked(asset_id)
+        character = _character(catalog, str(data.get("characterId") or ""))
+        if removed:
+            character["libraryRemoved"] = removed
+        else:
+            character.pop("libraryRemoved", None)
+        asset.metadata = {**metadata, "characters": catalog}
+        asset.save(update_fields=["metadata"])
+    return {"characterId": character.get("id"), "libraryRemoved": removed}
+
+
 def set_rig_names(asset_id: Any, data: dict[str, Any]) -> dict[str, Any]:
     """data: characterId, actionId, and rigNames (the names given to the parts of one pose) and / or rigRemoved (symbols taken out of its Library)."""
     names = clean_names(data.get("rigNames")) if "rigNames" in data else None

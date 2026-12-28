@@ -5972,6 +5972,20 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       namesFor: (characterId, actionId) => rigTyped[actionId]?.rigNames || characterLibraryCharacters.find((item) => item.id === characterId)?.rig?.poses?.[actionId]?.names || NO_RIG_NAMES,
     };
   };
+  /** Lists a character's left-out symbols in its Library again. */
+  const putBackSymbols = async (character: Html5CharacterLibraryCharacter) => {
+    if (!character.libraryPackageId) return;
+    const count = character.libraryRemoved?.length || 0;
+    try {
+      await api.setLibraryRemoved(character.libraryPackageId, character.id, []);
+      await refreshCharacterLibrary();
+      showNotice(`${count} ${count === 1 ? "symbol is" : "symbols are"} back in ${character.name}'s Library`);
+    } catch (cause) { showNotice(`They could not be put back: ${cause instanceof Error ? cause.message : "no connection"}`, "error"); }
+  };
+  const nativeRemovedOf = (objectId: string) => {
+    const character = rigCharacterOf(objectId);
+    return character?.libraryRemoved?.length ? { names: character.libraryRemoved, onPutBack: () => void putBackSymbols(character) } : undefined;
+  };
   const nativeRigOf = (objectId: string) => {
     const character = rigCharacterOf(objectId), placed = rigActionOf(objectId);
     if (!character || !placed || character.origin !== "custom" || !character.libraryPackageId) return null;
@@ -6033,7 +6047,6 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     };
     return {
       library: { characterId: character.id, actionId: action.id, onPose: (actionId: string) => void pick(actionId) },
-      passing: action !== placed,
       walk: poses.length > 1 && at >= 0 ? { index: at, count: poses.length, busy: rigStepping, onStep: (by: 1 | -1) => void step(by) } : null,
       scan: poses.length > 1 && at >= 0 ? {
         busy: Boolean(rigScan?.busy), from: rigScan?.from || "", rows: rigScan?.rows || null,
@@ -6042,10 +6055,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       } : null,
       on: rigOn === objectId, ending: endingOf(character.rig, action.id), title: character.name,
       names: namesFor(action.id),
-      removed: rigTyped[action.id]?.rigRemoved || character.rig?.poses?.[action.id]?.removed,
       learned: Object.entries(character.rig?.poses || {}).filter(([id]) => id !== action.id).map(([id]) => namesFor(id)),
       onNames: (names: RigNames) => { setRigScan(null); saveRigNames(packageId, character.id, action.id, { rigNames: names }); },
-      onRemoved: (removed: string[]) => saveRigNames(packageId, character.id, action.id, { rigRemoved: removed }),
       onFixes: async (flaUrl: string, fixes: PartFix[]) => {
         try {
           await api.setCharacterFixes(packageId, flaUrl, fixes);
@@ -6789,7 +6800,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     findCharacter, draft?.library?.folders || EMPTY_FOLDERS);
   const sceneCharacterLibrary = useSceneCharacterLibrary(libraryOpen && !nativePoseOpen ? libraryCharacterObject : null,
     libraryCharacterObject ? findCharacter(libraryDocId.slice("character:".length)) || null : null,
-    { onOpen: (objectId) => { selectObject(objectId); void enterSymbol(objectId); }, onNotice: (text) => showNotice(text) });
+    { onOpen: (objectId) => { selectObject(objectId); void enterSymbol(objectId); }, onPutBack: (character) => void putBackSymbols(character),
+    onNotice: (text) => showNotice(text) });
   // ---- The Scale, Rotate and Reflect dialogs. What is selected (a pose's parts, a character's part, layers) is taken as it is when the dialog
   // opens; every preview and the OK are worked out from that. lib/scaleRotate has the layers' sums.
   /** `now`: done at once, without the dialog (the Control bar's flips). */
@@ -9783,6 +9795,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                     stageTool={nativeStageTool}
                     playToggle={nativePlayToggle}
                     rig={nativeRigOf(target.objectId)}
+                    libraryRemoved={nativeRemovedOf(target.objectId)}
                     swap={walk ? null : nativeSwapOf(target.objectId)}
                     startAt={walk ? undefined : { seekMs: resolveSourceSeekMs(object, playhead), loop: object.loopMode === "loop" }}
                   />

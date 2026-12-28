@@ -31,7 +31,7 @@ type CharacterLibraryContextValue = {
   deletePackage: (packageId: string) => Promise<void>;
   /** Editor "Upload custom": a ZIP, or every file of a picked HTML5 export folder. */
   /** quiet: don't put a failure in the shared error banner (batch uploads report their own summary). */
-  uploadCustom: (input: File | File[], options?: { quiet?: boolean }) => Promise<{ duplicate: boolean; name: string }>;
+  uploadCustom: (input: File | File[], options?: { quiet?: boolean }) => Promise<{ duplicate: boolean; name: string; packageId: string; characters: Html5CharacterLibraryCharacter[] }>;
   deleteCustom: (packageId: string) => Promise<void>;
   findCharacter: (id: string) => Html5CharacterLibraryCharacter | null;
 };
@@ -111,7 +111,7 @@ export function CharacterLibraryProvider({ children }: { children: React.ReactNo
       const result = await api.uploadCustomCharacter(file);
       await refresh();
       setError("");
-      return { duplicate: Boolean(result.duplicate), name: cleanCharacterName(result.package.name) };
+      return { duplicate: Boolean(result.duplicate), name: cleanCharacterName(result.package.name), packageId: result.package.id, characters: result.characters };
     } catch (cause) {
       if (!options.quiet) setError(cause instanceof Error ? cause.message : "Custom character upload failed");
       throw cause;

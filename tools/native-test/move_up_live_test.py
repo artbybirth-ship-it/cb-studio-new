@@ -76,12 +76,10 @@ try:
     if has(".cb-rig-code"):
         click(*js("(()=>{const b=[...document.querySelectorAll('.cb-rig-code [role=radio]')].find(b=>b.textContent.includes('Auto'));const r=b.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]})()"))
         click(*centre(".cb-rig-code .cb-td-ok")); time.sleep(8); wait(".cb-rig-pills",60); time.sleep(5)
-    if has("[data-testid=rig-unused]"): press("rig-unused","Keep")
     while has("[data-testid=rig-ask]"): press("rig-ask","No")
     click(*centre("[data-testid=rig-auto-name]")); time.sleep(3)
     click(*js("(()=>{const b=[...document.querySelectorAll('.cb-rig-auto')].find(b=>b.textContent==='Auto rig');const r=b.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]})()")); time.sleep(3)
     print("pills:",pills()); shot("m1")
-    if has("[data-testid=rig-unused]"): press("rig-unused","Keep")
     check("suggests the neck", has("[data-testid=rig-move-ask]") and "Neck inside Torso" in pills(), pills())
     t0=time.time(); press("rig-move-ask","Move up")
     for _ in range(120):

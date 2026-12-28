@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { CHARACTER_BRIDGE_VERSION, POSE_LENGTH_VERSION, attachFlaTimelines, characterPackageFingerprint, deleteLocalCharacterLibrary, duplicateLocalCharacterLibrary, installLocalCharacterLibrary, refreshPoseLengths, upgradeCharacterPackageBridges, withCharacterCategory, withUniqueActionIds } from "@/lib/server/localCharacterLibrary";
 import { listCharacterPackages, localMediaRoot, updateCharacterPackage, type LocalCharacterPackage } from "@/lib/server/localStore";
-import { setRigCode, setRigFixes, setRigNames, type RigCodeRequest } from "@/lib/server/characterRig";
+import { setRigCode, setRigFixes, setRigNames, type RigCodeRequest, setLibraryRemoved } from "@/lib/server/characterRig";
 import { forgetDrawnThumbs, removePose, setPoseThumb, type PoseThumbRequest, type RemovePoseRequest } from "@/lib/server/poseLibrary";
 import path from "path";
 import { FLA_TIMELINE_VERSION } from "@/lib/server/flaTimeline";
@@ -104,7 +104,7 @@ export async function DELETE(request: Request) {
 // My characters: save the recolour rules every future use of the character starts with.
 export async function PATCH(request: Request) {
   try {
-    const body = await request.json() as { packageId?: string; colorReplacements?: unknown; actionId?: string; rigNames?: unknown; rigRemoved?: unknown; rigFixes?: unknown } & RigCodeRequest & Omit<PoseThumbRequest, "characterId" | "actionId"> & Omit<RemovePoseRequest, "characterId">;
+    const body = await request.json() as { packageId?: string; colorReplacements?: unknown; actionId?: string; rigNames?: unknown; rigRemoved?: unknown; rigFixes?: unknown; libraryRemoved?: unknown } & RigCodeRequest & Omit<PoseThumbRequest, "characterId" | "actionId"> & Omit<RemovePoseRequest, "characterId">;
     const packageId = String(body.packageId || "");
     const pkg = (await listCharacterPackages()).find((item) => item.id === packageId);
     if (!pkg) return NextResponse.json({ detail: "Character library package not found" }, { status: 404 });
@@ -113,6 +113,7 @@ export async function PATCH(request: Request) {
     if (pkg.scope !== "custom") return NextResponse.json({ detail: "Only My characters can be changed in the library" }, { status: 403 });
     // Character Pose editor: Delete pose from Library (dryRun: only how many scenes use it).
     if (body.removePose !== undefined) return NextResponse.json(await removePose(packageId, body));
+    if (body.libraryRemoved !== undefined) return NextResponse.json(await setLibraryRemoved(packageId, body));
     // Auto rig: the character's name code (renames its folders) or the names of one pose's parts.
     if (body.rigFixes !== undefined) {
       const saved = await setRigFixes(packageId, body);

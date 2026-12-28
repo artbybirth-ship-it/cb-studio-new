@@ -19,7 +19,7 @@ import { convertLegacyEdits } from "../lib/native/legacyConvert";
 import { artworkFit, type Fit } from "../lib/native/character";
 import type { ColourRule } from "../lib/native/colour";
 
-export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial, legacy, colours, uploadPicture, acceptPictures, pictureSize, hosts, crumbs, onStepOut, onSave, transformRef, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, history, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool, onLibrary, onDrawn, enginePaint, rig, swap, startAt, stageTool, onItemsRenamed }: {
+export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial, legacy, colours, uploadPicture, acceptPictures, pictureSize, hosts, crumbs, onStepOut, onSave, transformRef, colourPick, onColourFrame, onScope, pointTool, onPointTool, onNotice, history, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool, onLibrary, libraryRemoved, onDrawn, enginePaint, rig, swap, startAt, stageTool, onItemsRenamed }: {
   /** Auto rig (NativePoseEditor). */
   rig?: NativeRig | null;
   /** Swap beside a picked part (NativePoseEditor, lib/swapParts). */
@@ -75,6 +75,7 @@ export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial,
   stageTool?: NativeStageTool | null;
   onItemsRenamed?: (renames: Array<{ fromItem: string; toItem: string; fromClass: string; toClass: string }>) => void;
   /** The scene's Library panel lists this character's symbols. */
+  libraryRemoved?: { names: string[]; onPutBack: () => void };
   onLibrary?: (library: NativeLibrary | null) => void;
   /** The pose editor has drawn the pose (the scene stops showing the character underneath it). */
   onDrawn?: () => void;
@@ -158,7 +159,7 @@ export default function NativePoseInPlace({ flaUrl, item, poseName, js, initial,
   return (
     <NativePoseEditor flaUrl={flaUrl} doc={loaded.doc} renderer={loaded.renderer} poses={[{ item, name: poseName }]} initialEdits={opening.current ?? seed} onChange={onChange}
       uploadPicture={uploadPicture} acceptPictures={acceptPictures} pictureSize={pictureSize} embedded={hosts} crumbs={crumbs} onStepOut={onStepOut} transformRef={transformRef} colourPick={colourPick} onColourFrame={onColourFrame} onScope={onScope} pointTool={pointTool} onPointTool={onPointTool} onNotice={onNotice} redrawKey={coloursKey} note={converted}
-      placement={placement ? place : undefined} onViewZoom={onViewZoom} onViewZoomRect={onViewZoomRect} onViewZoomStep={onViewZoomStep} onViewPan={onViewPan} zoomTool={zoomTool} playToggle={playToggle} drawTool={drawTool} stageTool={stageTool} onItemsRenamed={onItemsRenamed} onLibrary={onLibrary} enginePaint={enginePaint} rig={rig} swap={swap} startAt={startAt}
+      placement={placement ? place : undefined} onViewZoom={onViewZoom} onViewZoomRect={onViewZoomRect} onViewZoomStep={onViewZoomStep} onViewPan={onViewPan} zoomTool={zoomTool} playToggle={playToggle} drawTool={drawTool} stageTool={stageTool} onItemsRenamed={onItemsRenamed} onLibrary={onLibrary} enginePaint={enginePaint} rig={rig} swap={swap} startAt={startAt} libraryRemoved={libraryRemoved}
       sceneHistory={{ turn: history.turn, edits: initial ?? seed, undo: history.undo, redo: history.redo }} />
   );
 }

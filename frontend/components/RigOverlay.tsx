@@ -150,7 +150,7 @@ function layBranch(tags: RigTag[], from: Placed, all: Placed[], pose: { x0: numb
   return { twigs, over: x0 < side + 4 };
 }
 
-export default function RigOverlay({ width, height, pose, tags, title, level, selected, asking, unused, removed, autoNamed, moveAsk, moved, onSelect, onHover, onRename, onOpen, onAuto, onAutoName, onTitle, onExit, outline, outlineKey, walk, scan, branches, matched, onBranch, suggestNames }: {
+export default function RigOverlay({ width, height, pose, tags, title, level, selected, asking, autoNamed, moveAsk, moved, onSelect, onHover, onRename, onOpen, onAuto, onAutoName, onTitle, onExit, outline, outlineKey, walk, scan, branches, matched, onBranch, suggestNames }: {
   width: number; height: number;
   /** The pose's left and right on the stage (CSS pixels). */
   pose: { x0: number; x1: number };
@@ -161,10 +161,6 @@ export default function RigOverlay({ width, height, pose, tags, title, level, se
   selected: string | null;
   /** Not sure which part is the other side: asks. */
   asking: { key: string; name: string; question?: string; /** It is a symbol of the open branch (outlined in blue). */ blue?: boolean; onAnswer: (yes: boolean) => void } | null;
-  /** Symbols the pose does not use: take them out of its Library? */
-  unused: { count: number; pose: string; onAnswer: (remove: boolean) => void } | null;
-  /** Symbols taken out of the pose's Library earlier: they can be put back. */
-  removed: { count: number; onPutBack: () => void } | null;
   /** What Auto name just did: it can be undone. */
   autoNamed: { named: number; left: number; onUndo: () => void } | null;
   onAutoName: () => void;
@@ -310,12 +306,6 @@ export default function RigOverlay({ width, height, pose, tags, title, level, se
         <button type="button" className="cb-rig-pill cb-rig-mode" title="Leave rigging mode (Esc)" onClick={onExit}>Rigging mode Activated</button>
         <button type="button" className="cb-rig-pill" title="Change the name code" onClick={onTitle}>{title}</button>
         {level && <span className="cb-rig-pill cb-rig-level">Inside {level} · Esc to go back</span>}
-        {unused && (
-          <span className="cb-rig-pill cb-rig-ask" role="alertdialog" aria-label="Remove unused symbols?" data-testid="rig-unused">
-            <span>{`${unused.pose} does not use ${unused.count} ${unused.count === 1 ? "symbol" : "symbols"} in its Library. Remove ${unused.count === 1 ? "it" : "them"} from this pose's Library? (Other poses and the .fla keep them.)`}</span>
-            <button type="button" onClick={() => unused.onAnswer(true)}>Remove</button><button type="button" onClick={() => unused.onAnswer(false)}>Keep</button>
-          </span>
-        )}
         {moveAsk && (
           <span className="cb-rig-pill cb-rig-ask" role="alertdialog" aria-label="Move parts up?" data-testid="rig-move-ask">
             <span>{`Auto rig found ${moveAsk.list.length === 1 ? "a part" : `${moveAsk.list.length} parts`} inside another part: ${moveAsk.list.map((wish) => `${wish.name} inside ${wish.from}`).join(", ")}. Move ${moveAsk.list.length === 1 ? "it" : "them"} up as ${moveAsk.list.length === 1 ? "a part" : "parts"} of ${moveAsk.list.length === 1 ? "its" : "their"} own (with what is drawn with ${moveAsk.list.length === 1 ? "it" : "them"})? The animation stays the same.`}</span>
@@ -335,11 +325,6 @@ export default function RigOverlay({ width, height, pose, tags, title, level, se
         {autoNamed && (
           <span className="cb-rig-pill cb-rig-removed" data-testid="rig-auto-named"><span>{`Named ${autoNamed.named} ${autoNamed.named === 1 ? "part" : "parts"}${autoNamed.left ? ` · ${autoNamed.left} not recognised` : ""}`}</span>
             <button type="button" title="Put the names back as they were before Auto name" onClick={autoNamed.onUndo}>Undo</button>
-          </span>
-        )}
-        {removed && (
-          <span className="cb-rig-pill cb-rig-removed" data-testid="rig-removed"><span>{removed.count}<span className="cb-rig-long">{` unused ${removed.count === 1 ? "symbol" : "symbols"}`}</span> removed<span className="cb-rig-long"> from the Library</span></span>
-            <button type="button" title="Put them back in this pose's Library" onClick={removed.onPutBack}>Put back</button>
           </span>
         )}
       </div>

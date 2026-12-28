@@ -47,6 +47,10 @@ export type LibraryModel = {
   /** Shown as the panel's title tooltip (the character's name inside a character). */
   title?: string;
   entries: LibraryEntry[];
+  /** Unused symbols left out at Import .fla, and how to list them again. */
+  removed?: { count: number; onPutBack: () => void };
+  /** A pose's Library lists only the symbols the pose uses; this shows the rest too (`hidden`: how many are left out). */
+  showAll?: { on: boolean; hidden: number; onChange: (on: boolean) => void };
   /** Folders (paths); the entries' own folders are added to them. */
   folders: string[];
   /** Instances of each item (worked out when asked: Select all unused, Delete, a row's tooltip). */
@@ -595,6 +599,17 @@ export default function LibraryPanel({ left, top, onClose, model, documents, doc
             </select>
             <svg viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" /></svg>
           </label>
+        )}
+        {model.showAll && (model.showAll.hidden > 0 || model.showAll.on) && (
+          <label className="cb-lib-all" title="Off: only the symbols this pose uses. On: every symbol of the character. Nothing is deleted either way.">
+            <input type="checkbox" checked={model.showAll.on} onChange={(event) => model.showAll?.onChange(event.target.checked)} />
+            <span>Show all</span>
+            <em>{model.showAll.on ? "All symbols" : `This pose only · ${model.showAll.hidden} hidden`}</em>
+          </label>
+        )}
+        {model.removed && model.removed.count > 0 && (
+          <p className="cb-lib-removed">{model.removed.count} unused symbol{model.removed.count === 1 ? "" : "s"} removed
+            <button type="button" title="List them in this character's Library again" onClick={model.removed.onPutBack}>Put back</button></p>
         )}
         {model.note && <p className="cb-lib-note">{model.note}</p>}
         <PreviewStage entry={ticked[0] ?? null} model={model} drawing={drawing} />

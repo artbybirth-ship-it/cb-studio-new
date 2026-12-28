@@ -15,6 +15,8 @@ import { useEffect } from "react";
  * No dialog opens in the middle of the canvas (2026-12-17): one that would opens beside the selection (right of it, else left), or at the
  * canvas's right edge when nothing is selected, every time it opens. Big windows (the Character Pose editor, Export) and boxes that do not
  * open centred keep their own place. Double-clicking the handle puts it beside the selection again.
+ *
+ * A box marked `data-keep-in-view` (one that grows after it opens) is brought wholly back into the window when it or the window changes size.
  */
 
 const HANDLE = '[role="dialog"]:not([data-own-drag]) > header, [data-drag-handle]';
@@ -67,6 +69,16 @@ const applyOffset = (box: HTMLElement, offset: Offset) => {
   box.dataset.dragX = String(offset.x);
   box.dataset.dragY = String(offset.y);
   box.style.translate = offset.x || offset.y ? `${offset.x}px ${offset.y}px` : "";
+};
+
+/** Moves a moved box so that all of it is in the window (its top first, when it is taller than the window). */
+const pullIn = (box: HTMLElement) => {
+  const now = currentOffset(box);
+  if (!now.x && !now.y) return;
+  const rect = box.getBoundingClientRect();
+  const dx = Math.max(-rect.left, Math.min(0, window.innerWidth - rect.right));
+  const dy = Math.max(-rect.top, Math.min(0, window.innerHeight - rect.bottom));
+  if (dx || dy) applyOffset(box, { x: Math.round(now.x + dx), y: Math.round(now.y + dy) });
 };
 
 const GAP = 16, MARGIN = 8;
@@ -165,11 +177,13 @@ export default function DialogDragManager() {
       applyOffset(box, { x: 0, y: 0 });
     };
 
+    const grown = new ResizeObserver((entries) => entries.forEach((entry) => pullIn(entry.target as HTMLElement)));
     // A box that opens centred goes beside the selection; any other goes back where the user last left it.
     const restore = (handle: Element) => {
       const box = boxOf(handle);
       if (!box || box.dataset.dragRestored) return;
       box.dataset.dragRestored = "1";
+      if (box.hasAttribute("data-keep-in-view")) grown.observe(box);
       if (placeBeside(box)) return;
       const saved = readPositions()[keyOf(box)];
       if (saved) applyOffset(box, clampOffset(box, handle, saved));
@@ -192,6 +206,7 @@ export default function DialogDragManager() {
       document.querySelectorAll<HTMLElement>("[data-drag-x]").forEach((box) => {
         const handle = box.querySelector(HANDLE) || (box.matches(HANDLE) ? box : null);
         if (handle) applyOffset(box, clampOffset(box, handle, currentOffset(box)));
+        if (box.hasAttribute("data-keep-in-view")) pullIn(box);
       });
     };
 
@@ -203,6 +218,7 @@ export default function DialogDragManager() {
     window.addEventListener("resize", onResize);
     return () => {
       observer.disconnect();
+      grown.disconnect();
       document.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);

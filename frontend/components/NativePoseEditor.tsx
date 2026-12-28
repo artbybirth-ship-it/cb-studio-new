@@ -83,9 +83,6 @@ export type NativeRig = {
   /** The character, with its code ("Sardar SR"). */
   title: string;
   onNames: (names: RigNames) => void;
-  /** Library symbols taken out of this pose's Library (ones it does not use); [] when the user chose to keep them, undefined: not asked yet. */
-  removed?: string[];
-  onRemoved: (removed: string[]) => void;
   /** The names given in the character's other poses (Auto name learns from them). */
   learned?: RigNames[];
   /** Saves the character's fixes (Move up, lib/native/fixes) next to its .fla `flaUrl`; answers a message when it can't. */
@@ -97,8 +94,6 @@ export type NativeRig = {
   onExit: () => void;
   /** The character's other poses: Previous / Next, and Scan library (RigOverlay). */
   walk?: Omit<RigWalk, "left"> | null;
-  /** A pose reached by Previous / Next: the question about unused symbols does not come up by itself (the blue Auto rig button asks). */
-  passing?: boolean;
   scan?: RigScan | null;
 };
 
@@ -298,7 +293,7 @@ export type NativeStageTool =
   | { kind: "erase"; mode: EraseMode; size: () => number };
 export type NativeChange = { kind: "rotate"; angle: number } | { kind: "reflect"; angle: number } | { kind: "scale"; fx: number; fy: number };
 
-export default function NativePoseEditor({ doc, renderer, poses, initialEdits, onChange, flaUrl, uploadPicture, acceptPictures, pictureSize, embedded, crumbs, onStepOut, transformRef, colourPick: colourPickGiven, onColourFrame, onScope, pointTool, onPointTool, onNotice, redrawKey, note: outsideNote, sceneHistory, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool: drawToolGiven = null, onLibrary, enginePaint = null, rig = null, swap = null, startAt, stageTool = null, onItemsRenamed }: {
+export default function NativePoseEditor({ doc, renderer, poses, initialEdits, onChange, flaUrl, uploadPicture, acceptPictures, pictureSize, embedded, crumbs, onStepOut, transformRef, colourPick: colourPickGiven, onColourFrame, onScope, pointTool, onPointTool, onNotice, redrawKey, note: outsideNote, sceneHistory, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool: drawToolGiven = null, onLibrary, libraryRemoved, enginePaint = null, rig = null, swap = null, startAt, stageTool = null, onItemsRenamed }: {
   /** In place: Auto rig, for a character that can have it. */
   rig?: NativeRig | null;
   /** In place: Swap (lib/swapParts): the character, its pose and the other characters, for the Swap button beside a picked part. */
@@ -372,6 +367,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   /** Library items renamed or moved in the pose's Library (with their export classes), for the character's colour rules. */
   onItemsRenamed?: (renames: Array<{ fromItem: string; toItem: string; fromClass: string; toClass: string }>) => void;
   /** In place: the scene's Library panel (⌘L) shows this character's own symbols (null when the editor goes). */
+  /** Unused symbols left out of the character's Library at Import .fla. */
+  libraryRemoved?: { names: string[]; onPutBack: () => void };
   onLibrary?: (library: NativeLibrary | null) => void;
   /** In place: changes when a tap of Space in the scene editor plays or pauses the pose (as the timeline's play button does). */
   playToggle?: number;
@@ -1491,26 +1488,35 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   // The panel gets a model that changes only when the list does (not on every pan, zoom or edit: each send re-renders the whole editor);
   // its actions go through a ref, so they always work on the latest timelines.
   const libState = libraryStateOf(working);
-  const poseItem = stack[0].item, rigEnding = rig?.ending || "", rigNames = rig?.names, rigRemoved = rig?.removed;
+  const poseItem = stack[0].item, rigEnding = rig?.ending || "", rigNames = rig?.names;
   // Auto rig: the symbols the pose uses; those it does not use can be taken out of its Library (kept with the character, for this pose).
   const poseUses = useMemo(() => usedByPose((item) => working.get(item) ?? doc.symbols.get(item)?.timeline, poseItem), [working, doc, poseItem]);
+  // Symbols left out at Import .fla are not listed (unless the pose has come to use one).
+  const removedKey = libraryRemoved?.names.join("\n") || "";
   const libItems = useMemo(() => {
     const all = libraryItems(doc, working);
-    if (!rigRemoved?.length) return all;
-    const gone = new Set(rigRemoved);
+    if (!removedKey) return all;
+    const gone = new Set(removedKey.split("\n"));
     return all.filter((id) => !gone.has(id) || poseUses.has(id));
-  }, [doc, working, libraryKey, rigRemoved, poseUses]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [doc, working, libraryKey, removedKey, poseUses]); // eslint-disable-line react-hooks/exhaustive-deps
   const libLocked = useMemo(() => new Set(libState.locked || []), [libState]);
-  /** The Library's symbols this pose does not use (the file's own, not locked): Auto rig asks to take them out. */
-  const rigUnused = useMemo(() => {
+  // The Library lists this pose's own symbols (and those locked, imported or made here, placed or not); Show all adds the rest.
+  const [showAllFor, setShowAllFor] = useState<string | null>(null);
+  const showAll = showAllFor === poseItem;
+  const notUsed = useMemo(() => {
     const imported = importedOf(doc).symbols, made = new Set(libState.added || []);
     return libItems.filter((id) => !poseUses.has(id) && !libLocked.has(id) && !imported[id] && !made.has(id));
   }, [libItems, poseUses, libLocked, doc, libState]);
+  const shownItems = useMemo(() => {
+    if (showAll) return libItems;
+    const hidden = new Set(notUsed);
+    return libItems.filter((id) => !hidden.has(id));
+  }, [libItems, notUsed, showAll]);
   // Auto rig: what every symbol of the pose is called, with the character's code.
   const poseNames = useMemo(() => (rigEnding && rigNames ? namesOfPose((item) => working.get(item) ?? doc.symbols.get(item)?.timeline, poseItem, rigNames) : null),
     [rigEnding, rigNames, working, doc, poseItem]);
   const titleOf = (item: string) => { const name = poseNames?.items.get(item); return name ? withEnding(name, rigEnding) : readable(item); };
-  const libraryListKey = `${libItems.join("\n")}|${JSON.stringify(libState)}|${rigEnding}|${poseNames ? JSON.stringify([...poseNames.items]) : ""}`;
+  const libraryListKey = `${removedKey.length}|${showAll}|${notUsed.length}|${shownItems.join("\n")}|${JSON.stringify(libState)}|${rigEnding}|${poseNames ? JSON.stringify([...poseNames.items]) : ""}`;
   const libraryAddRef = useRef(addSymbolLayer);
   libraryAddRef.current = addSymbolLayer;
   const libraryDrawRef = useRef(drawLibraryPreview);
@@ -1637,13 +1643,19 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   libWorkingRef.current = working;
   const libItemsRef = useRef(libItems);
   libItemsRef.current = libItems;
+  const shownRef = useRef({ items: shownItems, hidden: notUsed.length });
+  shownRef.current = { items: shownItems, hidden: notUsed.length };
+  const removedRef = useRef(libraryRemoved);
+  removedRef.current = libraryRemoved;
   const libraryModel = useMemo<NativeLibrary>(() => {
-    const items = libItemsRef.current;
+    const { items, hidden } = shownRef.current;
     const state = libState;
     const locked = new Set(state.locked || []);
     return {
       kind: "character",
       title: libraryTitle,
+      ...(removedKey ? { removed: { count: removedKey.split("\n").length, onPutBack: () => removedRef.current?.onPutBack() } } : {}),
+      showAll: { on: showAll, hidden, onChange: (on) => setShowAllFor(on ? poseItem : null) },
       entries: items.map((id) => ({ id, name: poseNames?.items.has(id) ? titleOf(id) : readable(leafOf(id)), folder: folderOf(id), locked: locked.has(id) })).sort((a, b) => a.name.localeCompare(b.name)),
       folders: libraryFolders(items, state),
       usesOf: () => {
@@ -3718,29 +3730,10 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const [rigAsk, setRigAsk] = useState<Array<{ symbol: string; place: string; name: string; question?: string }>>([]);
   useEffect(() => { setRigPick(null); setRigOver(null); setRigBranch(null); setRigAsk([]); if (rigging) { setElIndex(null); setOthers([]); setPlaying(false); } }, [symbol, rigging]);
 
-  // Step 2: the symbols the pose does not use. Asked the first time (the answer is kept with the character); the blue button asks again.
-  const [rigUnusedAgain, setRigUnusedAgain] = useState(false);
-  useEffect(() => { if (!rigging) setRigUnusedAgain(false); }, [rigging]);
-  const askUnused = rigging && Boolean(rig) && rigUnused.length > 0 && ((rig?.removed === undefined && !rig?.passing) || rigUnusedAgain);
-  const rigHidden = useMemo(() => (rigRemoved || []).filter((id) => doc.symbols.has(id) && !poseUses.has(id)).length, [rigRemoved, doc, poseUses]);
-  const answerUnused = (remove: boolean) => {
-    setRigUnusedAgain(false);
-    if (!rig) return;
-    if (remove) {
-      rig.onRemoved([...new Set([...(rig.removed || []), ...rigUnused])]);
-      say(`${rigUnused.length} unused ${rigUnused.length === 1 ? "symbol was" : "symbols were"} taken out of this pose's Library (other poses and the .fla keep them)`);
-    } else if (rig.removed === undefined) rig.onRemoved([]);
-  };
-  const putBackUnused = () => {
-    if (!rig) return;
-    rig.onRemoved([]);
-    say(`${rigHidden} ${rigHidden === 1 ? "symbol is" : "symbols are"} back in this pose's Library`);
-  };
   useEscClose(rigging, () => rig?.onExit());
   useEscClose(rigging && stack.length > 1, () => setStack((st) => (st.length > 1 ? st.slice(0, -1) : st)));
   useEscClose(rigging && Boolean(rigBranch), closeBranch);
   useEscClose(rigAsk.length > 0, () => setRigAsk((list) => list.slice(1)));
-  useEscClose(askUnused, () => answerUnused(false));
   type RigPart = { layer: number; el: number; item: string; place: string; inside: number; box: PartBox; x: number; y: number; /** The symbol whose parts are inside (through wrappers). */ inner?: string };
   /** One part of the open level alone, on `ctx` with `m` (the level -> its pixels): the yellow outline. */
   const drawPartAlone = (ctx: CanvasRenderingContext2D, part: { layer: number; el: number }, m: Matrix, of: Timeline | undefined = base, at = frame) => {
@@ -4214,12 +4207,12 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       return [{ symbol: of, place: part.place, name, question: `The ${of === symbol ? "yellow" : "blue"} part “${withEnding(tagName(part, of), rig.ending)}” is on the other side. Rename it “${withEnding(name, rig.ending)}”?` }];
     });
   };
-  // Asked when a level opens in rigging mode (after the question about unused symbols).
+  // Asked when a level opens in rigging mode.
   useEffect(() => {
-    if (!rigging || askUnused || rigAsk.length || !rigParts.length) return;
+    if (!rigging || rigAsk.length || !rigParts.length) return;
     const found = rigWrongSides(false);
     if (found.length) setRigAsk(found);
-  }, [rigging, askUnused, rigParts]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [rigging, rigParts]); // eslint-disable-line react-hooks/exhaustive-deps
   const answerRig = (yes: boolean) => {
     const ask = rigAsk[0];
     setRigAsk((list) => list.slice(1));
@@ -4228,7 +4221,6 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   /** The blue button: every part named Left or Right gives its name to the part on the other side. */
   const autoRig = () => {
     if (!rig || !poseNames) return;
-    if (rigUnused.length) setRigUnusedAgain(true);
     // Parts inside other parts that should be parts of their own (a neck in the torso): asked about together.
     const inside = moveUpSuggestions();
     if (inside.length) setMoveAsk(inside);
@@ -4263,7 +4255,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     }
     if (count) rig.onNames(names);
     setRigAsk(ask);
-    say(count ? `Named ${count} ${count === 1 ? "part" : "parts"} on the other side` : ask.length ? "Please check the marked part" : rigUnused.length ? "Please answer the question at the top" : sided ? "Every left and right part here has its other side named" : "Click a part and name it first, for example “Left Hand”: its right side is then named too");
+    say(count ? `Named ${count} ${count === 1 ? "part" : "parts"} on the other side` : ask.length ? "Please check the marked part" : sided ? "Every left and right part here has its other side named" : "Click a part and name it first, for example “Left Hand”: its right side is then named too");
   };
   /** The number on a tag: its inner symbols open beside it as a branch (again: closed). */
   const toggleBranch = (place: string) => { const open = branches.some((one) => one.part.place === place); closeBranch(); if (!open) setRigBranch(place); };
@@ -4687,16 +4679,14 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const tags = tagsOf(named, symbol, null, "");
     const open = playing ? [] : branches.map((of, n) => ({ key: of.part.place, tags: tagsOf(of.parts, of.symbol, of.m, innerKey(n, ""), n === copyBranch) }));
     const asked = rigAsk[0], askedKey = asked && (asked.symbol === symbol ? asked.place : innerKey(Math.max(0, branches.findIndex((one) => one.symbol === asked.symbol)), asked.place));
-    const lit = (askUnused ? undefined : askedKey) ?? rigPick ?? rigOver;
+    const lit = askedKey ?? rigPick ?? rigOver;
     const litIn = open.length ? innerOf(lit) : null, litMate = litIn && lit !== askedKey ? innerMate(litIn.n, litIn.part) : undefined;
     const litPart = litIn ? litIn.part : named.find((part) => part.place === lit);
     return (
       <RigOverlay width={stageCss.w} height={stageCss.h} pose={pose} tags={tags}
         title={`${rig.title} (${rigCount} ${rigCount === 1 ? "Symbol" : "Symbols"})${rigMicro ? ` + ${rigMicro} micro ${rigMicro === 1 ? "symbol" : "symbols"}` : ""}`} level={stack.length > 1 ? titleOf(symbol) : undefined}
         selected={rigPick} onSelect={setRigPick} onHover={setRigOver}
-        asking={asked && !askUnused && !moveAsk ? { key: askedKey, name: asked.name, question: asked.question, blue: asked.symbol !== symbol, onAnswer: answerRig } : null}
-        unused={askUnused ? { count: rigUnused.length, pose: libraryTitle, onAnswer: answerUnused } : null}
-        removed={!askUnused && rigHidden ? { count: rigHidden, onPutBack: putBackUnused } : null}
+        asking={asked && !moveAsk ? { key: askedKey, name: asked.name, question: asked.question, blue: asked.symbol !== symbol, onAnswer: answerRig } : null}
         branches={open} matched={litMate ? innerKey(litMate.n, litMate.part.place) : null} suggestNames={nameSuggestions}
         onRename={(key, name) => { const inner = innerOf(key); return inner ? rigName(inner.of.symbol, inner.part.place, inner.n === copyBranch ? withoutCopy(name) : name) : key.startsWith(IN) ? null : rigName(symbol, key, name); }}
         onBranch={toggleBranch}
@@ -4706,8 +4696,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
         }}
         walk={rig.walk ? { ...rig.walk, left: rigLeft } : null} scan={rig.scan}
         onAuto={autoRig} onAutoName={autoName} onTitle={rig.onTitle} onExit={() => { setStack((st) => (st.length > 1 ? st.slice(0, 1) : st)); rig.onExit(); }}
-        autoNamed={rigUndo && !askUnused && !asked ? { named: rigUndo.named, left: rigUndo.left, onUndo: undoAutoName } : null}
-        moveAsk={moveAsk && !askUnused ? { list: moveAsk, busy: moving, onAnswer: (yes) => { const list = moveAsk; if (!yes) { setMoveAsk(null); return; } void moveUp(list).finally(() => setMoveAsk(null)); } } : null}
+        autoNamed={rigUndo && !asked ? { named: rigUndo.named, left: rigUndo.left, onUndo: undoAutoName } : null}
+        moveAsk={moveAsk ? { list: moveAsk, busy: moving, onAnswer: (yes) => { const list = moveAsk; if (!yes) { setMoveAsk(null); return; } void moveUp(list).finally(() => setMoveAsk(null)); } } : null}
         moved={movedNote && !moveAsk ? { text: movedNote.text, onPutBack: () => void putBack(movedNote.ids) } : null}
         outlineKey={`${litIn ? `${litIn.n}:${litIn.of.part.place}>${litMate?.part.place}>` : ""}${litPart?.place || ""}|${frame}|${v.m.map((n) => n.toFixed(2)).join()}|${canvasW}x${canvasH}`}
         outline={(target) => {

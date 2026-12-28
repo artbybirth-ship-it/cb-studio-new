@@ -1,6 +1,6 @@
 """Auto rig step 2, live in headless Chrome: parts named for the wrong side (Murali's front pose uses its right arm on both sides).
 usage: python3 auto_rig_wrong_side_live_test.py <dir with ids.json> <character id>   (a COPY of Murali with a name code, Front placed in the middle,
-Keep answered for unused symbols, no names given yet)"""
+no names given yet)"""
 import base64, json, subprocess, sys, time, urllib.request, websocket
 D=sys.argv[1]; PROJECT,SCENE=json.load(open(D+"/ids.json")); PORT=9593
 chrome = subprocess.Popen(["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome","--headless=new",f"--remote-debugging-port={PORT}",f"--user-data-dir={D}/profile","--window-size=1900,1060","--force-device-scale-factor=1","about:blank"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -66,7 +66,6 @@ try:
     def press(box,label): click(*js("(()=>{const b=[...document.querySelectorAll('[data-testid="+box+"] button')].find(b=>b.textContent==='"+label+"');const r=b.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]})()")); time.sleep(2.5)
     openp(); rig()
     print("pills:",pills())
-    check("no question about unused (Keep was answered before)", not has("[data-testid=rig-unused]"))
     check("asks about a wrong-side part", has("[data-testid=rig-ask]") and "Rename it" in pills(), pills())
     print("asked tag", js("document.querySelector('.cb-rig-tag.asked')?.textContent"))
     code=lib()["rig"]["code"]
@@ -79,9 +78,7 @@ try:
     esc(); time.sleep(1.5); check("left rigging mode", not has(".cb-rig-pills")); rig(); time.sleep(2)
     check("a No is not asked again on the next visit", has(".cb-rig-pills") and not has("[data-testid=rig-ask]"), pills())
     click(*centre(".cb-rig-auto")); time.sleep(2); shot("m5")
-    check("the blue button asks about unused first", has("[data-testid=rig-unused]") and not has("[data-testid=rig-ask]"), pills())
-    press("rig-unused","Keep")
-    check("then the wrong sides again", has("[data-testid=rig-ask]"), pills())
+    check("the blue button asks the wrong sides again", has("[data-testid=rig-ask]"), pills())
     esc(); time.sleep(1); esc(); time.sleep(1)
     check("Esc skips the questions and stays in rigging mode", has(".cb-rig-pills") and not has("[data-testid=rig-ask]"), pills())
     print("saved",json.dumps(pose().get("names")))

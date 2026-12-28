@@ -8,7 +8,10 @@ import MediaLibraryBrowser from "./MediaLibraryBrowser";
 import CharacterThumb from "./CharacterThumb";
 import Popover from "./Popover";
 import { PoseEditPencil, usePoseEditMenu } from "./PoseEditButton";
-import ImportFlaDialog from "./ImportFlaDialog";
+import { api } from "@/lib/api";
+import { resolvePoseSource } from "@/lib/native/resolve";
+import { colourKeyOf } from "@/lib/poseThumbs";
+import ImportFlaDialog, { type FlaImportExtras } from "./ImportFlaDialog";
 import { isFlaFile } from "@/lib/fla/importFla";
 
 type Props = {
@@ -217,7 +220,7 @@ export default function AssetPanel({ onAddReferenceCharacter, selectedReferenceC
   const zipInput = useRef<HTMLInputElement>(null);
   const flaInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement | null>(null);
-  const { characters, packages, loading: libraryLoading, uploading, error: libraryError, uploadCustom, deleteCustom } = useCharacterLibrary();
+  const { characters, packages, loading: libraryLoading, uploading, error: libraryError, uploadCustom, deleteCustom, refresh: refreshLibrary } = useCharacterLibrary();
   const [characterView, setCharacterView] = useState<string | null>(() => readRememberedView().characterView);
   // Inside My characters: the character whose poses are open (null = the character list).
   const [openCharacterId, setOpenCharacterId] = useState<string | null>(() => readRememberedView().openCharacterId ?? null);
@@ -289,12 +292,32 @@ export default function AssetPanel({ onAddReferenceCharacter, selectedReferenceC
     setConvertingFla(true);
     try { await importCustom(file); } finally { setConvertingFla(false); }
   };
-  const importFlaPackage = async (zip: File) => {
+  const importFlaPackage = async (zip: File, extras: FlaImportExtras) => {
     const result = await uploadCustom(zip);
+    let done = "", failed = "";
+    // A package already there keeps what it has.
+    if (!result.duplicate && (extras.removed.length || extras.thumbs.length)) {
+      try {
+        for (const character of result.characters) {
+          if (extras.removed.length) await api.setLibraryRemoved(result.packageId, character.id, extras.removed);
+          for (const action of extras.thumbs.length ? character.actions : []) {
+            const pose = await resolvePoseSource(action.assetUrl);
+            const found = pose && [pose.item, pose.item.trim(), extras.itemOfClass(pose.js)];
+            const thumb = found && extras.thumbs.find((item) => found.includes(item.item));
+            if (thumb) await api.setPoseThumb(result.packageId, character.id, action.id, { image: thumb.image, kind: "frame", frame: thumb.frame, colors: colourKeyOf(undefined) });
+          }
+        }
+        if (extras.removed.length) done += ` · ${extras.removed.length} unused symbol${extras.removed.length === 1 ? "" : "s"} removed`;
+        if (extras.thumbs.length) done += ` · ${extras.thumbs.length} thumbnail${extras.thumbs.length === 1 ? "" : "s"} chosen`;
+      } catch (cause) {
+        failed = ` Your unused-symbol or thumbnail choices could not be saved: ${cause instanceof Error ? cause.message : "no connection"}.`;
+      }
+      await refreshLibrary();
+    }
     setFlaQueue((queue) => queue.slice(1));
     setUploadNotice(result.duplicate
       ? `"${result.name}" is already in My characters — it was imported before with the same poses and names.`
-      : `"${result.name}" imported to My characters.`);
+      : `"${result.name}" imported to My characters${done}.${failed}`);
     showMyCharacters();
   };
   const importCustomFiles = async (files: File[]) => {

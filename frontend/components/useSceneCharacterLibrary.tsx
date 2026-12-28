@@ -43,6 +43,8 @@ export function useSceneCharacterLibrary(object: EditorObject | null, character:
   /** Double-click: open the character (its pose) to edit it. */
   onOpen: (objectId: string) => void;
   onNotice: (text: string) => void;
+  /** Lists the symbols left out at Import .fla again. */
+  onPutBack: (character: Html5CharacterLibraryCharacter) => void;
 }): LibraryModel | null {
   const assetUrl = object?.type === "character" ? object.assetUrl : undefined;
   const editsKey = object?.nativePose ? JSON.stringify(Object.keys(object.nativePose)) : "";
@@ -105,12 +107,14 @@ export function useSceneCharacterLibrary(object: EditorObject | null, character:
       const names = namesOfPose((item) => ready.renderer.overrides.get(item) ?? ready.renderer.doc.symbols.get(item)?.timeline, pose, character.rig.poses[action.id].names || {});
       for (const [item, name] of names.items) if (!titles.has(item)) titles.set(item, withEnding(name, ending));
     }
-    const items = (ready?.items || []).map((name) => ({ id: `${ITEM_PREFIX}${name}`, name: titles.get(name) ?? readable(leafOf(name)), folder: folderOf(name) }));
+    const gone = new Set(character.libraryRemoved || []);
+    const items = (ready?.items || []).filter((name) => !gone.has(name)).map((name) => ({ id: `${ITEM_PREFIX}${name}`, name: titles.get(name) ?? readable(leafOf(name)), folder: folderOf(name) }));
     const readOnly = () => actionsRef.current.onNotice("To change this character's symbols, double-click the character to open its pose.");
     return {
       kind: "character",
       title: character.name,
       readOnly: true,
+      ...(gone.size ? { removed: { count: gone.size, onPutBack: () => actionsRef.current.onPutBack(character) } } : {}),
       firstFolders: [POSES_FOLDER],
       openFolders: [POSES_FOLDER],
       entries: [...poses, ...items],

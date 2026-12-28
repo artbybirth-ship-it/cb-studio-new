@@ -255,6 +255,16 @@ export function cleanRemoved(value: unknown): string[] {
   return [...new Set(value.map((item) => String(item ?? "").slice(0, 300)).filter(Boolean))];
 }
 
+/** Unused symbols left out of a character's Library at Import .fla ([] = all put back). Mirrors set_library_removed. */
+export async function setLibraryRemoved(packageId: string, data: { characterId?: string; libraryRemoved?: unknown }) {
+  const removed = cleanRemoved(data.libraryRemoved);
+  return updateStore((store) => {
+    const character = characterOf(packageOf(store.characterPackages, packageId), String(data.characterId || ""));
+    if (removed.length) character.libraryRemoved = removed; else delete character.libraryRemoved;
+    return { characterId: character.id, libraryRemoved: removed };
+  });
+}
+
 /** The names given to the parts of one pose (rigNames), and / or the symbols taken out of its Library (rigRemoved). */
 export async function setRigNames(packageId: string, data: { characterId?: string; actionId?: string; rigNames?: unknown; rigRemoved?: unknown }) {
   const names = data.rigNames !== undefined ? cleanNames(data.rigNames) : undefined;

@@ -6,8 +6,19 @@
 import { readFla, type FlaDocument } from "./xfl";
 import { stagePoses, writeCreateJs, type PoseChoice, type StagePose } from "./createjsWriter";
 import { writeZip } from "./zip";
+import { usedByPose } from "../rig";
+import { importedOf } from "../native/library";
+import { libraryItems } from "../native/libraryOps";
 
-export type OpenedFla = { file: File; doc: FlaDocument; poses: StagePose[] };
+/** unused: library symbols nothing on the stage (no pose, no animation) uses. */
+export type OpenedFla = { file: File; doc: FlaDocument; poses: StagePose[]; unused: string[] };
+
+const STAGE = "\u0000stage";
+function unusedSymbols(doc: FlaDocument): string[] {
+  const used = usedByPose((item) => (item === STAGE ? doc.stage : doc.symbols.get(item)?.timeline), STAGE);
+  const imported = importedOf(doc).symbols;
+  return libraryItems(doc, new Map()).filter((item) => !used.has(item) && !imported[item]);
+}
 
 export const isFlaFile = (file: File) => /\.fla$/i.test(file.name);
 
@@ -15,7 +26,7 @@ export async function openFla(file: File, onProgress?: (fraction: number) => voi
   const doc = await readFla(file, file.name, onProgress);
   const poses = stagePoses(doc);
   if (!poses.length) throw new Error("The stage of this file has no symbols on its first frame, so there is no pose to import.");
-  return { file, doc, poses };
+  return { file, doc, poses, unused: unusedSymbols(doc) };
 }
 
 /** A name that is safe as a folder and file name (and becomes the character's name). */

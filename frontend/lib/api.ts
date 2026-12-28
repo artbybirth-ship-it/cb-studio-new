@@ -133,6 +133,9 @@ export const api = {
     request<unknown>(`${API}/assets/character-library?scope=custom`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ packageId, rigFixes: { flaUrl, fixes } }) }),
   setPartNames: (packageId: string, characterId: string, actionId: string, change: { rigNames?: import("@/lib/html5CharacterCatalog").RigNames; rigRemoved?: string[] }) =>
     request<unknown>(`${API}/assets/character-library?scope=custom`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ packageId, characterId, actionId, ...change }) }),
+  /** Unused symbols left out of a character's Library ([] = put back). */
+  setLibraryRemoved: (packageId: string, characterId: string, libraryRemoved: string[]) =>
+    request<{ characterId: string; libraryRemoved: string[] }>(`${API}/assets/character-library?scope=custom`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ packageId, characterId, libraryRemoved }) }),
   /** A pose's saved library picture (lib/poseThumbs.ts): image = a data: address; null = none (the app draws it again). */
   setPoseThumb: (packageId: string, characterId: string, actionId: string, poseThumb: { image: string; kind: "auto" | "frame" | "custom"; frame?: number; colors?: string } | null, replaces?: string) =>
     request<{ actionId: string; poseThumb: import("@/lib/html5CharacterCatalog").PoseThumb | null }>(`${API}/assets/character-library?scope=custom`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ packageId, characterId, actionId, poseThumb, ...(replaces !== undefined ? { replaces } : {}) }) }),

@@ -234,6 +234,20 @@ export default function SpellAssist() {
     };
   }, []);
 
+  // The list of corrections goes with its box when that moves (a dialog dragged by its title bar).
+  useEffect(() => {
+    if (!list) return;
+    let frame = 0;
+    const from = list.box.getBoundingClientRect();
+    const follow = () => {
+      const now = list.box.getBoundingClientRect(), x = now.left - from.left, y = now.top - from.top;
+      if (x || y) { const a = list.anchor; setList({ ...list, anchor: new DOMRect(a.x + x, a.y + y, a.width, a.height) }); return; }
+      frame = requestAnimationFrame(follow);
+    };
+    frame = requestAnimationFrame(follow);
+    return () => cancelAnimationFrame(frame);
+  }, [list]);
+
   // The red lines follow the box (it may move, scroll its text, or change size).
   useEffect(() => {
     if (!marks) return;

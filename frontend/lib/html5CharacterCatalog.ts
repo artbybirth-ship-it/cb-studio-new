@@ -61,5 +61,7 @@ export type Html5CharacterLibraryCharacter = {
   userNamed?: boolean;
   /** Auto rig: the character's name code and the names given to its parts (lib/rig.ts). */
   rig?: CharacterRig;
+  /** Unused library symbols left out at Import .fla: not listed in its Library (the .fla keeps them; Put back lists them again). */
+  libraryRemoved?: string[];
   actions: Html5CharacterLibraryAction[];
 };

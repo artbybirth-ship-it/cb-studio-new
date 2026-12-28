@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { loadedFrom } from "@/lib/native/loadDoc";
+import { drawingOfItem, poseFrameImage, type PoseDrawing } from "@/lib/poseThumbs";
 import { buildFlaPackage, openFla, posePreviews, safeFileName, type OpenedFla } from "@/lib/fla/importFla";
 import { poseClassName } from "@/lib/fla/createjsWriter";
 import { useEscClose } from "@/lib/escClose";
@@ -16,10 +18,19 @@ import PanelClose from "./PanelClose";
 type Props = {
   file: File;
   /** Uploads the package; throws with a message to show if it fails. */
-  onImport: (zip: File) => Promise<void>;
+  onImport: (zip: File, extras: FlaImportExtras) => Promise<void>;
   onFallback: (file: File, reason: string) => void;
   onClose: () => void;
 };
+/** What is done once the package is in the library: the unused symbols left out, and the pictures chosen for poses. */
+export type FlaImportExtras = {
+  removed: string[];
+  thumbs: Array<{ item: string; image: string; frame: number }>;
+  /** The .fla's own drawing, to tell which pose of the library is which symbol. */
+  itemOfClass: (name: string) => string | null | undefined;
+};
+/** A library name as Animate shows it (the file writes some characters as codes). */
+const readable = (name: string) => name.replace(/&#0*(\d+);?/g, (_, code: string) => String.fromCharCode(Number(code))).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 /** library: the symbol's name in the .fla; name: what the user typed (edited) — until then an
  *  unnamed symbol shows "<character> 01", as the library names it. */
 type Row = { item: string; library: string; generic: boolean; name: string; edited: boolean; include: boolean };
@@ -34,6 +45,39 @@ export default function ImportFlaDialog({ file, onImport, onFallback, onClose }:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   useEscClose(!busy, onClose);
+  // Unused symbols: left out of the character's Library when ticked.
+  const [removeUnused, setRemoveUnused] = useState(false);
+  const [listUnused, setListUnused] = useState(false);
+  // Thumbnails chosen here (by library item); a pose without one keeps its first frame.
+  const [thumbs, setThumbs] = useState<Record<string, { image: string; frame: number }>>({});
+  const [drawing, setDrawing] = useState(false);
+  const source = useRef<ReturnType<typeof loadedFrom> | null>(null);
+  const drawings = useRef(new Map<string, PoseDrawing | null>());
+  /** Each click shows another frame of each of these poses (frames that look like the one shown are skipped, a few tries). */
+  const autoThumbnail = async (items: string[]) => {
+    if (!opened || drawing) return;
+    setDrawing(true);
+    try {
+      const { renderer } = await (source.current ||= loadedFrom(opened.doc));
+      for (const item of items) {
+        if (!drawings.current.has(item)) drawings.current.set(item, drawingOfItem(renderer, item, opened.doc.fps || 30));
+        const pose = drawings.current.get(item);
+        if (!pose || pose.length < 2) continue;
+        const shown = thumbs[item]?.frame ?? 0;
+        let frame = shown, image = "";
+        for (let tries = 0; tries < 8; tries += 1) {
+          frame = (shown + 1 + Math.floor(Math.random() * (pose.length - 1))) % pose.length;
+          image = poseFrameImage(pose, frame, "picked");
+          if (image !== thumbs[item]?.image) break;
+        }
+        setThumbs((now) => ({ ...now, [item]: { image, frame } }));
+        await new Promise((resolve) => setTimeout(resolve)); // each picture shows as it is made
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The thumbnails could not be drawn");
+    } finally { setDrawing(false); }
+  };
+  const still = (item: string) => (opened?.doc.symbols.get(item)?.timeline.length ?? 1) < 2;
 
   useEffect(() => {
     let cancelled = false;
@@ -64,7 +108,12 @@ export default function ImportFlaDialog({ file, onImport, onFallback, onClose }:
     setError("");
     try {
       const { zip } = await buildFlaPackage(opened, characterName, choices());
-      await onImport(zip);
+      const { renderer } = await (source.current ||= loadedFrom(opened.doc));
+      await onImport(zip, {
+        removed: removeUnused ? opened.unused : [],
+        thumbs: chosen.flatMap((row) => (thumbs[row.item] ? [{ item: row.item, ...thumbs[row.item] }] : [])),
+        itemOfClass: (name) => renderer.itemOfClass(name),
+      });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Import failed");
       setBusy(false);
@@ -79,7 +128,7 @@ export default function ImportFlaDialog({ file, onImport, onFallback, onClose }:
       event.stopPropagation();
       if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) { event.preventDefault(); void importRef.current(); }
     }}>
-      <div className="cb-fla-import" role="dialog" aria-modal="true" aria-label="Import .fla">
+      <div className="cb-fla-import" data-keep-place data-keep-in-view role="dialog" aria-modal="true" aria-label="Import .fla">
         <header><PanelClose onClose={() => { if (!busy) onClose(); }} label="Cancel" />Import .fla</header>
         {!opened ? (
           <div className="cb-fla-import-reading">
@@ -98,15 +147,31 @@ export default function ImportFlaDialog({ file, onImport, onFallback, onClose }:
                 {chosen.length === rows.length ? "Select none" : "Select all"}
               </button>
             </p>
+            <div className="cb-fla-import-tools">
+              <button type="button" disabled={drawing || busy || !chosen.length} onClick={() => void autoThumbnail(chosen.map((row) => row.item))}
+                title="A picture from another frame for every ticked pose; click again for others">{drawing ? "Drawing…" : "Auto thumbnail all"}</button>
+              <span className="cb-fla-import-unused">
+                {opened.unused.length ? <>
+                  <b>{opened.unused.length}</b> unused symbol{opened.unused.length === 1 ? "" : "s"} found
+                  <button type="button" onClick={() => setListUnused((now) => !now)}>{listUnused ? "Hide list" : "View list"}</button>
+                  <label title="Left out of the character's Library; your .fla is not changed, and Put back in the Library lists them again">
+                    <input type="checkbox" checked={removeUnused} onChange={(event) => setRemoveUnused(event.target.checked)} />Remove unused symbols
+                  </label>
+                </> : "No unused symbols"}
+              </span>
+            </div>
+            {listUnused && <ul className="cb-fla-import-unused-list">{opened.unused.map((item) => <li key={item} title={readable(item)}>{readable(item)}</li>)}</ul>}
             <ul className="cb-fla-import-poses">
               {rows.map((row, index) => (
                 <li key={row.item} className={row.include ? "" : "off"}>
                   <label className="cb-fla-import-pick" title={row.include ? "Untick to leave this pose out" : "Tick to import this pose"}>
                     <input type="checkbox" checked={row.include} onChange={(event) => setRow(row.item, { include: event.target.checked })} />
                     <span className="cb-fla-import-thumb">
-                      {previews?.[row.item] ? <img src={previews[row.item]} alt="" /> : <i>{previews ? "No preview" : "Drawing…"}</i>}
+                      {thumbs[row.item] || previews?.[row.item] ? <img src={thumbs[row.item]?.image ?? previews?.[row.item]} alt="" /> : <i>{previews ? "No preview" : "Drawing…"}</i>}
                     </span>
                   </label>
+                  <button type="button" className="cb-fla-import-auto" disabled={drawing || busy || still(row.item)} onClick={() => void autoThumbnail([row.item])}
+                    title={still(row.item) ? "This pose has only one frame" : "A picture from another frame; click again for another"}>Auto thumbnail</button>
                   <input className={`cb-fla-import-pose-name ${badName(row, index) ? "bad" : ""}`} value={nameOf(row, index)} aria-label="Pose name" maxLength={60}
                     title={badName(row, index) ? "Use English letters or numbers in the name" : "Pose name in the library"}
                     onChange={(event) => setRow(row.item, { name: event.target.value, edited: true })} />

@@ -73,7 +73,6 @@ try:
     if c["rig"]["poses"][A].get("names"):
         r=urllib.request.Request("http://localhost:3000/api/assets/character-library?scope=custom",data=json.dumps({"packageId":c["libraryPackageId"],"characterId":c["id"],"actionId":A,"rigNames":{}}).encode(),method="PATCH",headers={"Content-Type":"application/json"}); urllib.request.urlopen(r)
         openp(); rig()
-    if has("[data-testid=rig-unused]"): press("rig-unused","Keep")
     while has("[data-testid=rig-ask]"): press("rig-ask","No")
     shot("b1"); print("pills:",pills()); print("before:",tags())
     print("boxes:",js("JSON.stringify([...document.querySelectorAll('.cb-rig-tag')].map(t=>t.dataset.rigKey))"))

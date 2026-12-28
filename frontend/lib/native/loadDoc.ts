@@ -18,7 +18,7 @@ export async function loadNativeFromBlob(blob: Blob, name: string, onProgress?: 
 }
 
 /** A read document's renderer: its pictures decoded, its art brushes loaded. */
-async function loadedFrom(doc: FlaDocument): Promise<NativeLoaded> {
+export async function loadedFrom(doc: FlaDocument): Promise<NativeLoaded> {
   const images = new Map<string, ImageBitmap>();
   for (const [bitmapName, item] of doc.bitmaps) {
     const decoded = await decodeBitmap(item.data);

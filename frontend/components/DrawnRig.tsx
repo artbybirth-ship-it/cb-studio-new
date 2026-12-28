@@ -210,7 +210,7 @@ export default function DrawnRig({ objects, ids, onRename, onExit }: {
         title={`Drawn character (${tops} ${tops === 1 ? "part" : "parts"})${micro ? ` + ${micro} micro ${micro === 1 ? "part" : "parts"}` : ""}`}
         level={level ? nameOf(level) : undefined} selected={pick} onSelect={setPick} onHover={setOver}
         asking={asks[0] ? { key: asks[0].key, name: asks[0].name, onAnswer: answer } : null}
-        unused={null} removed={null} moveAsk={null} moved={null}
+        moveAsk={null} moved={null}
         autoNamed={undo && !asks.length ? { named: undo.named, left: undo.left, onUndo: () => { onRename(undo.names); setUndo(null); say("Auto name was undone"); } } : null}
         onRename={rename} onOpen={(key) => setLevel(key)} onAuto={autoRig} onAutoName={autoName}
         onTitle={() => say("A drawn character has no name code: its parts are named in this scene")} onExit={onExit}

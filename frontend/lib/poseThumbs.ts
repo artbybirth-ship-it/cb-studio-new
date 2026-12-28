@@ -223,3 +223,10 @@ export function drawnThumbOf(action: Html5CharacterLibraryAction, character: Htm
   }
   return found;
 }
+
+/** A symbol of an already loaded .fla as a pose to take pictures of (Import .fla, before the character is in the library). */
+export function drawingOfItem(renderer: NativeRenderer, item: string, fps: number): PoseDrawing | null {
+  const symbol = renderer.doc.symbols.get(item);
+  const box = symbol && inkBox((ctx) => renderer.drawSymbol(ctx as unknown as CanvasRenderingContext2D, item, 0));
+  return symbol && box && box.w > 0 && box.h > 0 ? { renderer, item, length: Math.max(1, symbol.timeline.length), fps, box } : null;
+}
