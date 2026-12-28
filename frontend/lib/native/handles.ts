@@ -11,8 +11,7 @@ import type { Matrix } from "../fla/xfl";
 
 export type Pt = [number, number];
 export type Box = { x0: number; y0: number; x1: number; y1: number };
-/** "scale-tool": Illustrator's Scale tool (S), a drag anywhere: the size follows the pointer's distance from the transformation point
- *  against where the press was, along each of the part's own axes (Shift: the same both ways). */
+/** "scale-tool": the Scale tool (S), a drag anywhere on the stage (scaleToolDrag below). */
 export type Handle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "rotate" | "skew-n" | "skew-s" | "skew-e" | "skew-w" | "scale-tool";
 
 export const mul = (a: Matrix, b: Matrix): Matrix => [
@@ -32,8 +31,41 @@ const at = (box: Box, f: Pt): Pt => [box.x0 + f[0] * (box.x1 - box.x0), box.y0 +
 /** The box's corners in the level (nw, ne, se, sw), through the frame. */
 export const cornersOf = (frame: Matrix, box: Box): Pt[] => [[0, 0], [1, 0], [1, 1], [0, 1]].map((f) => apply(frame, at(box, f as Pt)));
 
-/** The change, in the level's space, that a drag on `handle` from `start` to `now` (level points) makes. `pivot` is the transformation point (level). */
-export function handleTransform(handle: Handle, frame: Matrix, box: Box, start: Pt, now: Pt, pivot: Pt, keys: { shift?: boolean; alt?: boolean } = {}): Matrix {
+/**
+ * The Scale tool (S), in a pose and on the scene: the width and height factors of a drag that moved by `by` from a press at `from`, both on
+ * screen, `from` measured from the transformation point. `sideX`, `sideY`: the box's own sides as they lie on screen (its top edge left to
+ * right, its left edge top to bottom). Away from the point is bigger, towards it smaller, and never through it.
+ * The press may be anywhere: right beside the point, or level with it, there is no "away" to go by, so right and up are bigger there, and the
+ * distance counts as half the box at least, so a drag from the middle neither jumps nor does nothing.
+ * `even`: one factor both ways. Otherwise each of the box's own axes by itself.
+ */
+export function scaleToolDrag(from: Pt, by: Pt, sideX: Pt, sideY: Pt, even: boolean): [number, number] {
+  const least = (v: number) => Math.max(0.02, v), long = (p: Pt) => Math.hypot(p[0], p[1]);
+  if (even) {
+    const r = Math.max(1e-6, (long(sideX) + long(sideY)) / 4), far = Math.max(long(from), r);
+    const besideX = Math.abs(from[0]) <= r / 3, besideY = Math.abs(from[1]) <= r / 3;
+    // The way that is "bigger", as long as the distance pressed at.
+    const g: Pt = besideX ? [far, besideY ? -far / 2 : (Math.sign(from[1]) * far) / 2]
+      : besideY ? [Math.sign(from[0]) * far, -far / 2]
+        : [Math.sign(from[0]) * Math.max(Math.abs(from[0]), r), Math.sign(from[1]) * Math.max(Math.abs(from[1]), r)];
+    const f = least(1 + (by[0] * g[0] + by[1] * g[1]) / (g[0] * g[0] + g[1] * g[1]));
+    return [f, f];
+  }
+  // Along the box's own sides, a whole side being 1.
+  const det = sideX[0] * sideY[1] - sideX[1] * sideY[0];
+  if (Math.abs(det) < 1e-9) return [1, 1];
+  const along = (p: Pt): Pt => [(p[0] * sideY[1] - p[1] * sideY[0]) / det, (p[1] * sideX[0] - p[0] * sideX[1]) / det];
+  const a = along(from), d = along(by);
+  const factor = (at: number, moved: number, side: Pt) => {
+    const away = Math.abs(at) > 1 / 6 ? Math.sign(at) : side[0] - side[1] / 2 >= 0 ? 1 : -1;
+    return least(1 + (away * moved) / Math.max(Math.abs(at), 0.5));
+  };
+  return [factor(a[0], d[0], sideX), factor(a[1], d[1], sideY)];
+}
+
+/** The change, in the level's space, that a drag on `handle` from `start` to `now` (level points) makes. `pivot` is the transformation point (level).
+ *  `even` and `view` (the level as it lies on screen) are the Scale tool's. */
+export function handleTransform(handle: Handle, frame: Matrix, box: Box, start: Pt, now: Pt, pivot: Pt, keys: { shift?: boolean; alt?: boolean; even?: boolean; view?: Matrix } = {}): Matrix {
   const back = invert(frame);
   if (handle === "rotate") {
     let turn = Math.atan2(now[1] - pivot[1], now[0] - pivot[0]) - Math.atan2(start[1] - pivot[1], start[0] - pivot[0]);
@@ -45,13 +77,10 @@ export function handleTransform(handle: Handle, frame: Matrix, box: Box, start: 
   const p0 = apply(back, start), p1 = apply(back, now);
   let X: Matrix;
   if (handle === "scale-tool") {
-    const a = apply(back, pivot), from: Pt = [p0[0] - a[0], p0[1] - a[1]], to: Pt = [p1[0] - a[0], p1[1] - a[1]];
-    // A press almost on the point along one axis can't scale that axis (a fiftieth of the box).
-    const min = Math.max(1e-6, 0.02 * Math.max(box.x1 - box.x0, box.y1 - box.y0));
-    let sx = Math.abs(from[0]) > min ? to[0] / from[0] : 1, sy = Math.abs(from[1]) > min ? to[1] / from[1] : 1;
-    if (keys.shift) { const len = from[0] * from[0] + from[1] * from[1]; sx = sy = len > min * min ? (to[0] * from[0] + to[1] * from[1]) / len : 1; }
-    const floor = (v: number) => (Math.abs(v) < 0.01 ? 0.01 * Math.sign(v || 1) : v);
-    sx = floor(sx); sy = floor(sy);
+    const a = apply(back, pivot), v = keys.view ?? [1, 0, 0, 1, 0, 0];
+    const seen = (x: number, y: number): Pt => [v[0] * x + v[2] * y, v[1] * x + v[3] * y], w = Math.max(1e-6, box.x1 - box.x0), h = Math.max(1e-6, box.y1 - box.y0);
+    const [sx, sy] = scaleToolDrag(seen(start[0] - pivot[0], start[1] - pivot[1]), seen(now[0] - start[0], now[1] - start[1]),
+      seen(frame[0] * w, frame[1] * w), seen(frame[2] * h, frame[3] * h), Boolean(keys.even || keys.shift));
     return mul(mul(frame, [sx, 0, 0, sy, a[0] * (1 - sx), a[1] * (1 - sy)]), back);
   }
   if (handle.startsWith("skew-")) {

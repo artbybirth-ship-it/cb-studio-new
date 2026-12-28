@@ -7011,7 +7011,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   } : null;
   // Rotate / Scale / Reflect inside an open pose: a click sets the transformation point, Option+click also opens the tool's dialog.
   const nativeStageTool: NativeStageTool | null = !nativePoseOpen ? null
-    : activeTool === "rotate" || activeTool === "scale" || activeTool === "reflect" ? { kind: activeTool, onDialog: () => openTransformDialogRef.current(activeTool) }
+    : activeTool === "rotate" || activeTool === "scale" || activeTool === "reflect" ? { kind: activeTool, linked: transformLinked, onDialog: () => openTransformDialogRef.current(activeTool) }
     : activeTool === "bucket" ? { kind: "bucket", fill: drawStyle.fillColor || "", stroke: drawStyle.strokeColor || "", within: "symbol", works: bucketWorks,
         onRule: (rule) => {
           const ownerId = symbolView?.objectId;
@@ -9684,6 +9684,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               partsAccessRef={partsAccessRef}
               viewCenterRef={viewCenterRef}
               rotateTool={activeTool === "rotate"}
+              scaleLinked={transformLinked}
               transformPointTool={activeTool === "rotate" || activeTool === "scale" || activeTool === "reflect" ? activeTool : null}
               onCutPath={activeTool === "cut" ? cutDrawingAt : null}
               onCutMiss={(x, y) => {

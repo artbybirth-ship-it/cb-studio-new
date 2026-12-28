@@ -34,6 +34,7 @@ import { backgroundBox } from "@/lib/scene/backgroundBox";
 import { drawOnionOver, drawOnionSkin, skinsOver, skinsUnder, type OnionSkin } from "@/lib/scene/onion";
 import { pivotAt as nativePivotAt, skewAt as nativeSkewAt } from "@/lib/native/partMath";
 import type { PartEdit } from "@/lib/native/render";
+import { scaleToolDrag } from "@/lib/native/handles";
 import type { PlaybackClock } from "@/lib/playbackClock";
 import { FramePool, type FrameView } from "@/lib/scene/framePool";
 import { sceneFps } from "@/lib/frameRate";
@@ -190,6 +191,8 @@ type Props = {
   rotateTool?: boolean;
   /** Rotate (R), Scale (S) or Reflect (O) is on: a click (no drag) puts the selection's transformation point there (Illustrator). */
   transformPointTool?: "rotate" | "scale" | "reflect" | null;
+  /** The chain between W and H is on: the Scale tool keeps the shape (Shift always does). */
+  scaleLinked?: boolean;
   /** Option+click with Rotate, Scale or Reflect: the point is set there and the tool's dialog opens. */
   onTransformPointDialog?: () => void;
   /** Scissors (C): a click on a drawn line cuts it there (Illustrator); told the drawing, which of its paths, the segment and where on it. */
@@ -405,7 +408,7 @@ export type CharacterPartsAccess = {
   cbPartSymbolName?: (key: string) => string;
 };
 
-export default function StageCanvas({ data, width, height, selectedObjectId, selectedObjectIds, onSelectionChange, onMoveMany, onDuplicateMoved, onCopyDrawings, toolMode = "transform", penMode = null, penStyle = { strokeColor: "#000000", strokeWidth: 1 }, penShape, onPenMode, onPenCreate, onPenEdit, onRectCorners, directSelect = false, editingText = null, onCreateText, onExpand, onDrawnRig, onEditText, onTextInput, onTextEditEnd, textSizeRef, transparencyGrid = false, clipToStage = false, isPlaying, playhead, onSelect, onMove, onTransform, onTransformMany, enteredObjectGroup = null, onEnterObjectGroup, onObjectGroupStepOut, onSetGroupPivot, activeCharacterPart = null, onMoveCharacterPart, onTransformCharacterPart: onTransformCharacterPartProp, onSetCharacterPartPivot, onActiveCharacterPart, onCharacterPartDoubleClick, characterPartEntered = false, frameAccessRef, engineFitRef, colourFrameAccessRef, partsAccessRef, rotateTool = false, transformPointTool = null, onTransformPointDialog, onCutPath, onCutMiss, onErase = null, transformAccessRef, viewCenterRef, layerGeometryRef, blockDoubleClick = false, symbolView = null, onSymbolDoubleClick, onSymbolDragStart, onSymbolBoxSelect, canEnterSymbol, onSymbolHandleStart, onSymbolDeselect, onSymbolContext, onSymbolPivotReset, symbolBox, onEnterSymbol, characterIsolated = false, onDistributeParts, onAutoRig, onSwapCharacter, onTogglePartSelection, onPartsInBox, onIsolationEmptyClick, onIsolationStepOut, onTransformCharacterParts, selectionBox: boxTool = true, colorPickActive = false, colorPickCursor = "pick", onColorPick, onCharacterPartsReady, renderMode = false, renderSeekRevision = 0, zoom = 1, onZoomChange, onFitScaleChange, viewResetRevision = 0, viewStorageKey, viewApiRef, onionSkin = null, posePainter = null, engineRedrawRef, playClock, engineCoversRef, sceneSeconds }: Props) {
+export default function StageCanvas({ data, width, height, selectedObjectId, selectedObjectIds, onSelectionChange, onMoveMany, onDuplicateMoved, onCopyDrawings, toolMode = "transform", penMode = null, penStyle = { strokeColor: "#000000", strokeWidth: 1 }, penShape, onPenMode, onPenCreate, onPenEdit, onRectCorners, directSelect = false, editingText = null, onCreateText, onExpand, onDrawnRig, onEditText, onTextInput, onTextEditEnd, textSizeRef, transparencyGrid = false, clipToStage = false, isPlaying, playhead, onSelect, onMove, onTransform, onTransformMany, enteredObjectGroup = null, onEnterObjectGroup, onObjectGroupStepOut, onSetGroupPivot, activeCharacterPart = null, onMoveCharacterPart, onTransformCharacterPart: onTransformCharacterPartProp, onSetCharacterPartPivot, onActiveCharacterPart, onCharacterPartDoubleClick, characterPartEntered = false, frameAccessRef, engineFitRef, colourFrameAccessRef, partsAccessRef, rotateTool = false, transformPointTool = null, scaleLinked = true, onTransformPointDialog, onCutPath, onCutMiss, onErase = null, transformAccessRef, viewCenterRef, layerGeometryRef, blockDoubleClick = false, symbolView = null, onSymbolDoubleClick, onSymbolDragStart, onSymbolBoxSelect, canEnterSymbol, onSymbolHandleStart, onSymbolDeselect, onSymbolContext, onSymbolPivotReset, symbolBox, onEnterSymbol, characterIsolated = false, onDistributeParts, onAutoRig, onSwapCharacter, onTogglePartSelection, onPartsInBox, onIsolationEmptyClick, onIsolationStepOut, onTransformCharacterParts, selectionBox: boxTool = true, colorPickActive = false, colorPickCursor = "pick", onColorPick, onCharacterPartsReady, renderMode = false, renderSeekRevision = 0, zoom = 1, onZoomChange, onFitScaleChange, viewResetRevision = 0, viewStorageKey, viewApiRef, onionSkin = null, posePainter = null, engineRedrawRef, playClock, engineCoversRef, sceneSeconds }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const frameRefs = useRef<Map<string, HTMLIFrameElement>>(new Map());
   // Characters drawn natively (those with edits from the native editor): the canvas that stands in for the player's, and whether it is showing yet.
@@ -3130,14 +3133,13 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     return true;
   };
 
-  // Illustrator Scale tool (S): press anywhere and drag. The size follows the pointer's distance
-  // from the registration point compared with where the press started: dragging away from it
-  // makes the object bigger, towards it smaller (each of the object's own axes separately).
-  // Shift keeps the proportions. It never flips through the registration point.
+  // Scale tool (S): press anywhere and drag. Away from the registration point is bigger, towards it
+  // smaller (lib/native/handles scaleToolDrag, as inside a pose). The chain between W and H (or Shift)
+  // keeps the proportions; without it each of the object's own axes goes by itself.
   const beginScaleToolDrag = (event: ReactPointerEvent<HTMLElement>) => {
     if (renderMode || !onTransform || toolMode !== "scale" || event.button !== 0 || selectedIds.length !== 1) return false;
     const target = event.target as HTMLElement;
-    if (target.closest?.(".cb-transform-handle, .cb-rotate-handle, .cb-transform-center-point, .cb-whole-corner-control, .cb-skew-edge")) return false;
+    if (target.closest?.(".cb-transform-center-point")) return false;
     const object = objects.find((item) => item.id === selectedIds[0]);
     const element = object ? hostRef.current?.querySelector<HTMLElement>(`[data-editor-object-id="${CSS.escape(object.id)}"]`) : null;
     const pivotElement = element?.querySelector<HTMLElement>(".cb-transform-center-point");
@@ -3147,22 +3149,18 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     const anchor = worldCentreOf(pivotElement);
     const session = startScaleSession(object, element);
     const pointerStart = clientToWorld(event.clientX, event.clientY);
-    const from = toLocal(pointerStart.x - anchor.x, pointerStart.y - anchor.y, session.start.rotation);
-    // An axis the press started almost on top of the registration point can't be scaled (8 px).
-    const minSpan = 8 / Math.max(0.001, effectiveScale);
+    // The box's own sides as they lie on the canvas, from the room it takes there.
+    const room = (pivotElement.closest(".cb-transform-box") || element).getBoundingClientRect();
+    const turn = session.start.rotation * Math.PI / 180, cos = Math.abs(Math.cos(turn)), sin = Math.abs(Math.sin(turn)), unit = 1 / Math.max(0.001, effectiveScale);
+    const wide = toWorld(Math.max(1, room.width * cos + room.height * sin) * unit, 0, session.start.rotation);
+    const tall = toWorld(0, Math.max(1, room.width * sin + room.height * cos) * unit, session.start.rotation);
     let latest: ReturnType<typeof previewScale> | null = null;
     const move = (moveEvent: PointerEvent) => {
       const pointer = clientToWorld(moveEvent.clientX, moveEvent.clientY);
-      const to = toLocal(pointer.x - anchor.x, pointer.y - anchor.y, session.start.rotation);
-      if (moveEvent.shiftKey) {
-        const length = from.x * from.x + from.y * from.y;
-        const factor = length > minSpan * minSpan ? (to.x * from.x + to.y * from.y) / length : 1;
-        latest = previewScale(session, anchor, factor, factor, true);
-      } else {
-        const fx = Math.abs(from.x) > minSpan ? to.x / from.x : 1;
-        const fy = Math.abs(from.y) > minSpan ? to.y / from.y : 1;
-        latest = previewScale(session, anchor, fx, fy, false);
-      }
+      const even = scaleLinked || moveEvent.shiftKey;
+      const [fx, fy] = scaleToolDrag([pointerStart.x - anchor.x, pointerStart.y - anchor.y], [pointer.x - pointerStart.x, pointer.y - pointerStart.y],
+        [wide.x, wide.y], [tall.x, tall.y], even);
+      latest = previewScale(session, anchor, fx, fy, even);
     };
     const up = () => {
       window.removeEventListener("pointermove", move);
@@ -4546,9 +4544,12 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
         // Rotate (R), Scale (S), Reflect (O) with something selected (Illustrator): a click puts the transformation point (the dot) there,
         // Option+click also opens the tool's dialog; a drag of 4 px or more turns (R) or scales (S) about the point. The dot, the box's
         // handles and the rotate zones keep their own drags.
-        if (transformPointTool && !renderMode && event.button === 0 && event.nativeEvent.isTrusted && !event.shiftKey) {
+        // Shift with Scale: a drag keeps the shape; only a click then picks another object as well (handed on when it is let go).
+        const shiftScale = event.shiftKey && transformPointTool === "scale" && selectedIds.length === 1;
+        if (transformPointTool && !renderMode && event.button === 0 && event.nativeEvent.isTrusted && (!event.shiftKey || shiftScale)) {
           const host = hostRef.current, target = event.target as HTMLElement;
-          const onControl = target.closest?.(".cb-transform-center-point, .cb-part-pivot-point, .cb-group-pivot, .cb-symbol-pivot, .cb-transform-handle, .cb-rotate-handle, .cb-skew-edge, .cb-part-corner-control, .cb-part-rotate-handle, .cb-symbol-turn, .cb-group-rotate");
+          const scalesHere = transformPointTool === "scale" && selectedIds.length === 1 && !partEditing;
+          const onControl = target.closest?.(scalesHere ? ".cb-transform-center-point, .cb-part-pivot-point, .cb-group-pivot, .cb-symbol-pivot" : ".cb-transform-center-point, .cb-part-pivot-point, .cb-group-pivot, .cb-symbol-pivot, .cb-transform-handle, .cb-rotate-handle, .cb-skew-edge, .cb-part-corner-control, .cb-part-rotate-handle, .cb-symbol-turn, .cb-group-rotate");
           const dot = host?.querySelector<HTMLElement>(".cb-symbol-pivot.movable") || host?.querySelector<HTMLElement>(".cb-part-pivot-point") || host?.querySelector<HTMLElement>(".cb-group-pivot") || host?.querySelector<HTMLElement>(".cb-transform-center-point");
           if (dot && !onControl) {
             event.preventDefault();
@@ -4573,6 +4574,11 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
               window.removeEventListener("pointermove", move);
               window.removeEventListener("pointerup", up);
               if (dragging) return;
+              if (shiftScale) {
+                pressTarget.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, buttons: 1, pointerId, clientX: startX, clientY: startY, shiftKey: true }));
+                window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, pointerId, clientX: upEvent.clientX, clientY: upEvent.clientY, shiftKey: true }));
+                return;
+              }
               // A click: the dot is dragged from where it is to the click, so the object keeps it as it keeps a dragged one.
               const box = dot.getBoundingClientRect(), x = box.left + box.width / 2, y = box.top + box.height / 2;
               dot.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, buttons: 1, pointerId, clientX: x, clientY: y }));

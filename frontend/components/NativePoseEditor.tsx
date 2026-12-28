@@ -110,7 +110,7 @@ type Drag = { kind: "pull"; layer: number; el: number; shape: ShapeElement; at: 
   | { kind: "pivot"; layer: number; el: number; m: Matrix; preview?: Map<number, Layer> }
   | { kind: "groupPivot"; key: string }
   /** Rotate / Scale / Reflect tool press, before it is known to be a click (sets the transformation point) or a drag (turns or scales). */
-  | { kind: "toolPress"; tool: "rotate" | "scale" | "reflect"; start: [number, number]; level: Pt; alt: boolean };
+  | { kind: "toolPress"; tool: "rotate" | "scale" | "reflect"; start: [number, number]; level: Pt; alt: boolean; shift: boolean };
 
 /** Screen pixels a press must move before it drags what it picked (a click that wobbles a little moves nothing). */
 const DRAG_START = 4;
@@ -282,7 +282,8 @@ export type NativeTransform = {
  * "erase": the Eraser (E).
  */
 export type NativeStageTool =
-  | { kind: "rotate" | "scale" | "reflect"; onDialog?: () => void }
+  /** `linked`: the chain between W and H is on: the Scale tool keeps the shape (Shift always does). */
+  | { kind: "rotate" | "scale" | "reflect"; linked?: boolean; onDialog?: () => void }
   | { kind: "bucket"; fill: string; stroke: string; within: "symbol" | "selection";
       /** Paint Bucket options: All (a fill clicked takes the Fill colour, a line the Stroke colour), only fills, or only lines. */
       works?: "all" | "fill" | "stroke";
@@ -2338,6 +2339,13 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     }
     if (other) { setLayerIndex(other.layer); setElIndex(other.el); setOthers([]); }
   };
+  /** Shift-click: the part is picked as well, or let go when it was picked. */
+  const pickMore = (hit: Sel) => {
+    const now = selected(), next = now.some((o) => same(o, hit)) ? now.filter((o) => !same(o, hit)) : [...now, hit];
+    setLayerIndex(next.length ? next[0].layer : hit.layer);
+    setElIndex(next.length ? next[0].el : null);
+    setOthers(next.slice(1));
+  };
   const onStageDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button === 2) return; // the right button opens the part menu (onStageContext)
     // In place: Space-drag or the middle button moves the scene's canvas; the Zoom tool's click zooms it in there (⌥: out).
@@ -2371,11 +2379,12 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (stageTool?.kind === "erase" && e.button === 0 && !rigging) { e.preventDefault(); erasePress(e.nativeEvent); return; }
     if (colourPick) { colourPick(e.clientX, e.clientY, { altKey: e.altKey, shiftKey: e.shiftKey }); return; }
     // Rotate / Scale / Reflect with something picked: a click sets the transformation point, a drag turns or scales about it (Illustrator).
-    if (transformTool && e.button === 0 && handleModel && !e.shiftKey) {
+    // (Shift held: a drag turns by steps or keeps the shape; only a click then picks another part as well, when it is let go.)
+    if (transformTool && e.button === 0 && handleModel && !(e.shiftKey && transformTool === "reflect")) {
       const level = levelPoint(e.clientX, e.clientY);
       if (level) {
         e.currentTarget.setPointerCapture(e.pointerId);
-        setDrag({ kind: "toolPress", tool: transformTool, start: toCanvas(e), level, alt: e.altKey });
+        setDrag({ kind: "toolPress", tool: transformTool, start: toCanvas(e), level, alt: e.altKey, shift: e.shiftKey });
         return;
       }
     }
@@ -2423,15 +2432,11 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       setDrag({ kind: "box", from: [cx, cy], to: [cx, cy] });
       return;
     }
-    const now = selected();
-    let next: Sel[];
-    if (e.shiftKey) next = now.some((o) => same(o, hit)) ? now.filter((o) => !same(o, hit)) : [...now, hit];
-    else next = now.some((o) => same(o, hit)) ? now : [hit];
-    setLayerIndex(hit.layer);
-    setElIndex(next.length ? next[0].el : null);
-    if (next.length) setLayerIndex(next[0].layer);
+    if (e.shiftKey) { pickMore(hit); return; }
+    const now = selected(), next: Sel[] = now.some((o) => same(o, hit)) ? now : [hit];
+    setLayerIndex(next[0].layer);
+    setElIndex(next[0].el);
     setOthers(next.slice(1));
-    if (e.shiftKey || !next.length) return;
     const held = next.flatMap((o) => { const part = resolveElements(shown.layers[o.layer], frame)[o.el]; return part ? [{ ...o, m: [...part.m] as Matrix }] : []; });
     if (!held.length) return;
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -2595,6 +2600,11 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (drag?.kind === "toolPress") {
       setDrag(null);
       if (e?.type === "pointercancel") return;
+      if (drag.shift) {
+        const hit = pick(...drag.start);
+        if (hit) pickMore(hit);
+        return;
+      }
       setPivotAt(drag.level);
       // Option+click: the point is set there and the tool's dialog opens about it (once the point is in place).
       if (drag.alt) setDialogAfterPivot((n) => n + 1);
@@ -2809,7 +2819,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       setDrag({ ...drag, preview: new Map([[drag.layer, moved]]) });
       return;
     }
-    const G = handleTransform(drag.handle, drag.frame, drag.box, drag.start, now, drag.pivot, { shift: e.shiftKey, alt: e.altKey });
+    const G = handleTransform(drag.handle, drag.frame, drag.box, drag.start, now, drag.pivot, { shift: e.shiftKey, alt: e.altKey,
+      ...(drag.handle === "scale-tool" && canvas.current ? { even: stageTool?.kind === "scale" && stageTool.linked !== false, view: viewOf(canvas.current.width, canvas.current.height).m } : {}) });
     const preview = new Map<number, Layer>();
     for (const h of drag.held) preview.set(h.layer, setMatrix(preview.get(h.layer) ?? base.layers[h.layer], frame, h.el, mulM(G, h.m)));
     setDrag({ ...drag, preview });
@@ -3562,12 +3573,13 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
               <svg width={stageCss.w + 2} height={stageCss.h + 2} style={{ position: "absolute", inset: 0, overflow: "visible" }} aria-hidden="true">
                 <polygon points={corners.map((p) => `${snapLine(p[0])},${snapLine(p[1])}`).join(" ")} fill="none" stroke={BOX_BLUE} strokeWidth={hair} />
               </svg>
-              {edges.map(([name, a, b]) => {
+              {/* With the Scale tool a press anywhere scales, on the box's edges and corners too (they turn, slant or stretch with Select). */}
+              {transformTool !== "scale" && edges.map(([name, a, b]) => {
                 const [x0, y0] = corners[a], [x1, y1] = corners[b], len = Math.hypot(x1 - x0, y1 - y0), along = Math.atan2(y1 - y0, x1 - x0);
                 return <i key={name} data-testid={`handle-${name}`} title="Skew: drag along this edge" onPointerDown={beginHandle(name)} onPointerMove={moveHandle} onPointerUp={onStageUp}
                   style={{ position: "absolute", left: (x0 + x1) / 2, top: (y0 + y1) / 2, width: Math.max(0, len - BOX_ROTATE_ZONE), height: BOX_SKEW_STRIP, transform: `translate(-50%, -50%) rotate(${along}rad)`, pointerEvents: "auto", touchAction: "none", cursor: skewCursorAlong((along * 180) / Math.PI) }} />;
               })}
-              {(["nw", "ne", "se", "sw"] as const).map((name) => {
+              {transformTool !== "scale" && (["nw", "ne", "se", "sw"] as const).map((name) => {
                 const [x, y] = at(HANDLE_AT[name]), ox = x - centre[0], oy = y - centre[1], ol = Math.hypot(ox, oy) || 1;
                 return <i key={`turn-${name}`} data-testid={`handle-rotate-${name}`} title="Rotate (Shift: 15° steps)" onPointerDown={beginHandle("rotate")} onPointerMove={moveHandle} onPointerUp={onStageUp}
                   style={{ position: "absolute", left: x + (ox / ol) * 4, top: y + (oy / ol) * 4, width: BOX_ROTATE_ZONE, height: BOX_ROTATE_ZONE, marginLeft: -BOX_ROTATE_ZONE / 2, marginTop: -BOX_ROTATE_ZONE / 2, pointerEvents: "auto", touchAction: "none", cursor: ROTATE_CURSOR }} />;
@@ -3575,7 +3587,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
               {(Object.keys(HANDLE_AT) as Handle[]).map((name) => {
                 const [x, y] = at(HANDLE_AT[name]);
                 return <i key={name} data-testid={`handle-${name}`} title="Scale (Shift on a corner: keep the shape; Alt: from the transformation point)" onPointerDown={beginHandle(name)} onPointerMove={moveHandle} onPointerUp={onStageUp}
-                  style={{ ...square, left: snapSquare(x), top: snapSquare(y), pointerEvents: "auto", cursor: resizeCursorAt(degreesTo(x, y)) }} />;
+                  style={{ ...square, left: snapSquare(x), top: snapSquare(y), pointerEvents: transformTool === "scale" ? "none" : "auto", cursor: resizeCursorAt(degreesTo(x, y)) }} />;
               })}
 
               {(handleModel.single || (handleModel.groupKey && (handleModel.parts.length > 1 || transformTool || groupPivot?.key === handleModel.groupKey))) && <i data-testid="handle-pivot" title="Transformation point: drag to move where this part turns and scales from; double-click to put it back in the middle" onPointerDown={beginPivot} onPointerMove={moveHandle} onPointerUp={onStageUp} onDoubleClick={resetPivot}
