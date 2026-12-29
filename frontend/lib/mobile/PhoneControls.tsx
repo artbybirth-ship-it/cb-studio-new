@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { attachCanvasTouch } from "./canvasTouch";
 import { attachTimelineHandle } from "./timelineHandle";
+import PhoneScale from "./PhoneScale";
 import "./phone.css";
 
 type Shortcut = { code: string; key: string; ctrl?: boolean; shift?: boolean };
@@ -292,6 +293,7 @@ export default function PhoneControls() {
         {sidePanel === "character" ? <><CharacterIcon /><span>Character</span></> : <><LibraryIcon /><span>Library</span></>}
       </button>
       {libraryOpen && <div className="cb-phone-scrim cb-phone-library-scrim" onClick={() => setLibraryOpen(false)} />}
+      <PhoneScale />
     </>
   );
 }

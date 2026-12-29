@@ -21,7 +21,7 @@ const CORNERS = [
   ":is([data-testid='handle-nw'], [data-testid='handle-ne'], [data-testid='handle-se'], [data-testid='handle-sw'])",
 ].join(", ");
 /** Typing and panels over the canvas keep their own touches. */
-const NOT_CANVAS = "input, textarea, select, [contenteditable='true'], .cb-stage-text-editing, .cb-popover, [role='dialog'], [role='menu']";
+const NOT_CANVAS = "input, textarea, select, [contenteditable='true'], .cb-stage-text-editing, .cb-popover, [role='dialog'], [role='menu'], .cb-phone-scale";
 /** Tools whose press acts at once. */
 const ACTS_AT_ONCE = ".studio-stage-host:is(.color-pick-active, .cb-eraser-tool, .text-tool-active, .zoom-tool-active)";
 

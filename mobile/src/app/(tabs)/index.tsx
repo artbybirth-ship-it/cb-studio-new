@@ -1,6 +1,7 @@
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, Alert, FlatList, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ActionSheet } from '@/components/action-sheet';
 import { BusyOverlay } from '@/components/busy-overlay';
@@ -38,7 +39,8 @@ export default function ProjectsScreen() {
   const [renaming, setRenaming] = useState<ProjectSummary | null>(null);
 
   const { width: windowWidth } = useWindowDimensions();
-  const listWidth = Math.min(windowWidth, MaxContentWidth) - Spacing.four * 2;
+  const insets = useSafeAreaInsets();
+  const listWidth = Math.min(windowWidth, MaxContentWidth) - Spacing.four * 2 - insets.left - insets.right;
   const columns = Math.max(2, Math.floor((listWidth + GAP) / (MIN_CARD_WIDTH + GAP)));
   const cardWidth = Math.floor((listWidth - GAP * (columns - 1)) / columns);
 

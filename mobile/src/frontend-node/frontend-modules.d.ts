@@ -40,6 +40,7 @@ declare module '@frontend/lib/server/poseLibrary' {
   export function setPoseThumb(packageId: string, body: Record<string, unknown>, options: { customOnly: boolean }): Promise<unknown>;
   export function removePose(packageId: string, body: Record<string, unknown>): Promise<{ actionId: string; scenes: number; removed: boolean }>;
   export function forgetDrawnThumbs(packageId: string): Promise<void>;
+  export function setMasterThumb(packageId: string, body: Record<string, unknown>): Promise<unknown>;
 }
 
 declare module '@frontend/lib/server/memory' {
@@ -52,4 +53,5 @@ declare module '@frontend/lib/server/characterRig' {
   export function setRigCode(packageId: string, body: Record<string, unknown>): Promise<unknown>;
   export function setRigNames(packageId: string, body: Record<string, unknown>): Promise<unknown>;
   export function setRigFixes(packageId: string, body: Record<string, unknown>): Promise<unknown>;
+  export function setLibraryRemoved(packageId: string, body: Record<string, unknown>): Promise<unknown>;
 }

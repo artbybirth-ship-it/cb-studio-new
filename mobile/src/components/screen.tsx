@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import type { ReactNode } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ThemedText } from '@/components/themed-text';
@@ -31,12 +31,18 @@ export function Screen({
   action?: ReactNode;
   children: ReactNode;
 }) {
+  // A phone held sideways is short: the logo goes beside the title, leaving the height to the list.
+  const { height } = useWindowDimensions();
+  const short = height < 500;
   return (
     <ThemedView style={styles.container}>
-      <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
-        {showLogo && <Logo />}
+      <SafeAreaView style={[styles.safeArea, short && styles.safeAreaShort]} edges={['top', 'left', 'right']}>
+        {showLogo && !short && <Logo />}
         <View style={styles.titleRow}>
-          <ThemedText type="subtitle">{title}</ThemedText>
+          <View style={styles.titleGroup}>
+            {showLogo && short && <Logo />}
+            <ThemedText type="subtitle">{title}</ThemedText>
+          </View>
           {action}
         </View>
         {children}
@@ -71,6 +77,17 @@ const styles = StyleSheet.create({
     paddingTop: Spacing.three,
     paddingBottom: BottomTabInset + Spacing.three,
     gap: Spacing.four,
+  },
+  safeAreaShort: {
+    paddingTop: Spacing.two,
+    gap: Spacing.three,
+    // Android's tab bar is below the screen, not over it.
+    ...Platform.select({ android: { paddingBottom: Spacing.two } }),
+  },
+  titleGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.three,
   },
   logo: {
     // assets/images/logo.png is 600 × 223.

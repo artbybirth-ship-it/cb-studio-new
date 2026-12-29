@@ -25,9 +25,9 @@ import {
   withCharacterCategory,
   withUniqueActionIds,
 } from '@frontend/lib/server/localCharacterLibrary';
-import { setRigCode, setRigFixes, setRigNames } from '@frontend/lib/server/characterRig';
+import { setLibraryRemoved, setRigCode, setRigFixes, setRigNames } from '@frontend/lib/server/characterRig';
 import { FLA_TIMELINE_VERSION } from '@frontend/lib/server/flaTimeline';
-import { forgetDrawnThumbs, removePose, setPoseThumb } from '@frontend/lib/server/poseLibrary';
+import { forgetDrawnThumbs, removePose, setMasterThumb, setPoseThumb } from '@frontend/lib/server/poseLibrary';
 
 import { listCharacterPackages, localMediaRoot, updateCharacterPackage } from '@/frontend-node/localStore';
 import { listFullProjects } from '@/lib/project-store';
@@ -161,7 +161,7 @@ async function scenesUsing(assetUrl: string): Promise<number> {
   return count;
 }
 
-/** PATCH: My characters' recolour rules, a pose's library picture, Delete pose, or Auto rig (name code, part names, fixes). */
+/** PATCH: My characters' recolour rules, library pictures, Delete pose, items removed from the Library, or Auto rig (name code, part names, fixes). */
 export async function changeCharacterPackage(body: Record<string, unknown>): Promise<Answer> {
   try {
     const packageId = String(body.packageId || '');
@@ -172,6 +172,9 @@ export async function changeCharacterPackage(body: Record<string, unknown>): Pro
     if (pkg.scope !== 'custom') return fail(403, 'Only My characters can be changed in the library');
     // Character Pose editor: Delete pose from Library (dryRun: only how many scenes use it).
     if (body.removePose !== undefined) return ok(await removePoseCountingScenes(pkg, packageId, body));
+    // Change thumbnail on a character's card, and items taken out of a character's Library.
+    if (body.masterThumb !== undefined) return ok(await setMasterThumb(packageId, body));
+    if (body.libraryRemoved !== undefined) return ok(await setLibraryRemoved(packageId, body));
     if (body.rigFixes !== undefined) {
       const saved = await setRigFixes(packageId, body);
       await forgetDrawnThumbs(packageId); // the pictures the app drew show the old drawing
