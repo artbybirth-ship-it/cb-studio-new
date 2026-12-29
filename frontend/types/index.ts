@@ -372,6 +372,19 @@ export type EditorObject = {
   sourceAnimationClips?: SourceAnimationClip[];
   /** Where in its own animation the layer starts playing (ms): a piece split off by dragging
    *  frames to another layer keeps showing the animation those frames showed. */
+  /** A character's lip sync (lib/lipsync/mouth.ts): its mouth drawings by sound, and the mouth track. */
+  lipSync?: import("@/lib/lipsync/mouth").LipSync;
+  /** A sound (lib/audio/sound.ts): milliseconds of the file skipped at its start; Animate's Sync (none: Stream), Effect and
+   *  Repeat (times; 0: loop); and the custom envelope's points [file ms, left 0…1, right 0…1]. */
+  audioInMs?: number;
+  /** What is said in the sound, for Auto Lip Sync. */
+  audioScript?: string;
+  /** The character (object id) that speaks this sound, for Auto Lip Sync of all sounds. */
+  audioSpeaker?: string;
+  audioSync?: "stream" | "event" | "start" | "stop";
+  audioEffect?: "none" | "left" | "right" | "left-to-right" | "right-to-left" | "fade-in" | "fade-out" | "custom";
+  audioRepeat?: number;
+  audioEnvelope?: Array<[number, number, number]>;
   sourceOffsetMs?: number;
   /** Swap's "Without Animation": the pose holds the drawing it starts on (where sourceOffsetMs puts it) and does not play. */
   sourceStill?: boolean;

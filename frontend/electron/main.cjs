@@ -10,6 +10,9 @@ const { createUpdater } = require("./updater.cjs");
 // Checks (tools/desktop): a separate data folder, so a test copy of the app never touches the user's own projects.
 if (process.env.CB_USER_DATA) app.setPath("userData", process.env.CB_USER_DATA);
 
+// Shared memory for the editor page: Auto Lip Sync then listens on several cores (public/vendor/lipsync/worker.mjs).
+app.commandLine.appendSwitch("enable-features", "SharedArrayBuffer");
+
 let mainWindow = null;
 let updater = null;
 let packagedUiPromise = null;

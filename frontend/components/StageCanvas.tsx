@@ -173,6 +173,8 @@ type Props = {
   onAutoRig?: (id: string) => void;
   /** Swap (Swap.svg): the round button beside a picked character's box opens the Swap panel for it (another pose, another character). */
   onSwapCharacter?: (id: string) => void;
+  /** The blue "L" under it: the Lip Sync window for the picked character. */
+  onLipSync?: (id: string) => void;
   /** Inside the selected character with no part selected (Illustrator's isolation mode). */
   characterIsolated?: boolean;
   /** Shift+click a part inside a character: add it to the selection or take it out. */
@@ -408,7 +410,7 @@ export type CharacterPartsAccess = {
   cbPartSymbolName?: (key: string) => string;
 };
 
-export default function StageCanvas({ data, width, height, selectedObjectId, selectedObjectIds, onSelectionChange, onMoveMany, onDuplicateMoved, onCopyDrawings, toolMode = "transform", penMode = null, penStyle = { strokeColor: "#000000", strokeWidth: 1 }, penShape, onPenMode, onPenCreate, onPenEdit, onRectCorners, directSelect = false, editingText = null, onCreateText, onExpand, onDrawnRig, onEditText, onTextInput, onTextEditEnd, textSizeRef, transparencyGrid = false, clipToStage = false, isPlaying, playhead, onSelect, onMove, onTransform, onTransformMany, enteredObjectGroup = null, onEnterObjectGroup, onObjectGroupStepOut, onSetGroupPivot, activeCharacterPart = null, onMoveCharacterPart, onTransformCharacterPart: onTransformCharacterPartProp, onSetCharacterPartPivot, onActiveCharacterPart, onCharacterPartDoubleClick, characterPartEntered = false, frameAccessRef, engineFitRef, colourFrameAccessRef, partsAccessRef, rotateTool = false, transformPointTool = null, scaleLinked = true, onTransformPointDialog, onCutPath, onCutMiss, onErase = null, transformAccessRef, viewCenterRef, layerGeometryRef, blockDoubleClick = false, symbolView = null, onSymbolDoubleClick, onSymbolDragStart, onSymbolBoxSelect, canEnterSymbol, onSymbolHandleStart, onSymbolDeselect, onSymbolContext, onSymbolPivotReset, symbolBox, onEnterSymbol, characterIsolated = false, onDistributeParts, onAutoRig, onSwapCharacter, onTogglePartSelection, onPartsInBox, onIsolationEmptyClick, onIsolationStepOut, onTransformCharacterParts, selectionBox: boxTool = true, colorPickActive = false, colorPickCursor = "pick", onColorPick, onCharacterPartsReady, renderMode = false, renderSeekRevision = 0, zoom = 1, onZoomChange, onFitScaleChange, viewResetRevision = 0, viewStorageKey, viewApiRef, onionSkin = null, posePainter = null, engineRedrawRef, playClock, engineCoversRef, sceneSeconds }: Props) {
+export default function StageCanvas({ data, width, height, selectedObjectId, selectedObjectIds, onSelectionChange, onMoveMany, onDuplicateMoved, onCopyDrawings, toolMode = "transform", penMode = null, penStyle = { strokeColor: "#000000", strokeWidth: 1 }, penShape, onPenMode, onPenCreate, onPenEdit, onRectCorners, directSelect = false, editingText = null, onCreateText, onExpand, onDrawnRig, onEditText, onTextInput, onTextEditEnd, textSizeRef, transparencyGrid = false, clipToStage = false, isPlaying, playhead, onSelect, onMove, onTransform, onTransformMany, enteredObjectGroup = null, onEnterObjectGroup, onObjectGroupStepOut, onSetGroupPivot, activeCharacterPart = null, onMoveCharacterPart, onTransformCharacterPart: onTransformCharacterPartProp, onSetCharacterPartPivot, onActiveCharacterPart, onCharacterPartDoubleClick, characterPartEntered = false, frameAccessRef, engineFitRef, colourFrameAccessRef, partsAccessRef, rotateTool = false, transformPointTool = null, scaleLinked = true, onTransformPointDialog, onCutPath, onCutMiss, onErase = null, transformAccessRef, viewCenterRef, layerGeometryRef, blockDoubleClick = false, symbolView = null, onSymbolDoubleClick, onSymbolDragStart, onSymbolBoxSelect, canEnterSymbol, onSymbolHandleStart, onSymbolDeselect, onSymbolContext, onSymbolPivotReset, symbolBox, onEnterSymbol, characterIsolated = false, onDistributeParts, onAutoRig, onSwapCharacter, onLipSync, onTogglePartSelection, onPartsInBox, onIsolationEmptyClick, onIsolationStepOut, onTransformCharacterParts, selectionBox: boxTool = true, colorPickActive = false, colorPickCursor = "pick", onColorPick, onCharacterPartsReady, renderMode = false, renderSeekRevision = 0, zoom = 1, onZoomChange, onFitScaleChange, viewResetRevision = 0, viewStorageKey, viewApiRef, onionSkin = null, posePainter = null, engineRedrawRef, playClock, engineCoversRef, sceneSeconds }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const frameRefs = useRef<Map<string, HTMLIFrameElement>>(new Map());
   // Characters drawn natively (those with edits from the native editor): the canvas that stands in for the player's, and whether it is showing yet.
@@ -447,6 +449,8 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
   playheadNowRef.current = { seconds: playhead, playing: Boolean(isPlaying) };
   /** The artwork's box (source px) measured from the engine's drawing, per character; kept while playing. */
   const engineBoundsRef = useRef(new Map<string, { key: string; bounds: VisualBounds | null }>());
+  /** faceSpot()'s last answer by character, kept while playing. */
+  const faceSpots = useRef(new Map<string, { left: number; top: number }>());
   const nativeHandles = useRef(new Map<string, NativeCharacter>());
   const onNativeHandle = useCallback((id: string, handle: NativeCharacter | null) => { if (handle) nativeHandles.current.set(id, handle); else nativeHandles.current.delete(id); }, []);
   // Each natively drawn character's way to be told which part of its box is on screen (NativeCharacterCanvas onViewApi), and the part last told
@@ -4149,6 +4153,20 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     return null;
   };
 
+  /** Where a picked character's Lip Sync icon goes, in per cent of its selection box: beside the face, left of it (outside the box when that is close by). */
+  const faceSpot = (object: EditorObject) => {
+    const engine = engineRef.current, entry = engine?.drawn.has(object.id) ? engine.prepared.characters.get(object.id) : undefined;
+    const box = getWholeCharacterGroupBoxStyle(object), [x0, y0, w, h] = [box.left, box.top, box.width, box.height].map((one) => parseFloat(one) / 100);
+    const kept = faceSpots.current.get(object.id);
+    if (playheadNowRef.current.playing && kept) return kept;
+    const face = entry?.handle.face(resolveSourceSeekMs(object, playheadNowRef.current.seconds), entry.fit);
+    // The room between the box's edge and the face, on screen.
+    const gap = face ? (face.x - x0) * Math.max(1, Number(object.sourceWidth || 1920)) * Math.max(0.02, Number(resolveObjectTransformAtTime(object, playhead).scale || 1)) * effectiveScale : 0;
+    const spot = face ? { left: gap < 64 ? 0 : ((face.x - x0) / w) * 100, top: Math.max(0, Math.min(100, ((face.y - y0) / h) * 100)) } : { left: 0, top: 18 };
+    faceSpots.current.set(object.id, spot);
+    return spot;
+  };
+
   const getWholeCharacterGroupBoxStyle = (object: EditorObject) => {
     const sourceWidth = Math.max(1, Number(object.sourceWidth || 1920));
     const sourceHeight = Math.max(1, Number(object.sourceHeight || 1920));
@@ -4424,9 +4442,14 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     const insetStyle = geometryInset != null && object.type !== "character" ? { inset: `${geometryInset - hair / 2 / zoomY}px ${geometryInset - hair / 2 / zoomX}px` } : {};
     // Several selected: a drawn path shows only its blue trace inside the one selection box (Illustrator), no box of its own.
     if (selectedIds.length > 1 && object.type === "drawing") return null;
-    // Swap: one picked character, beside its box's right edge.
-    const swapButton = onSwapCharacter && object.type === "character" && selectedIds.length === 1 && !object.locked
-      ? <SwapIcon className="cb-swap-on-box" onClick={() => onSwapCharacter(object.id)} /> : null;
+    // One picked character: Swap beside its box's right edge, Lip Sync on the other side, by the face.
+    const face = onLipSync && object.type === "character" && selectedIds.length === 1 && !object.locked ? faceSpot(object) : null;
+    // A flipped character's box is mirrored, icons and all: their letters are turned back to read right.
+    const turned = object.flipX ? " cb-letter-back" : "";
+    const swapButton = object.type === "character" && selectedIds.length === 1 && !object.locked ? <>
+      {onSwapCharacter && <SwapIcon className={`cb-swap-on-box${turned}`} onClick={() => onSwapCharacter(object.id)} />}
+      {onLipSync && face && <SwapIcon letter="L" className={`cb-swap-on-box cb-lip-on-box${turned}`} style={{ left: `${face.left}%`, top: `${face.top}%` }} title="Lip Sync: match the mouth drawings to sounds and place them on the timeline" onClick={() => onLipSync(object.id)} />}
+    </> : null;
     if (!pivotOnly && ((toolMode !== "transform" && toolMode !== "scale") || selectedIds.length > 1)) {
       // Selection tool (V) / multi-selection: Animate's thin blue box hugging the artwork.
       return (

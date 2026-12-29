@@ -52,19 +52,20 @@ const savedAnimation = () => { try { return window.localStorage.getItem(ANIMATIO
 const saveAnimation = (on: boolean) => { try { window.localStorage.setItem(ANIMATION_KEY, on ? "1" : "0"); } catch { /* not remembered */ } };
 
 /** The round Swap button (the SVG's "S" with two turning arrows). */
-export function SwapIcon({ onClick, style, className = "", title = "Swap: put another head, hand… (or pose) in its place" }: { onClick: () => void; style?: React.CSSProperties; className?: string; title?: string }) {
+export function SwapIcon({ onClick, style, className = "", title = "Swap: put another head, hand… (or pose) in its place", letter = "S" }: { onClick: () => void; style?: React.CSSProperties; className?: string; title?: string; /** "L": the blue Lip Sync one. */ letter?: "S" | "L" }) {
   return (
-    <button type="button" className={`cb-swap-button ${className}`} style={style} title={title} aria-label="Swap"
+    <button type="button" className={`cb-swap-button ${className}`} style={style} title={title} aria-label={letter === "L" ? "Lip Sync" : "Swap"}
       onPointerDown={(event) => { event.stopPropagation(); event.preventDefault(); }} onMouseDown={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
       onClick={(event) => { event.stopPropagation(); onClick(); }}>
       <svg viewBox="781 54.6 29 23.2" aria-hidden="true">
-        <circle cx="795.56" cy="66.19" r="6.45" fill="#535353" />
+        <circle cx="795.56" cy="66.19" r="6.45" fill={letter === "L" ? "#0567df" : "#535353"} />
         <path d="M784.71,67.51c-.05-.43-.08-.88-.08-1.32,0-6.03,4.91-10.93,10.93-10.93,2.72,0,5.32,1,7.33,2.82l-.43.47c-1.9-1.71-4.34-2.65-6.9-2.65-5.67,0-10.29,4.62-10.29,10.29,0,.42.03.84.08,1.25L784.71,67.51Z" />
         <polygon points="781.87 67.48 786.56 71.81 787.97 65.58 781.87 67.48" />
         <path d="M795.56,77.12c-2.71,0-5.31-1-7.32-2.81l.43-.48c1.89,1.71,4.34,2.65,6.89,2.65,5.68,0,10.3-4.61,10.3-10.29,0-.41-.03-.83-.08-1.24l.64-.08c.05.44.08.88.08,1.32C806.5,72.22,801.59,77.12,795.56,77.12Z" />
         <polygon points="809.25 64.91 804.57 60.58 803.16 66.8 809.25 64.91" />
-        <path fill="#fff" d="M793.91,67.57c.19.83.75,1.29,1.75,1.29,1.11,0,1.54-.53,1.54-1.2s-.32-1.11-1.69-1.44c-1.44-.36-2.01-.84-2.01-1.76s.66-1.69,2.08-1.69,2.1.88,2.18,1.69h-.68c-.13-.64-.54-1.13-1.53-1.13-.87,0-1.35.4-1.35,1.08s.4.92,1.57,1.21c1.83.45,2.13,1.18,2.13,1.98,0,1-.73,1.82-2.27,1.82-1.63,0-2.27-.92-2.4-1.85H793.91Z" />
+        {letter === "L" ? <path fill="#fff" d="M793.85,62.95H794.65V68.7H797.75V69.4H793.85Z" />
+          : <path fill="#fff" d="M793.91,67.57c.19.83.75,1.29,1.75,1.29,1.11,0,1.54-.53,1.54-1.2s-.32-1.11-1.69-1.44c-1.44-.36-2.01-.84-2.01-1.76s.66-1.69,2.08-1.69,2.1.88,2.18,1.69h-.68c-.13-.64-.54-1.13-1.53-1.13-.87,0-1.35.4-1.35,1.08s.4.92,1.57,1.21c1.83.45,2.13,1.18,2.13,1.98,0,1-.73,1.82-2.27,1.82-1.63,0-2.27-.92-2.4-1.85H793.91Z" />}
       </svg>
     </button>
   );

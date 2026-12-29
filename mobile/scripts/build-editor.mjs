@@ -42,6 +42,8 @@ for (const name of readdirSync(frontend)) {
   if (SKIP.has(name)) continue;
   cpSync(path.join(frontend, name), path.join(copy, name), { recursive: true });
 }
+// Auto Lip Sync needs the desktop app's server: its 18 MB are not carried by the phone.
+rmSync(path.join(copy, 'public', 'vendor', 'lipsync'), { recursive: true, force: true });
 
 const lockHash = sha256(readFileSync(path.join(copy, 'package-lock.json')));
 const lockStamp = path.join(work, '.package-lock.sha256');

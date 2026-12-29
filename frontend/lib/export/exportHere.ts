@@ -18,6 +18,8 @@ import type { FromWorker, ToWorker } from "../scene/frameWorker";
 import { Mp4Writer } from "./mp4";
 import { ColourCount, GifWriter } from "./gif";
 import type { EditorData, Scene } from "@/types";
+import { loadSound, playPieces, soundLength } from "@/lib/audio/player";
+import { soundPlan } from "@/lib/audio/sound";
 
 export type HereFormat = "mp4" | "gif" | "jpeg" | "png";
 export type HereResolution = "hd" | "fullhd" | "4k";
@@ -158,35 +160,17 @@ function frameTimes(duration: number, fps: number, drawFps = fps) {
   });
 }
 
-/** The scene's sound, as the server mixes it: each sound from its start time, at most to the scene's end (or its own set length). */
+/** The scenes' sound, one after the other, by the rule the player and the server use (lib/audio/sound.ts). */
 async function mixSound(scenes: Scene[], total: number, onProgress: (fraction: number) => void): Promise<AudioBuffer> {
   const rate = 48000;
   const length = Math.max(1, Math.ceil(total * rate));
   const context = new OfflineAudioContext(2, length, rate);
   let offset = 0;
-  const decoded = new Map<string, Promise<AudioBuffer | null>>();
   for (const scene of scenes) {
     const duration = Math.max(0.1, Number(scene.duration_seconds) || 0.1);
-    for (const o of scene.editor_data?.objects || []) {
-      if (o.type !== "audio" || !o.assetUrl) continue;
-      let buffer = decoded.get(o.assetUrl);
-      if (!buffer) {
-        buffer = fetch(o.assetUrl).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status))))).then((bytes) => context.decodeAudioData(bytes)).catch(() => null);
-        decoded.set(o.assetUrl, buffer);
-      }
-      const audio = await buffer;
-      if (!audio) continue;
-      const start = Math.max(0, Number(o.startTime) || 0);
-      const volume = Math.max(0, Math.min(4, o.volume == null ? 1 : Number(o.volume)));
-      let clip = Math.max(0.05, duration - start);
-      if (o.actionDurationMs) clip = Math.min(clip, Math.max(0.05, Number(o.actionDurationMs) / 1000));
-      const source = context.createBufferSource();
-      source.buffer = audio;
-      const gain = context.createGain();
-      gain.gain.value = volume;
-      source.connect(gain).connect(context.destination);
-      source.start(offset + start, 0, clip);
-    }
+    const objects = scene.editor_data?.objects || [];
+    await Promise.all(objects.filter((o) => o.type === "audio" && o.assetUrl).map((o) => loadSound(o.assetUrl!)));
+    playPieces(context, soundPlan(objects, duration, soundLength), 0, offset);
     offset += duration;
   }
   onProgress(0.5);

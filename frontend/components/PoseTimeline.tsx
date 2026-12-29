@@ -10,6 +10,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 // The panel counts time in the scene's frames: one of them is one frame of the pose.
 import { sceneFps as FPS } from "@/lib/frameRate";
+import { usePoseSound } from "./PoseSound";
 import Timeline, { EaseControl, selectionLayerIds, type FrameOp, type FrameSelection, type PoseActions, type PoseSpan, type TimelineLayer } from "./Timeline";
 import { PoseLibraryPictures, ValueField, type FlaFrame, type FlaLayer, type PoseTimelineProps } from "./poseTimelineParts";
 import { useTimelineHead } from "./TimelineHead";
@@ -332,9 +333,13 @@ function PoseTimelineView(props: Props) {
     </>
   );
 
+  // The scene's sounds, at the pose's own level only (a symbol inside it counts other frames).
+  const soundRows = usePoseSound({ show: (crumbs?.length || 0) <= 3, playing, frame, frames: symbol.frames, fps: FPS });
+
   return (
     <>
       <Timeline
+        soundRows={soundRows}
         scenes={[]} activeId="" onSelect={() => {}} onAdd={() => {}}
         layers={bottomFirst}
         selectedObjectId={layerSel != null ? idOf(layerSel) : null}

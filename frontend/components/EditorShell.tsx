@@ -39,6 +39,12 @@ import { buildProjectFile, formatEditedAgo, openProjectFileAsNew, saveMissingNot
 import { setBeforeLeave } from "@/lib/desktopFiles";
 import type { FlaSymbol } from "./poseTimelineParts";
 import PoseTimeline from "./PoseTimeline";
+import SoundPanel from "./SoundPanel";
+import LipSyncPanel from "./LipSyncPanel";
+import { moveKey } from "@/lib/lipsync/mouth";
+import { PoseSoundContext } from "./PoseSound";
+import { loadSound, onSoundLoaded, playPieces, soundLength } from "@/lib/audio/player";
+import { soundPlan, splitSound, syncOf } from "@/lib/audio/sound";
 import Timeline, { selectionLayerIds, type FrameAction, type FrameSelection, type LayerDropTarget } from "./Timeline";
 import { headSpan, useTimelineHead } from "./TimelineHead";
 import { stagePressedLast } from "@/lib/pressFocus";
@@ -900,7 +906,6 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const lastRectSize = useRef({ width: 100, height: 100 });
   const activeToolRef = useRef(activeTool);
   activeToolRef.current = activeTool;
-  const audioPlayersRef = useRef<Map<string, HTMLAudioElement>>(new Map());
   const voiceUploadRef = useRef<HTMLInputElement>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [renderFormat, setRenderFormat] = useState<ExportFormat>("mp4");
@@ -1137,43 +1142,54 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   }, [selected]);
   const audioLayers = useMemo(() => (draft?.objects || []).filter((item) => item.type === "audio" && item.assetUrl), [draft]);
 
-  useEffect(() => {
-    const players = new Map<string, HTMLAudioElement>();
-    for (const layer of audioLayers) {
-      if (!layer.assetUrl) continue;
-      const audio = new Audio(layer.assetUrl);
-      audio.preload = "auto";
-      audio.volume = Math.max(0, Math.min(1, layer.volume ?? 1));
-      players.set(layer.id, audio);
-    }
-    audioPlayersRef.current.forEach((audio) => audio.pause());
-    audioPlayersRef.current = players;
-    return () => players.forEach((audio) => audio.pause());
-  }, [audioLayers]);
+  // Sound (lib/audio): while playing, the scene's pieces run on a Web Audio clock from the playhead; while not, moving
+  // the playhead sounds the Stream sounds under it (scrubbing).
+  const soundRef = useRef<{ context: AudioContext | null; sources: AudioBufferSourceNode[]; from: number | null; since: number }>({ context: null, sources: [], from: null, since: 0 });
+  const [soundsLoaded, setSoundsLoaded] = useState(0);
+  useEffect(() => onSoundLoaded(() => setSoundsLoaded((count) => count + 1)), []);
+  useEffect(() => { audioLayers.forEach((layer) => void loadSound(layer.assetUrl!)); }, [audioLayers]);
+  const stopSounds = useCallback(() => {
+    const sound = soundRef.current;
+    sound.sources.forEach((source) => { try { source.stop(); } catch { /* already over */ } });
+    sound.sources = [];
+    sound.from = null;
+  }, []);
+  const soundContext = useCallback(() => {
+    const sound = soundRef.current;
+    if (!sound.context) sound.context = new AudioContext();
+    if (sound.context.state === "suspended") void sound.context.resume().catch(() => undefined);
+    return sound.context;
+  }, []);
+  useEffect(() => () => { stopSounds(); void soundRef.current.context?.close(); soundRef.current.context = null; }, [stopSounds]);
 
   // The sound follows the playhead, or the clock while playing on it.
   const syncAudioRef = useRef<(at: number) => void>(() => undefined);
   syncAudioRef.current = (at: number) => {
-    for (const layer of audioLayers) {
-      const audio = audioPlayersRef.current.get(layer.id);
-      if (!audio) continue;
-      const start = Math.max(0, layer.startTime ?? 0);
-      const clipDuration = (layer.actionDurationMs || duration * 1000) / 1000;
-      const shouldPlay = isPlaying && at >= start && at < Math.min(duration, start + clipDuration);
-      if (shouldPlay) {
-        const target = Math.max(0, at - start);
-        if (audio.paused) {
-          try { audio.currentTime = target; } catch { /* metadata pending */ }
-          void audio.play().catch(() => undefined);
-        } else if (Math.abs(audio.currentTime - target) > 0.3) {
-          // The playhead jumped (loop playback restart or a seek while playing): follow it.
-          try { audio.currentTime = target; } catch { /* metadata pending */ }
-        }
-      } else if (!audio.paused) audio.pause();
-    }
+    const sound = soundRef.current;
+    if (!isPlaying || !audioLayers.length || at >= duration) { if (sound.from !== null) stopSounds(); return; }
+    // Started already and still in step (a jump — a loop, a seek — starts it again from there).
+    if (sound.from !== null && Math.abs(sound.from + (performance.now() - sound.since) / 1000 - at) < 0.25) return;
+    stopSounds();
+    const context = soundContext();
+    sound.sources = playPieces(context, soundPlan(audioLayers, duration, soundLength), at, context.currentTime + 0.02);
+    sound.from = at;
+    sound.since = performance.now();
   };
-  useEffect(() => { syncAudioRef.current(playClock.live() ? playClock.get() : playhead); }, [audioLayers, duration, isPlaying, playhead, playClock]);
+  // A changed sound (or one just read) is heard at once.
+  useEffect(() => { stopSounds(); }, [audioLayers, duration, soundsLoaded, stopSounds]);
+  useEffect(() => { syncAudioRef.current(playClock.live() ? playClock.get() : playhead); }, [audioLayers, duration, soundsLoaded, isPlaying, playhead, playClock]);
   useEffect(() => playClock.subscribe((at) => { if (playClock.live()) syncAudioRef.current(at); }), [playClock]);
+  const scrubbedRef = useRef({ at: playhead, playing: false });
+  useEffect(() => {
+    const before = scrubbedRef.current;
+    scrubbedRef.current = { at: playhead, playing: isPlaying };
+    if (isPlaying || before.playing || before.at === playhead) return;
+    stopSounds();
+    const streams = audioLayers.filter((layer) => ["stream", "stop"].includes(syncOf(layer)));
+    if (!streams.length) return;
+    const context = soundContext();
+    soundRef.current.sources = playPieces(context, soundPlan(streams, duration, soundLength), playhead, context.currentTime, 2 / TIMELINE_FPS);
+  }, [playhead, isPlaying, audioLayers, duration, soundContext, stopSounds]);
 
   // A drag on a number box (lib/scrub) changes the draft many times; only its first change is
   // recorded, so one Cmd+Z undoes the whole drag.
@@ -8493,9 +8509,23 @@ export default function EditorShell({ projectId }: { projectId: string }) {
           if (delta && item.keyframes?.length) item.keyframes = item.keyframes.map((frame) => ({ ...frame, time: Math.max(0, frame.time + delta) }));
           if (delta && item.manualMotionRange) item.manualMotionRange = { ...item.manualMotionRange, start: item.manualMotionRange.start + delta, end: item.manualMotionRange.end + delta };
         }
-        item.startTime = nextStart;
+        let start = nextStart, length = patch.actionDurationMs;
+        if (item.type === "audio" && typeof length === "number") {
+          const was = Math.max(0, Number(item.startTime || 0));
+          const skipped = (Number(item.audioInMs) || 0) + (start - was) * 1000;
+          // Nothing before the file's start: the start stops there.
+          if (skipped < 0) { start -= skipped / 1000; length += skipped; }
+          item.audioInMs = Math.max(0, skipped);
+          patch = { startTime: start, actionDurationMs: length };
+        }
+        item.startTime = start;
       }
-      if (typeof patch.actionDurationMs === "number") item.actionDurationMs = Math.max(1000 / TIMELINE_FPS, patch.actionDurationMs);
+      if (typeof patch.actionDurationMs === "number") {
+        let length = patch.actionDurationMs;
+        const file = item.type === "audio" && item.assetUrl ? soundLength(item.assetUrl) : 0;
+        if (file && syncOf(item) === "stream" && (item.audioRepeat ?? 1) === 1) length = Math.min(length, file * 1000 - (Number(item.audioInMs) || 0));
+        item.actionDurationMs = Math.max(1000 / TIMELINE_FPS, length);
+      }
     };
     if (clipDraggingRef.current && dragHistoryRef.current) {
       setDirty(true);
@@ -8937,6 +8967,49 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     mutate((data) => data.objects.forEach((item) => { if (member(item) && item.type === "character") item.loopMode = next; }));
   };
   // Moving the row moves every object; trimming its start or end trims (or extends) the objects at that edge.
+  /** Split Audio at a frame: the sound under it becomes two, the second on a layer of its own just above. */
+  const splitAudioAt = (rowId: string, frame: number) => {
+    const time = frame / TIMELINE_FPS;
+    const id = `audio-${Date.now()}`;
+    for (const item of rowMembers(rowId)) {
+      if (item.type !== "audio" || item.locked) continue;
+      const halves = splitSound(item, time, duration, soundLength(item.assetUrl || ""), id);
+      if (!halves) continue;
+      const [first, second] = halves;
+      delete second.layer;
+      delete second.layerName;
+      mutate((data) => {
+        const index = data.objects.findIndex((object) => object.id === item.id);
+        if (index >= 0) data.objects.splice(index, 1, first, second);
+      });
+      selectObject(second.id);
+      return;
+    }
+    showNotice("Put the playhead inside a Stream sound that plays once, then Split Audio.");
+  };
+
+  /** The character whose Lip Sync panel is open (it shows while that character is the one selected). */
+  // The floating Sound and Lip Sync windows: the sound / character each is open for. An open window follows the selection.
+  const [lipSyncFor, setLipSyncFor] = useState<string | null>(null);
+  const [soundFor, setSoundFor] = useState<string | null>(null);
+  useEffect(() => {
+    if (selected?.type === "audio") setSoundFor((open) => open && selected.id);
+    if (selected?.type === "character") setLipSyncFor((open) => open && selected.id);
+  }, [selected?.id, selected?.type]);
+  const patchObject = (id: string, patch: Partial<EditorObject>) => mutate((data) => {
+    const item = data.objects.find((object) => object.id === id);
+    if (item) Object.assign(item, patch);
+  });
+  const patchObjects = (patches: Record<string, Partial<EditorObject>>) => mutate((data) => {
+    for (const item of data.objects) if (patches[item.id]) Object.assign(item, patches[item.id]);
+  });
+  const moveMouthKey = (rowId: string, fromMs: number, toMs: number) => {
+    mutate((data) => {
+      const item = data.objects.find((object) => object.id === rowId) || rowMembersOf(data.objects, rowId).find((object) => object.lipSync);
+      if (item?.lipSync) item.lipSync = { ...item.lipSync, keys: moveKey(item.lipSync.keys, fromMs, toMs) };
+    });
+  };
+
   const updateRowTiming = (key: string, patch: { startTime?: number; actionDurationMs?: number }) => {
     if (!isCombinedRow(key)) { updateLayerTiming(key, patch); return; }
     const members = rowMembers(key);
@@ -9050,6 +9123,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const rowFrameAction = (action: FrameAction, keys: string | string[], from: number, to: number) => {
     const list = Array.isArray(keys) ? keys : [keys];
     // A group's row: its keyframes and tweens are the group's own motion.
+    if (action === "split-audio") { list.forEach((key) => splitAudioAt(key, from)); return; }
     const motionAction = action === "keyframe" || action === "clear-keyframe" || action === "tween" || action === "remove-tween";
     if (motionAction) list.filter(isGroupRow).forEach((key) => groupFrameAction(groupOfRow(key), action, from, to));
     const rest = motionAction ? list.filter((key) => !isGroupRow(key)) : list;
@@ -9167,7 +9241,24 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     return <div className="cb-loading"><div className="cb-logo-mark">CB</div><strong>Loading CB Studio</strong><span>{loadError}</span></div>;
   }
 
+  const soundWindow = soundFor ? draft.objects.find((item) => item.id === soundFor && item.type === "audio") : null;
+  // Lip sync shows on the scene, not inside a pose: its window waits until the pose is left.
+  const lipWindow = lipSyncFor && !symbolView ? draft.objects.find((item) => item.id === lipSyncFor && item.type === "character") : null;
+  const lipCharacters = draft.objects.filter((item) => item.type === "character" && !item.hidden);
+  /** The header's Lip Sync button: for the picked character, else the scene's only one. */
+  const openLipSync = () => {
+    const picked = lipCharacters.filter((item) => selectedObjectIds.includes(item.id));
+    const one = picked.length === 1 ? picked[0] : lipCharacters.length === 1 ? lipCharacters[0] : null;
+    if (!one) { showNotice("Click the character you want to lip sync, then click Lip Sync."); return; }
+    if (selectedObjectId !== one.id) selectObject(one.id);
+    setLipSyncFor(one.id);
+  };
+  // The sounds a character's open pose shows and plays (components/PoseSound).
+  const poseCharacter = symbolView ? draft.objects.find((item) => item.id === symbolView.objectId) : null;
+  const poseSound = poseCharacter ? { sounds: audioLayers, duration, character: poseCharacter, playhead, open: setSoundFor } : null;
+
   return (
+    <PoseSoundContext.Provider value={poseSound}>
     <main className="cb-editor-shell">
       <input ref={importInputRef} type="file" accept="image/*,audio/*" hidden onChange={(event) => {
         const file = event.currentTarget.files?.[0];
@@ -9183,6 +9274,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         <button type="button" className="cb-global-home cb-editor-home-button" onClick={() => router.push("/dashboard")} aria-label="Home" title="Home">
           <img src="/opening-screen/home-button.svg" alt="" />
         </button>
+        {!symbolView && !rigShowing && lipCharacters.length > 0 && (
+          <button type="button" className="cb-lip-open" onClick={openLipSync} title="Match the mouth drawings to sounds and place them on the timeline">Lip Sync</button>
+        )}
         <div className="cb-opening-logo"><img src="/opening-screen/cb-studio-logo.svg" alt="Character Bazaar Studio" /></div>
         <div className="cb-top-actions">
           <HeaderUserIcon />
@@ -9737,6 +9831,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               onDistributeParts={(mode) => void distributeRef.current(mode)}
               onAutoRig={startRig}
               onSwapCharacter={rigShowing ? undefined : openSceneSwap}
+              onLipSync={rigShowing || symbolView ? undefined : setLipSyncFor}
               colorPickActive={sceneColourTool || Boolean(frPicking) || boxPicking}
               colorPickCursor={frPicking || boxPicking ? "pick" : activeTool === "eyedropper" ? dropperCursor : activeTool === "bucket" ? "bucket" : toneDarkNow ? "darken" : "lighten"}
               onColorPick={handleStageColorPress}
@@ -9921,6 +10016,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             playClock={playClock}
             onAddKeyframe={(id, time) => addOrUpdateCharacterKeyframe(id, time)}
             onImportAudio={() => voiceUploadRef.current?.click()}
+            onMoveMouth={moveMouthKey}
             onCreateMotion={(id) => createMotion(id)}
             onReorderLayers={reorderLayers}
             onMoveFramesToLayer={moveFramesToLayer}
@@ -9934,6 +10030,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             onSelectFrames={selectFrames}
             onFrameAction={rowFrameAction}
             onMoveKeyframe={moveRowKeyframe}
+            onOpenSound={setSoundFor}
             onSetTweenEase={setRowTweenEase}
             onAddLayer={addLayer}
             onToggleLayerHidden={(id) => toggleRowFlag(id, "hidden")}
@@ -10022,5 +10119,36 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         />
       )}
     </main>
+    {soundWindow && (
+      <SoundPanel
+        key={soundWindow.id}
+        sound={soundWindow}
+        fps={TIMELINE_FPS}
+        duration={duration}
+        playhead={symbolView ? -1 : playhead} // inside a pose the playhead is the pose's: nothing to split at
+        onPatch={(patch) => patchObject(soundWindow.id, patch)}
+        onSplit={() => splitAudioAt(soundWindow.id, Math.round(playhead * TIMELINE_FPS))}
+        onDelete={() => deleteLayer(soundWindow.id)}
+        onClose={() => setSoundFor(null)}
+      />
+    )}
+    {lipWindow && (
+      <LipSyncPanel
+        key={lipWindow.id}
+        character={lipWindow}
+        fps={TIMELINE_FPS}
+        playhead={playhead}
+        duration={duration}
+        sounds={audioLayers}
+        characters={lipCharacters.filter((item, i) => lipCharacters.findIndex((other) => layerKeyOf(other) === layerKeyOf(item)) === i)}
+        rowOf={(id) => { const item = draft.objects.find((one) => one.id === id); return item ? layerMembers(draft.objects, layerKeyOf(item)).filter((one) => one.type === "character" && (one.id === id || one.characterId === item.characterId)) : []; }}
+        onScript={(id, audioScript) => patchObject(id, { audioScript })}
+        onPatchMany={patchObjects}
+        onPatch={(patch) => patchObject(lipWindow.id, patch)}
+        onSeek={(seconds) => { setPlaying(false); setPlayhead(Math.max(0, Math.min(duration, seconds))); }}
+        onClose={() => setLipSyncFor(null)}
+      />
+    )}
+    </PoseSoundContext.Provider>
   );
 }

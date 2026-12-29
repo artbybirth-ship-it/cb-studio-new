@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import json
 import math
 import os
 import shutil
@@ -18,6 +19,7 @@ from django.utils import timezone
 from playwright.async_api import async_playwright
 
 from .models import RenderJob
+from .sound import piece_filter, sound_plan
 
 
 def _run(cmd: list[str]):
@@ -336,45 +338,42 @@ def _encode_still(frame: Path, output: Path, width: int, height: int, fmt: str):
     _run(["ffmpeg", "-y", "-i", str(frame), "-vf", video_filter, "-frames:v", "1", *quality, str(output)])
 
 
+def _sound_info(source: Path) -> tuple[float, int]:
+    """A sound file's length in seconds and its number of channels (0 s: could not be read)."""
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channels:format=duration", "-of", "json", str(source)],
+            capture_output=True, text=True, check=True,
+        ).stdout
+        data = json.loads(out)
+        return float(data["format"]["duration"]), int(data["streams"][0]["channels"])
+    except (OSError, subprocess.CalledProcessError, KeyError, IndexError, ValueError):
+        return 0.0, 2
+
+
 def _scene_audio(scene, output: Path, duration: float):
-    audio_layers = [
-        item for item in (scene.editor_data or {}).get("objects", [])
-        if item.get("type") == "audio" and item.get("assetUrl")
-    ]
-    valid_layers: list[tuple[dict, Path]] = []
-    for layer in audio_layers:
-        source = _media_file_from_url(str(layer.get("assetUrl") or ""))
-        if source:
-            valid_layers.append((layer, source))
+    files: dict[str, tuple[Path, float, int]] = {}
+    objects = (scene.editor_data or {}).get("objects", [])
+    for item in objects:
+        url = str(item.get("assetUrl") or "")
+        if item.get("type") == "audio" and url and url not in files:
+            source = _media_file_from_url(url)
+            if source:
+                files[url] = (source, *_sound_info(source))
 
+    pieces = sound_plan([item for item in objects if item.get("assetUrl") in files], duration, lambda url: files[url][1])
     cmd = ["ffmpeg", "-y", "-f", "lavfi", "-t", f"{duration:.6f}", "-i", "anullsrc=r=48000:cl=stereo"]
-    for _, source in valid_layers:
-        cmd += ["-i", str(source)]
+    for piece in pieces:
+        cmd += ["-i", str(files[piece["url"]][0])]
 
-    if not valid_layers:
+    if not pieces:
         cmd += ["-c:a", "aac", "-b:a", "192k", "-t", f"{duration:.6f}", str(output)]
         _run(cmd)
         return
 
-    filters: list[str] = []
-    labels = ["[0:a]"]
-    for input_index, (layer, _) in enumerate(valid_layers, start=1):
-        start = max(0.0, float(layer.get("startTime") or 0.0))
-        volume = max(0.0, min(4.0, float(layer.get("volume") if layer.get("volume") is not None else 1.0)))
-        max_clip = max(0.05, duration - start)
-        duration_ms = layer.get("actionDurationMs")
-        if duration_ms:
-            max_clip = min(max_clip, max(0.05, float(duration_ms) / 1000.0))
-        delay = int(round(start * 1000))
-        label = f"a{input_index}"
-        filters.append(
-            f"[{input_index}:a]atrim=0:{max_clip:.6f},asetpts=PTS-STARTPTS,"
-            f"volume={volume:.4f},adelay={delay}|{delay}[{label}]"
-        )
-        labels.append(f"[{label}]")
-    filters.append(
-        "".join(labels) + f"amix=inputs={len(labels)}:normalize=0:duration=longest,atrim=0:{duration:.6f}[mix]"
-    )
+    filters = [piece_filter(index, piece, files[piece["url"]][2]) for index, piece in enumerate(pieces, start=1)]
+    labels = "[0:a]" + "".join(f"[s{index}]" for index in range(1, len(pieces) + 1))
+    filters.append(f"{labels}amix=inputs={len(pieces) + 1}:normalize=0:duration=longest,atrim=0:{duration:.6f}[mix]")
     cmd += ["-filter_complex", ";".join(filters), "-map", "[mix]", "-c:a", "aac", "-b:a", "192k", "-t", f"{duration:.6f}", str(output)]
     _run(cmd)
 

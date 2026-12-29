@@ -10,7 +10,12 @@ import { localDataRoot } from "@/lib/server/localStore";
 export type NameRecord = {
   key: string; name: string; shape: string; ratio: number; at: [number, number]; size: number; kind: "body" | "head" | "inner"; character: string; time: number;
 };
-export type Memory = { words: string[]; names: NameRecord[] };
+/** A character's mouth drawings, kept for its next use: by mouth symbol, the frame for each sound. */
+export type Mouths = Record<string, Record<string, Record<string, number>>>;
+/** The lip sync sounds the user made, by character. */
+export type OwnSound = { id: string; name: string; letters: string };
+export type Memory = { words: string[]; names: NameRecord[]; mouths: Mouths; mouthSounds: Record<string, OwnSound[]> };
+export const MAX_MOUTHS = 500;
 
 export const MAX_WORDS = 5000;
 export const MAX_NAMES = 4000;
@@ -35,15 +40,36 @@ export function cleanRecord(value: unknown): NameRecord | null {
   return { key, name, shape, ratio, at: at as [number, number], size, kind, character, time };
 }
 
+/** { key: the character's file, charts: { symbol: { sound: frame } } } as it may be kept, or null. */
+function cleanMouth(value: unknown): { key: string; charts: Mouths[string]; own: OwnSound[] } | null {
+  if (!value || typeof value !== "object") return null;
+  const one = value as Record<string, unknown>;
+  const key = str(one.key, 600);
+  if (!key || !one.charts || typeof one.charts !== "object") return null;
+  const charts: Mouths[string] = {};
+  for (const [item, chart] of Object.entries(one.charts as Record<string, unknown>).slice(0, 60)) {
+    if (!chart || typeof chart !== "object") return null;
+    charts[item.slice(0, 300)] = Object.fromEntries(Object.entries(chart as Record<string, unknown>).slice(0, 60)
+      .flatMap(([sound, frame]) => (typeof frame === "number" && Number.isInteger(frame) && frame >= 0 && frame < 10000 ? [[sound.slice(0, 10), frame]] : [])));
+  }
+  const own = (Array.isArray(one.own) ? one.own : []).slice(0, 40).flatMap((sound: Record<string, unknown> | null) => {
+    const id = str(sound?.id, 10), name = str(sound?.name, 12);
+    return id && name ? [{ id, name, letters: str(sound?.letters, 60) }] : [];
+  });
+  return { key, charts, own };
+}
+
 async function read(): Promise<Memory> {
   try {
     const parsed = JSON.parse(await fs.readFile(file(), "utf8")) as Partial<Memory>;
     return {
       words: Array.isArray(parsed.words) ? parsed.words.filter((w): w is string => typeof w === "string" && WORD.test(w)) : [],
       names: Array.isArray(parsed.names) ? parsed.names.map(cleanRecord).filter((r): r is NameRecord => Boolean(r)) : [],
+      mouths: parsed.mouths && typeof parsed.mouths === "object" ? parsed.mouths : {},
+      mouthSounds: parsed.mouthSounds && typeof parsed.mouthSounds === "object" ? parsed.mouthSounds : {},
     };
   } catch (error: unknown) {
-    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return { words: [], names: [] };
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return { words: [], names: [], mouths: {}, mouthSounds: {} };
     throw error;
   }
 }
@@ -54,18 +80,26 @@ export async function readMemory(): Promise<Memory> {
 }
 
 /** Adds words and / or name records (a record replaces the one with its key; the oldest go past the limits). */
-export async function addToMemory(data: { word?: unknown; names?: unknown }): Promise<Memory | { error: string }> {
+export async function addToMemory(data: { word?: unknown; names?: unknown; mouth?: unknown }): Promise<Memory | { error: string }> {
   const word = data.word === undefined ? null : str(data.word, 40);
   if (word !== null && !WORD.test(word)) return { error: "Not a word" };
   const records = data.names === undefined ? [] : Array.isArray(data.names) ? data.names.slice(0, 500).map(cleanRecord) : [null];
   if (records.some((r) => !r)) return { error: "Bad name record" };
-  if (word === null && !records.length) return { error: "Nothing to remember" };
+  const mouth = data.mouth === undefined ? undefined : cleanMouth(data.mouth);
+  if (mouth === null) return { error: "Bad mouth chart" };
+  if (word === null && !records.length && !mouth) return { error: "Nothing to remember" };
   const run = queue.then(async () => {
     const memory = await read();
     if (word && !memory.words.some((w) => w.toLowerCase() === word.toLowerCase())) memory.words = [...memory.words, word].slice(-MAX_WORDS);
     if (records.length) {
       const fresh = new Map(records.map((r) => [r!.key, r!]));
       memory.names = [...memory.names.filter((r) => !fresh.has(r.key)), ...fresh.values()].slice(-MAX_NAMES);
+    }
+    if (mouth) {
+      const rest = Object.entries(memory.mouths).filter(([key]) => key !== mouth.key);
+      memory.mouths = Object.fromEntries([...rest, [mouth.key, mouth.charts] as const].slice(-MAX_MOUTHS));
+      const sounds = Object.entries(memory.mouthSounds).filter(([key]) => key !== mouth.key);
+      memory.mouthSounds = Object.fromEntries([...sounds, ...(mouth.own.length ? [[mouth.key, mouth.own] as const] : [])].slice(-MAX_MOUTHS));
     }
     await fs.mkdir(localDataRoot(), { recursive: true });
     const temp = `${file()}.${process.pid}.${Date.now()}.tmp`;

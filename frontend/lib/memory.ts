@@ -1,3 +1,5 @@
+import type { OwnSound } from "./lipsync/mouth";
+
 /**
  * What CB Studio remembers for everyone (/api/assets/memory: lib/server/memory.ts and backend/projects/memory.py): the words added to the
  * spelling dictionary (lib/spell) and the names given to parts with each part's shape (lib/nameMemory).
@@ -20,20 +22,22 @@ export type NameRecord = {
   character: string;
   time: number;
 };
-export type Memory = { words: string[]; names: NameRecord[] };
+export type Memory = { words: string[]; names: NameRecord[]; mouths?: Record<string, Record<string, Record<string, number>>>;
+  /** The lip sync sounds the user made, by character. */
+  mouthSounds?: Record<string, OwnSound[]> };
 
 let memory: Promise<Memory> | null = null;
 const listeners = new Set<(memory: Memory) => void>();
 
 export function loadMemory(): Promise<Memory> {
   if (!memory) memory = fetch("/api/assets/memory", { cache: "no-store" }).then((res) => (res.ok ? res.json() : Promise.reject(new Error(String(res.status)))))
-    .then((data: Memory) => ({ words: Array.isArray(data?.words) ? data.words : [], names: Array.isArray(data?.names) ? data.names : [] }))
-    .catch(() => { memory = null; return { words: [], names: [] }; });
+    .then((data: Memory) => ({ words: Array.isArray(data?.words) ? data.words : [], names: Array.isArray(data?.names) ? data.names : [], mouths: data?.mouths || {}, mouthSounds: data?.mouthSounds || {} }))
+    .catch(() => { memory = null; return { words: [], names: [], mouths: {} }; });
   return memory;
 }
 export function onMemory(listener: (memory: Memory) => void) { listeners.add(listener); return () => { listeners.delete(listener); }; }
 
-async function send(body: { word?: string; names?: NameRecord[] }): Promise<boolean> {
+async function send(body: { word?: string; names?: NameRecord[]; mouth?: { key: string; charts: Record<string, Record<string, number>>; own: OwnSound[] } }): Promise<boolean> {
   try {
     const res = await fetch("/api/assets/memory", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (!res.ok) return false;
@@ -47,3 +51,5 @@ async function send(body: { word?: string; names?: NameRecord[] }): Promise<bool
 export const addWord = (word: string) => send({ word });
 /** Remembers names given to parts (a part's new name replaces its old one). */
 export const rememberNames = (names: NameRecord[]) => (names.length ? send({ names }) : Promise.resolve(true));
+/** Remembers a character's mouth drawings and the user's own sounds (lip sync), for its next use. */
+export const rememberMouth = (key: string, charts: Record<string, Record<string, number>>, own: OwnSound[]) => send({ mouth: { key, charts, own } });

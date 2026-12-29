@@ -13,6 +13,7 @@ from django.conf import settings
 
 MAX_WORDS = 5000
 MAX_NAMES = 4000
+MAX_MOUTHS = 500
 WORD = re.compile(r"^[A-Za-zÀ-ɏ][A-Za-zÀ-ɏ'’-]{0,39}$")
 SHAPE = re.compile(r"^[A-Za-z0-9+/=]{1,400}$")
 _lock = threading.Lock()
@@ -47,14 +48,38 @@ def clean_record(value):
             "time": when if when is not None else time.time() * 1000}
 
 
+def clean_mouth(value):
+    """{ key: the character's file, charts: { symbol: { sound: frame } }, own: [the user's sounds] } as it may be kept, or None."""
+    if not isinstance(value, dict):
+        return None
+    key, charts = _str(value.get("key"), 600), value.get("charts")
+    if not key or not isinstance(charts, dict):
+        return None
+    kept = {}
+    for item, chart in list(charts.items())[:60]:
+        if not isinstance(chart, dict):
+            return None
+        kept[str(item)[:300]] = {str(sound)[:10]: frame for sound, frame in list(chart.items())[:60]
+                                 if isinstance(frame, int) and not isinstance(frame, bool) and 0 <= frame < 10000}
+    own = []
+    for sound in (value.get("own") if isinstance(value.get("own"), list) else [])[:40]:
+        if isinstance(sound, dict):
+            sound_id, name = _str(sound.get("id"), 10), _str(sound.get("name"), 12)
+            if sound_id and name:
+                own.append({"id": sound_id, "name": name, "letters": _str(sound.get("letters"), 60)})
+    return {"key": key, "charts": kept, "own": own}
+
+
 def _read():
     try:
         parsed = json.loads(_file().read_text("utf-8"))
     except FileNotFoundError:
-        return {"words": [], "names": []}
+        return {"words": [], "names": [], "mouths": {}, "mouthSounds": {}}
     words = [w for w in parsed.get("words", []) if isinstance(w, str) and WORD.match(w)] if isinstance(parsed.get("words"), list) else []
     names = [r for r in (clean_record(one) for one in parsed.get("names", [])) if r] if isinstance(parsed.get("names"), list) else []
-    return {"words": words, "names": names}
+    mouths = parsed.get("mouths") if isinstance(parsed.get("mouths"), dict) else {}
+    sounds = parsed.get("mouthSounds") if isinstance(parsed.get("mouthSounds"), dict) else {}
+    return {"words": words, "names": names, "mouths": mouths, "mouthSounds": sounds}
 
 
 def read_memory():
@@ -71,7 +96,12 @@ def add_to_memory(data):
     records = [] if raw is None else [clean_record(one) for one in raw[:500]] if isinstance(raw, list) else [None]
     if any(r is None for r in records):
         return None, "Bad name record"
-    if word is None and not records:
+    mouth = None
+    if data.get("mouth") is not None:
+        mouth = clean_mouth(data.get("mouth"))
+        if mouth is None:
+            return None, "Bad mouth chart"
+    if word is None and not records and not mouth:
         return None, "Nothing to remember"
     with _lock:
         memory = _read()
@@ -80,6 +110,11 @@ def add_to_memory(data):
         if records:
             fresh = {r["key"]: r for r in records}
             memory["names"] = ([r for r in memory["names"] if r["key"] not in fresh] + list(fresh.values()))[-MAX_NAMES:]
+        if mouth:
+            rest = [(key, value) for key, value in memory["mouths"].items() if key != mouth["key"]]
+            memory["mouths"] = dict((rest + [(mouth["key"], mouth["charts"])])[-MAX_MOUTHS:])
+            sounds = [(key, value) for key, value in memory["mouthSounds"].items() if key != mouth["key"]]
+            memory["mouthSounds"] = dict((sounds + ([(mouth["key"], mouth["own"])] if mouth["own"] else []))[-MAX_MOUTHS:])
         target = _file()
         target.parent.mkdir(parents=True, exist_ok=True)
         temp = target.with_name(f"{target.name}.{os.getpid()}.{time.time_ns()}.tmp")

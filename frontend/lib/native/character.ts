@@ -15,6 +15,8 @@ import { settleWeights } from "./weights";
 import { loadNativeDoc, type NativeLoaded } from "./loadDoc";
 import { registerLibrary } from "./library";
 import { NativeRenderer, isIdentity, styleColour, type PartEdit, type ShapeHit } from "./render";
+import { talkPartsOf, type TalkParts } from "./talk";
+import type { Talk } from "../lipsync/mouth";
 import { fillAt, lineAt } from "./bucket";
 // Pose lines with dashes, width shapes or arrowheads are drawn with the scene's line code (registered by drawShape).
 import "./drawShape";
@@ -145,6 +147,8 @@ export function partKeysUsed(object: CoverageSource): string[] {
   return [...keys];
 }
 
+export type MouthSymbol = { item: string; frames: number; parent: string; score: number };
+
 export type NativeCharacter = {
   /** Loads the Animate file and the edits; resolves true when the character can be drawn. */
   load(): Promise<boolean>;
@@ -155,6 +159,16 @@ export type NativeCharacter = {
   setPartEdits(edits: Record<string, PartEdit> | undefined | null): void;
   /** Part layers (Distribute to Layers): only these rig parts are drawn; empty draws the whole character. */
   setOnlyParts(keys: string[] | undefined | null): void;
+  /** Lip sync: the frame each mouth symbol shows (null: the pose plays its mouth as it is). */
+  setMouth(frames: Record<string, number> | null): void;
+  /** Lip sync: what the voice moves now, for a character whose mouth is one of `mouths` (null: nothing). */
+  setTalk(now: Talk | null, mouths?: string[]): void;
+  /** What of this pose can move with the voice. */
+  talkMoves(mouths: string[]): { mouth: boolean; head: boolean; brows: boolean };
+  /** Symbols of the pose that look like its mouth drawings, the likeliest first. */
+  mouthSymbols(): MouthSymbol[];
+  /** Every frame of a mouth symbol as a small picture, all at one size (a data URL each). */
+  mouthPictures(item: string): string[];
   /**
    * Whether this drawing shows the character as its player would: true with native edits (the drawing is then the only one that is
    * right); otherwise when drawsNatively(object) and every part its edits name is a part this pose has. False until loaded.
@@ -175,6 +189,11 @@ export type NativeCharacter = {
    * tools inside the character, goes below 0 or past 1). Looked for up to one box beyond each side; null when nothing is drawn.
    */
   extent(seekMs: number, fit?: Fit | null, detail?: number): { x0: number; y0: number; x1: number; y1: number } | null;
+  /**
+   * Where the face is at source time `seekMs`, in box units: `x` its left edge, `y` the height of the mouth, found from the shape of the drawing (the first
+   * wide part from the top, so not a raised hand). Null when nothing is drawn.
+   */
+  face(seekMs: number, fit?: Fit | null): { x: number; y: number } | null;
   /** What the Animate player's colour finder answers, for this drawing (the colour tools use these when the native drawing is what is on screen). (x, y) are 0..1 over the 720 × 960 box. */
   colourAt(x: number, y: number, scope: string): ColourHit | null;
   palette(scope: string): ColourEntry[];
@@ -214,6 +233,39 @@ export type NativeCharacter = {
 };
 export type ColourEntry = { color: string; current: string; fills: number; strokes: number };
 
+/** The face in a drawing's pixels: `x` the head's left edge, `y` about the mouth. */
+export function faceOf(data: Uint8ClampedArray, W: number, H: number): { x: number; y: number } | null {
+  /** The longest run of ink in a row, or the one through `at`. */
+  const run = (y: number, at = -1) => {
+    let best: [number, number] | null = null, from = -1;
+    for (let x = 0; x <= W; x += 1) {
+      const ink = x < W && data[(y * W + x) * 4 + 3] > 40;
+      if (ink && from < 0) from = x;
+      if (!ink && from >= 0) { if (at >= 0 ? at >= from && at < x : !best || x - from > best[1] - best[0]) best = [from, x]; from = -1; }
+    }
+    return best;
+  };
+  let top = -1, bottom = -1;
+  for (let y = 0; y < H; y += 1) if (run(y)) { if (top < 0) top = y; bottom = y; }
+  if (top < 0) return null;
+  const tall = bottom - top + 1, wide = Math.max(3, tall * 0.1);
+  // The head starts at the first row from which the drawing stays wide for a while.
+  for (let y = top; y < bottom; y += 1) {
+    const first = run(y);
+    if (!first || first[1] - first[0] < wide) continue;
+    let at = (first[0] + first[1]) / 2, width = 0, held = true;
+    for (let row = y; row < y + tall * 0.07 && row <= bottom; row += 1) {
+      const here = run(row, Math.round(at));
+      if (!here || here[1] - here[0] < wide * 0.8) { held = false; break; }
+      at = (here[0] + here[1]) / 2; width = Math.max(width, here[1] - here[0]);
+    }
+    if (!held) continue;
+    const mouth = Math.min(bottom, Math.round(y + Math.min(width * 0.8, tall * 0.3))), here = run(mouth, Math.round(at));
+    return { x: here ? Math.max(here[0], at - width * 0.65) : at - width / 2, y: mouth };
+  }
+  return { x: (run(top) || [W / 2])[0], y: top + tall * 0.2 };
+}
+
 export function createNativeCharacter(object: NativeCharacterSource): NativeCharacter {
   let state: { source: PoseSource; renderer: NativeRenderer; loaded: NativeLoaded } | null = null;
   const edits = Object.values(object.nativePose || {});
@@ -224,6 +276,15 @@ export function createNativeCharacter(object: NativeCharacterSource): NativeChar
   let last: { frame: number; fit: Fit } | null = null;
   /** extent() by frame and placement, until the part edits change. */
   const extents = new Map<string, { x0: number; y0: number; x1: number; y1: number } | null>();
+  /** face() by frame and placement, until the part edits change. */
+  const faces = new Map<string, { x: number; y: number } | null>();
+  /** What the voice moves, by the mouths it was looked for with. */
+  let talking: { key: string; parts: TalkParts } | null = null;
+  const talkParts = (mouths: string[]) => {
+    const key = mouths.join("|");
+    if (talking?.key !== key) talking = { key, parts: talkPartsOf(state!.renderer, state!.source.item, mouths) };
+    return talking.parts;
+  };
   /** partBounds() by frame, placement and part, until the part edits change. */
   const partBoxes = new Map<string, { x: number; y: number; width: number; height: number } | null>();
   /** The frame and placement the part questions look at: those of the last draw (else the first frame, as placed by its artwork). */
@@ -261,8 +322,116 @@ export function createNativeCharacter(object: NativeCharacterSource): NativeChar
   return {
     get ready() { return Boolean(state); },
     setColourRules(rules) { rulesNow = rules; state?.renderer.setColourRules(rules); },
-    setPartEdits(edits) { partEditsNow = edits; extents.clear(); partBoxes.clear(); state?.renderer.setPartEdits(edits); },
-    setOnlyParts(keys) { if (JSON.stringify(keys || []) === JSON.stringify(onlyNow || [])) return; onlyNow = keys; extents.clear(); state?.renderer.setOnlyParts(keys); },
+    setPartEdits(edits) { partEditsNow = edits; extents.clear(); faces.clear(); partBoxes.clear(); state?.renderer.setPartEdits(edits); },
+    setOnlyParts(keys) { if (JSON.stringify(keys || []) === JSON.stringify(onlyNow || [])) return; onlyNow = keys; extents.clear(); faces.clear(); state?.renderer.setOnlyParts(keys); },
+    setMouth(frames) { if (state) state.renderer.mouth = frames; },
+    setTalk(now, mouths = []) { if (state) state.renderer.talk = now ? { now, parts: talkParts(mouths) } : null; },
+    talkMoves(mouths) {
+      if (!state) return { mouth: false, head: false, brows: false };
+      const { moves, head, brows } = talkParts(mouths);
+      return { mouth: [...moves.values()].some((one) => one.as === "mouth"), head: Boolean(head), brows };
+    },
+    mouthSymbols() {
+      if (!state) return [];
+      const { renderer, source } = state;
+      const found = new Map<string, MouthSymbol>();
+      const seen = new Set<string>();
+      const named = /mouth|lip|muh|munh/i;
+      const walk = (item: string, depth: number) => {
+        if (seen.has(item) || depth > 12) return;
+        seen.add(item);
+        for (const layer of renderer.timelineOf(item)?.layers || []) for (const key of layer.frames) for (const el of key.elements) {
+          if (el.k !== "instance") continue;
+          const length = renderer.timelineOf(el.item)?.length || 0;
+          if (length >= 2 && length <= 40 && el.symbolType === "graphic") {
+            const base = (name: string) => name.split("/").pop() || name;
+            const score = (named.test(base(el.item)) ? 4 : 0) + (named.test(base(item)) || named.test(layer.name || "") ? 3 : 0) + (el.loop === "single frame" ? 1 : 0);
+            if (score > (found.get(el.item)?.score ?? 0)) found.set(el.item, { item: el.item, frames: length, parent: item, score });
+          }
+          walk(el.item, depth + 1);
+        }
+      };
+      walk(source.item, 0);
+      // Names often say nothing ("Symbol 48 copy 2"), and hands have their own drawing sets. So each set is also tried on the
+      // character: a mouth changes a small patch of the head, lower than the eyes and brows.
+      const canvas = document.createElement("canvas");
+      const was = renderer.mouth;
+      const look = (mouth: Record<string, number> | null) => {
+        renderer.mouth = mouth;
+        this.draw(canvas, 0, 0.75);
+        return canvas.getContext("2d", { willReadFrequently: true })!.getImageData(0, 0, canvas.width, canvas.height).data;
+      };
+      const plain = look(null);
+      const W = canvas.width;
+      let top = canvas.height, bottom = -1;
+      for (let i = 3; i < plain.length; i += 4) {
+        if (plain[i] < 8) continue;
+        const y = Math.floor((i - 3) / 4 / W);
+        if (y < top) top = y; if (y > bottom) bottom = y;
+      }
+      const tall = bottom - top + 1;
+      for (const symbol of found.values()) {
+        const last = symbol.frames - 1;
+        let y0 = Infinity, y1 = -1;
+        for (const frame of new Set([0, 1, Math.round(last / 3), Math.round((last * 2) / 3), last])) {
+          const data = look({ [symbol.item]: frame });
+          for (let i = 0; i < data.length; i += 4) {
+            if (Math.abs(data[i] - plain[i]) + Math.abs(data[i + 1] - plain[i + 1]) + Math.abs(data[i + 2] - plain[i + 2]) + Math.abs(data[i + 3] - plain[i + 3]) < 40) continue;
+            const y = Math.floor(i / 4 / W);
+            if (y < y0) y0 = y; if (y > y1) y1 = y;
+          }
+        }
+        if (y1 < 0 || tall <= 0) continue;
+        const middle = ((y0 + y1) / 2 - top) / tall;
+        if (middle < 0.4 && (y1 - y0 + 1) / tall < 0.12) symbol.score += 2 + middle * 2;
+      }
+      renderer.mouth = was;
+      return [...found.values()].sort((a, b) => b.score - a.score || b.frames - a.frames || a.item.localeCompare(b.item));
+    },
+    mouthPictures(item) {
+      if (!state) return [];
+      const { renderer } = state;
+      const frames = renderer.timelineOf(item)?.length || 0;
+      if (!frames) return [];
+      // Where the drawings are, on a wide small canvas; then each frame at one size over that area.
+      const SIDE = 1600, K = 0.5;
+      const wide = document.createElement("canvas");
+      wide.width = wide.height = SIDE;
+      const ctx = wide.getContext("2d", { willReadFrequently: true })!;
+      const was = renderer.mouth;
+      renderer.mouth = null;
+      let x0 = SIDE, y0 = SIDE, x1 = -1, y1 = -1;
+      for (let frame = 0; frame < frames; frame += 1) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, SIDE, SIDE);
+        ctx.setTransform(K, 0, 0, K, SIDE / 2, SIDE / 2);
+        renderer.drawSymbol(ctx, item, frame);
+        const data = ctx.getImageData(0, 0, SIDE, SIDE).data;
+        for (let i = 3; i < data.length; i += 4) {
+          if (data[i] < 8) continue;
+          const x = ((i - 3) / 4) % SIDE, y = Math.floor((i - 3) / 4 / SIDE);
+          if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        }
+      }
+      const pictures: string[] = [];
+      if (x1 >= 0) {
+        const W = 144, H = 112;
+        const scale = Math.min((W - 12) / ((x1 - x0 + 1) / K), (H - 12) / ((y1 - y0 + 1) / K));
+        const cx = ((x0 + x1) / 2 - SIDE / 2) / K, cy = ((y0 + y1) / 2 - SIDE / 2) / K;
+        const small = document.createElement("canvas");
+        small.width = W; small.height = H;
+        const to = small.getContext("2d")!;
+        for (let frame = 0; frame < frames; frame += 1) {
+          to.setTransform(1, 0, 0, 1, 0, 0);
+          to.clearRect(0, 0, W, H);
+          to.setTransform(scale, 0, 0, scale, W / 2 - cx * scale, H / 2 - cy * scale);
+          renderer.drawSymbol(to, item, frame);
+          pictures.push(small.toDataURL());
+        }
+      }
+      renderer.mouth = was;
+      return pictures;
+    },
     covers(target) {
       if (!state) return false;
       if (hasNativePose(target)) return true;
@@ -372,6 +541,24 @@ export function createNativeCharacter(object: NativeCharacterSource): NativeChar
       for (let y = 0; y < H; y += 1) for (let x = 0; x < W; x += 1) if (data[(y * W + x) * 4 + 3] > 4) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
       const found = x1 < 0 ? null : { x0: x0 / (BOX_W * 3 * k) * 3 - 1, y0: y0 / (BOX_H * 3 * k) * 3 - 1, x1: (x1 + 1) / (BOX_W * 3 * k) * 3 - 1, y1: (y1 + 1) / (BOX_H * 3 * k) * 3 - 1 };
       extents.set(key, found);
+      return found;
+    },
+    face(seekMs, fitOverride) {
+      if (!state || typeof OffscreenCanvas === "undefined") return null;
+      const { source, renderer, loaded } = state, frame = this.frameAt(seekMs);
+      const fit = fitOverride || fitOf(`${source.flaUrl}|${source.item}`, loaded, source.item);
+      const key = `${frame}|${fit.s}|${fit.tx}|${fit.ty}`;
+      if (faces.has(key)) return faces.get(key)!;
+      const k = 0.25, W = Math.round(BOX_W * 2 * k), H = Math.round(BOX_H * 2 * k);
+      const ctx = new OffscreenCanvas(W, H).getContext("2d", { willReadFrequently: true });
+      if (!ctx) return null;
+      // The box with half a box of room on every side.
+      ctx.setTransform(fit.s * k, 0, 0, fit.s * k, (fit.tx + BOX_W / 2) * k, (fit.ty + BOX_H / 2) * k);
+      renderer.setPartBase(new DOMMatrix().translate((BOX_W / 2) * k, (BOX_H / 2) * k).scale(k));
+      renderer.drawSymbol(ctx as unknown as CanvasRenderingContext2D, source.item, frame);
+      const spot = faceOf(ctx.getImageData(0, 0, W, H).data, W, H);
+      const found = spot && { x: (spot.x / k) / BOX_W - 0.5, y: (spot.y / k) / BOX_H - 0.5 };
+      faces.set(key, found);
       return found;
     },
     colourAt(x, y, scope) {

@@ -16,6 +16,7 @@ exports.stagePose = stagePose;
 exports.playerFitOf = playerFitOf;
 exports.drawsNatively = drawsNatively;
 exports.partKeysUsed = partKeysUsed;
+exports.faceOf = faceOf;
 exports.createNativeCharacter = createNativeCharacter;
 exports.colourAtPoint = colourAtPoint;
 exports.paletteOf = paletteOf;
@@ -25,6 +26,7 @@ const weights_1 = require("lib/native/weights");
 const loadDoc_1 = require("lib/native/loadDoc");
 const library_1 = require("lib/native/library");
 const render_1 = require("lib/native/render");
+const talk_1 = require("lib/native/talk");
 const bucket_1 = require("lib/native/bucket");
 // Pose lines with dashes, width shapes or arrowheads are drawn with the scene's line code (registered by drawShape).
 require("lib/native/drawShape");
@@ -173,6 +175,55 @@ function partKeysUsed(object) {
         keys.add(String(key));
     return [...keys];
 }
+/** The face in a drawing's pixels: `x` the head's left edge, `y` about the mouth. */
+function faceOf(data, W, H) {
+    /** The longest run of ink in a row, or the one through `at`. */
+    const run = (y, at = -1) => {
+        let best = null, from = -1;
+        for (let x = 0; x <= W; x += 1) {
+            const ink = x < W && data[(y * W + x) * 4 + 3] > 40;
+            if (ink && from < 0)
+                from = x;
+            if (!ink && from >= 0) {
+                if (at >= 0 ? at >= from && at < x : !best || x - from > best[1] - best[0])
+                    best = [from, x];
+                from = -1;
+            }
+        }
+        return best;
+    };
+    let top = -1, bottom = -1;
+    for (let y = 0; y < H; y += 1)
+        if (run(y)) {
+            if (top < 0)
+                top = y;
+            bottom = y;
+        }
+    if (top < 0)
+        return null;
+    const tall = bottom - top + 1, wide = Math.max(3, tall * 0.1);
+    // The head starts at the first row from which the drawing stays wide for a while.
+    for (let y = top; y < bottom; y += 1) {
+        const first = run(y);
+        if (!first || first[1] - first[0] < wide)
+            continue;
+        let at = (first[0] + first[1]) / 2, width = 0, held = true;
+        for (let row = y; row < y + tall * 0.07 && row <= bottom; row += 1) {
+            const here = run(row, Math.round(at));
+            if (!here || here[1] - here[0] < wide * 0.8) {
+                held = false;
+                break;
+            }
+            at = (here[0] + here[1]) / 2;
+            width = Math.max(width, here[1] - here[0]);
+        }
+        if (!held)
+            continue;
+        const mouth = Math.min(bottom, Math.round(y + Math.min(width * 0.8, tall * 0.3))), here = run(mouth, Math.round(at));
+        return { x: here ? Math.max(here[0], at - width * 0.65) : at - width / 2, y: mouth };
+    }
+    return { x: (run(top) || [W / 2])[0], y: top + tall * 0.2 };
+}
 function createNativeCharacter(object) {
     let state = null;
     const edits = Object.values(object.nativePose || {});
@@ -183,6 +234,16 @@ function createNativeCharacter(object) {
     let last = null;
     /** extent() by frame and placement, until the part edits change. */
     const extents = new Map();
+    /** face() by frame and placement, until the part edits change. */
+    const faces = new Map();
+    /** What the voice moves, by the mouths it was looked for with. */
+    let talking = null;
+    const talkParts = (mouths) => {
+        const key = mouths.join("|");
+        if (talking?.key !== key)
+            talking = { key, parts: (0, talk_1.talkPartsOf)(state.renderer, state.source.item, mouths) };
+        return talking.parts;
+    };
     /** partBounds() by frame, placement and part, until the part edits change. */
     const partBoxes = new Map();
     /** The frame and placement the part questions look at: those of the last draw (else the first frame, as placed by its artwork). */
@@ -222,9 +283,147 @@ function createNativeCharacter(object) {
     return {
         get ready() { return Boolean(state); },
         setColourRules(rules) { rulesNow = rules; state?.renderer.setColourRules(rules); },
-        setPartEdits(edits) { partEditsNow = edits; extents.clear(); partBoxes.clear(); state?.renderer.setPartEdits(edits); },
+        setPartEdits(edits) { partEditsNow = edits; extents.clear(); faces.clear(); partBoxes.clear(); state?.renderer.setPartEdits(edits); },
         setOnlyParts(keys) { if (JSON.stringify(keys || []) === JSON.stringify(onlyNow || []))
-            return; onlyNow = keys; extents.clear(); state?.renderer.setOnlyParts(keys); },
+            return; onlyNow = keys; extents.clear(); faces.clear(); state?.renderer.setOnlyParts(keys); },
+        setMouth(frames) { if (state)
+            state.renderer.mouth = frames; },
+        setTalk(now, mouths = []) { if (state)
+            state.renderer.talk = now ? { now, parts: talkParts(mouths) } : null; },
+        talkMoves(mouths) {
+            if (!state)
+                return { mouth: false, head: false, brows: false };
+            const { moves, head, brows } = talkParts(mouths);
+            return { mouth: [...moves.values()].some((one) => one.as === "mouth"), head: Boolean(head), brows };
+        },
+        mouthSymbols() {
+            if (!state)
+                return [];
+            const { renderer, source } = state;
+            const found = new Map();
+            const seen = new Set();
+            const named = /mouth|lip|muh|munh/i;
+            const walk = (item, depth) => {
+                if (seen.has(item) || depth > 12)
+                    return;
+                seen.add(item);
+                for (const layer of renderer.timelineOf(item)?.layers || [])
+                    for (const key of layer.frames)
+                        for (const el of key.elements) {
+                            if (el.k !== "instance")
+                                continue;
+                            const length = renderer.timelineOf(el.item)?.length || 0;
+                            if (length >= 2 && length <= 40 && el.symbolType === "graphic") {
+                                const base = (name) => name.split("/").pop() || name;
+                                const score = (named.test(base(el.item)) ? 4 : 0) + (named.test(base(item)) || named.test(layer.name || "") ? 3 : 0) + (el.loop === "single frame" ? 1 : 0);
+                                if (score > (found.get(el.item)?.score ?? 0))
+                                    found.set(el.item, { item: el.item, frames: length, parent: item, score });
+                            }
+                            walk(el.item, depth + 1);
+                        }
+            };
+            walk(source.item, 0);
+            // Names often say nothing ("Symbol 48 copy 2"), and hands have their own drawing sets. So each set is also tried on the
+            // character: a mouth changes a small patch of the head, lower than the eyes and brows.
+            const canvas = document.createElement("canvas");
+            const was = renderer.mouth;
+            const look = (mouth) => {
+                renderer.mouth = mouth;
+                this.draw(canvas, 0, 0.75);
+                return canvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, canvas.width, canvas.height).data;
+            };
+            const plain = look(null);
+            const W = canvas.width;
+            let top = canvas.height, bottom = -1;
+            for (let i = 3; i < plain.length; i += 4) {
+                if (plain[i] < 8)
+                    continue;
+                const y = Math.floor((i - 3) / 4 / W);
+                if (y < top)
+                    top = y;
+                if (y > bottom)
+                    bottom = y;
+            }
+            const tall = bottom - top + 1;
+            for (const symbol of found.values()) {
+                const last = symbol.frames - 1;
+                let y0 = Infinity, y1 = -1;
+                for (const frame of new Set([0, 1, Math.round(last / 3), Math.round((last * 2) / 3), last])) {
+                    const data = look({ [symbol.item]: frame });
+                    for (let i = 0; i < data.length; i += 4) {
+                        if (Math.abs(data[i] - plain[i]) + Math.abs(data[i + 1] - plain[i + 1]) + Math.abs(data[i + 2] - plain[i + 2]) + Math.abs(data[i + 3] - plain[i + 3]) < 40)
+                            continue;
+                        const y = Math.floor(i / 4 / W);
+                        if (y < y0)
+                            y0 = y;
+                        if (y > y1)
+                            y1 = y;
+                    }
+                }
+                if (y1 < 0 || tall <= 0)
+                    continue;
+                const middle = ((y0 + y1) / 2 - top) / tall;
+                if (middle < 0.4 && (y1 - y0 + 1) / tall < 0.12)
+                    symbol.score += 2 + middle * 2;
+            }
+            renderer.mouth = was;
+            return [...found.values()].sort((a, b) => b.score - a.score || b.frames - a.frames || a.item.localeCompare(b.item));
+        },
+        mouthPictures(item) {
+            if (!state)
+                return [];
+            const { renderer } = state;
+            const frames = renderer.timelineOf(item)?.length || 0;
+            if (!frames)
+                return [];
+            // Where the drawings are, on a wide small canvas; then each frame at one size over that area.
+            const SIDE = 1600, K = 0.5;
+            const wide = document.createElement("canvas");
+            wide.width = wide.height = SIDE;
+            const ctx = wide.getContext("2d", { willReadFrequently: true });
+            const was = renderer.mouth;
+            renderer.mouth = null;
+            let x0 = SIDE, y0 = SIDE, x1 = -1, y1 = -1;
+            for (let frame = 0; frame < frames; frame += 1) {
+                ctx.setTransform(1, 0, 0, 1, 0, 0);
+                ctx.clearRect(0, 0, SIDE, SIDE);
+                ctx.setTransform(K, 0, 0, K, SIDE / 2, SIDE / 2);
+                renderer.drawSymbol(ctx, item, frame);
+                const data = ctx.getImageData(0, 0, SIDE, SIDE).data;
+                for (let i = 3; i < data.length; i += 4) {
+                    if (data[i] < 8)
+                        continue;
+                    const x = ((i - 3) / 4) % SIDE, y = Math.floor((i - 3) / 4 / SIDE);
+                    if (x < x0)
+                        x0 = x;
+                    if (x > x1)
+                        x1 = x;
+                    if (y < y0)
+                        y0 = y;
+                    if (y > y1)
+                        y1 = y;
+                }
+            }
+            const pictures = [];
+            if (x1 >= 0) {
+                const W = 144, H = 112;
+                const scale = Math.min((W - 12) / ((x1 - x0 + 1) / K), (H - 12) / ((y1 - y0 + 1) / K));
+                const cx = ((x0 + x1) / 2 - SIDE / 2) / K, cy = ((y0 + y1) / 2 - SIDE / 2) / K;
+                const small = document.createElement("canvas");
+                small.width = W;
+                small.height = H;
+                const to = small.getContext("2d");
+                for (let frame = 0; frame < frames; frame += 1) {
+                    to.setTransform(1, 0, 0, 1, 0, 0);
+                    to.clearRect(0, 0, W, H);
+                    to.setTransform(scale, 0, 0, scale, W / 2 - cx * scale, H / 2 - cy * scale);
+                    renderer.drawSymbol(to, item, frame);
+                    pictures.push(small.toDataURL());
+                }
+            }
+            renderer.mouth = was;
+            return pictures;
+        },
         covers(target) {
             if (!state)
                 return false;
@@ -368,6 +567,27 @@ function createNativeCharacter(object) {
                     }
             const found = x1 < 0 ? null : { x0: x0 / (exports.BOX_W * 3 * k) * 3 - 1, y0: y0 / (exports.BOX_H * 3 * k) * 3 - 1, x1: (x1 + 1) / (exports.BOX_W * 3 * k) * 3 - 1, y1: (y1 + 1) / (exports.BOX_H * 3 * k) * 3 - 1 };
             extents.set(key, found);
+            return found;
+        },
+        face(seekMs, fitOverride) {
+            if (!state || typeof OffscreenCanvas === "undefined")
+                return null;
+            const { source, renderer, loaded } = state, frame = this.frameAt(seekMs);
+            const fit = fitOverride || fitOf(`${source.flaUrl}|${source.item}`, loaded, source.item);
+            const key = `${frame}|${fit.s}|${fit.tx}|${fit.ty}`;
+            if (faces.has(key))
+                return faces.get(key);
+            const k = 0.25, W = Math.round(exports.BOX_W * 2 * k), H = Math.round(exports.BOX_H * 2 * k);
+            const ctx = new OffscreenCanvas(W, H).getContext("2d", { willReadFrequently: true });
+            if (!ctx)
+                return null;
+            // The box with half a box of room on every side.
+            ctx.setTransform(fit.s * k, 0, 0, fit.s * k, (fit.tx + exports.BOX_W / 2) * k, (fit.ty + exports.BOX_H / 2) * k);
+            renderer.setPartBase(new DOMMatrix().translate((exports.BOX_W / 2) * k, (exports.BOX_H / 2) * k).scale(k));
+            renderer.drawSymbol(ctx, source.item, frame);
+            const spot = faceOf(ctx.getImageData(0, 0, W, H).data, W, H);
+            const found = spot && { x: (spot.x / k) / exports.BOX_W - 0.5, y: (spot.y / k) / exports.BOX_H - 0.5 };
+            faces.set(key, found);
             return found;
         },
         colourAt(x, y, scope) {
@@ -3158,6 +3378,7 @@ const colour_2 = require("lib/native/colour");
 const evaluate_1 = require("lib/native/evaluate");
 const widthLine_1 = require("lib/native/widthLine");
 const pieces_1 = require("lib/native/pieces");
+const talk_1 = require("lib/native/talk");
 /** The box the player is shown in (lib/native/character.ts BOX_W / BOX_H). */
 const BOX_W = 720, BOX_H = 960;
 const stretchOf = (v) => Math.max(0.02, Number(v ?? 1) || 1);
@@ -3285,6 +3506,10 @@ class NativeRenderer {
         this.stats = { shapes: 0, instances: 0, masks: 0, morphs: 0, tweens: 0, missing: new Set() };
         /** Edited timelines by library name, laid over the document's own (the editor's working copy). */
         this.overrides = new Map();
+        /** Lip sync: the frame each mouth symbol shows now, in place of the one its instance would play. */
+        this.mouth = null;
+        /** Lip sync: what the voice moves now (a wider mouth, the head, the eyebrows), and the pose's pieces it moves. */
+        this.talk = null;
         this.brushImages = new Map();
         this.pathCache = new WeakMap();
         this.styleCache = new WeakMap();
@@ -4429,6 +4654,22 @@ class NativeRenderer {
         this.stats.morphs += 1;
     }
     drawElement(ctx, el, offset, override, autoName = "") {
+        // A part's own box is measured at rest, so its edits keep their pivot while the character talks.
+        const moved = this.talk && !this.measuring ? (0, talk_1.talkMatrix)(this.talk.parts, this.talk.now, el) : null;
+        if (!moved) {
+            this.drawPlacedElement(ctx, el, offset, override, autoName);
+            return;
+        }
+        ctx.save();
+        ctx.transform(...moved);
+        try {
+            this.drawPlacedElement(ctx, el, offset, override, autoName);
+        }
+        finally {
+            ctx.restore();
+        }
+    }
+    drawPlacedElement(ctx, el, offset, override, autoName = "") {
         // Moved up out of here (lib/native/fixes): drawn by its own layer in the symbol above.
         if (el.k === "instance" && el.movedUp)
             return;
@@ -4512,7 +4753,8 @@ class NativeRenderer {
         }
         this.trail.push({ cls: this.classFor(this.inside[this.inside.length - 1] || ""), name: el.name || autoName || "", item });
         this.inside.push(item);
-        const innerAt = (0, evaluate_1.innerFrame)(el, offset, timeline.length);
+        const said = this.mouth?.[item];
+        const innerAt = said != null ? Math.max(0, Math.min(said, timeline.length - 1)) : (0, evaluate_1.innerFrame)(el, offset, timeline.length);
         if (this.partEdits.size && this.partBase && !this.measuring)
             this.measureGroups(ctx, timeline, innerAt);
         if (only === "draw" && this.onlyKeys.length)
@@ -5815,6 +6057,198 @@ async function addPicture(target, picture) {
     await registerLibrary(target, { symbols: {}, brushes: {}, bitmaps: { [item]: saved } });
     image.close?.();
     return { item, width: saved.width, height: saved.height };
+}
+
+};
+defs["lib/native/talk"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.talkPartsOf = talkPartsOf;
+exports.talkMatrix = talkMatrix;
+const evaluate_1 = require("lib/native/evaluate");
+const IDENTITY = [1, 0, 0, 1, 0, 0];
+const mul = (p, q) => [p[0] * q[0] + p[2] * q[1], p[1] * q[0] + p[3] * q[1], p[0] * q[2] + p[2] * q[3], p[1] * q[2] + p[3] * q[3], p[0] * q[4] + p[2] * q[5] + p[4], p[1] * q[4] + p[3] * q[5] + p[5]];
+const drawn = (layer) => !layer.off && layer.type !== "guide" && layer.type !== "folder" && layer.type !== "mask";
+const joined = (boxes) => boxes.reduce((a, b) => (!a ? b : !b ? a : { x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) }), null);
+/** Around an element's lines and fills (their control points), in the space `m` leads to. */
+function boxOf(rig, el, m = IDENTITY, depth = 0) {
+    const to = mul(m, el.m);
+    if (el.k === "instance")
+        return depth > 10 ? null : timelineBox(rig, rig.timelineOf(el.item), el.symbolType === "graphic" ? el.first || 0 : 0, to, depth + 1);
+    if (el.k !== "shape")
+        return null;
+    let box = null;
+    const add = (paths) => {
+        for (const path of paths)
+            for (const c of path)
+                for (let i = 1; i + 1 < c.length; i += 2) {
+                    const px = c[i], py = c[i + 1], x = to[0] * px + to[2] * py + to[4], y = to[1] * px + to[3] * py + to[5];
+                    if (!box)
+                        box = { x0: x, y0: y, x1: x, y1: y };
+                    else {
+                        box.x0 = Math.min(box.x0, x);
+                        box.y0 = Math.min(box.y0, y);
+                        box.x1 = Math.max(box.x1, x);
+                        box.y1 = Math.max(box.y1, y);
+                    }
+                }
+    };
+    el.fills.forEach((one) => add(one.paths));
+    el.strokes.forEach((one) => add(one.paths));
+    return box;
+}
+function timelineBox(rig, timeline, frame, m, depth) {
+    if (!timeline)
+        return null;
+    return joined(timeline.layers.filter(drawn).flatMap((layer) => ((0, evaluate_1.layerStateAt)(layer, frame)?.key.elements || []).map((el) => boxOf(rig, el, m, depth))));
+}
+/** Only dark colours (hair, brows), not see-through ones. */
+function dark(rig, el, depth = 0) {
+    if (el.k === "instance") {
+        const inside = (rig.timelineOf(el.item)?.layers || []).filter(drawn).flatMap((layer) => layer.frames[0]?.elements || []);
+        return depth < 6 && inside.length > 0 && inside.every((one) => dark(rig, one, depth + 1));
+    }
+    if (el.k !== "shape")
+        return false;
+    const styles = [...el.fills.map((one) => one.style), ...el.strokes.map((one) => one.style.fill)];
+    return styles.length > 0 && styles.every((style) => {
+        if (style.t !== "solid" || style.alpha < 0.5)
+            return false;
+        const n = parseInt(style.color.slice(1, 7), 16);
+        return 0.3 * (n >> 16) + 0.59 * ((n >> 8) & 255) + 0.11 * (n & 255) < 105;
+    });
+}
+/** The way from the pose down to a mouth symbol: each symbol on it, with the layer and element that leads on. */
+function wayTo(rig, root, mouth) {
+    const seen = new Set();
+    const walk = (item, path) => {
+        if (seen.has(item) || path.length > 12)
+            return null;
+        seen.add(item);
+        for (const layer of rig.timelineOf(item)?.layers || [])
+            if (drawn(layer))
+                for (const key of layer.frames)
+                    for (const el of key.elements) {
+                        if (el.k !== "instance" || el.movedUp)
+                            continue;
+                        const step = [...path, { item, layer, el }], found = el.item === mouth ? step : walk(el.item, step);
+                        if (found)
+                            return found;
+                    }
+        return null;
+    };
+    return walk(root, []);
+}
+function talkPartsOf(rig, root, mouths) {
+    const parts = { moves: new Map(), head: null, browTall: 0, brows: false };
+    for (const mouth of mouths) {
+        const way = wayTo(rig, root, mouth), timeline = rig.timelineOf(mouth);
+        if (!way || !timeline)
+            continue;
+        // The lips open; a jaw drawn behind them (much wider, on a layer of its own) stays as it is.
+        const layers = timeline.layers.filter(drawn), wide = layers.map((layer) => Math.max(0, ...layer.frames.map((key) => { const b = joined(key.elements.map((el) => boxOf(rig, el))); return b ? b.x1 - b.x0 : 0; })));
+        layers.forEach((layer, i) => {
+            if (layers.length > 1 && wide[i] > 1.5 * Math.min(...wide.filter((w, j) => j !== i && w > 0)))
+                return;
+            for (const key of layer.frames) {
+                const box = joined(key.elements.map((el) => boxOf(rig, el)));
+                if (box)
+                    key.elements.forEach((el) => parts.moves.set(el, { as: "mouth", x: (box.x0 + box.x1) / 2, y: box.y0 }));
+            }
+        });
+        if (parts.head)
+            continue;
+        // The head: the nearest symbol round the mouth that holds a face's many pieces (not the pose itself).
+        const pieces = (item) => (rig.timelineOf(item)?.layers || []).filter(drawn).reduce((n, layer) => n + (layer.frames[0]?.elements.length || 0), 0);
+        let at = way.length - 1;
+        while (at > 0 && pieces(way[at].item) < 4)
+            at -= 1;
+        if (at < 1)
+            continue;
+        const holder = way[at - 1], headItem = way[at].item, outer = rig.timelineOf(holder.item), box = boxOf(rig, holder.el);
+        if (!box)
+            continue;
+        const W = box.x1 - box.x0, H = box.y1 - box.y0, cx = (box.x0 + box.x1) / 2;
+        if (!(W > 0 && H > 0))
+            continue;
+        // Seen from the side it looks up by turning away from where the face points; from the front it only tilts a little.
+        const toOuter = way.slice(at, way.length).reduce((m, step) => mul(m, step.el.m), holder.el.m), lips = timelineBox(rig, timeline, 0, toOuter, 0);
+        const off = lips ? ((lips.x0 + lips.x1) / 2 - cx) / W : 0;
+        parts.head = { x: cx, y: box.y1, tall: H, way: off > 0.06 ? -1 : 1 };
+        outer.layers.forEach((layer) => {
+            if (!drawn(layer))
+                return;
+            const first = layer.frames.find((key) => key.elements.length), on = joined((first?.elements || []).map((el) => boxOf(rig, el)));
+            // Hair, a hat, glasses on layers of their own go with the head.
+            const along = Boolean(on) && on.y0 < box.y0 + 0.35 * H && on.y1 < box.y1 + H && on.x1 - on.x0 > 0.45 * W && on.x1 - on.x0 < 2 * W && Math.abs((on.x0 + on.x1) / 2 - cx) < 0.35 * W;
+            for (const key of layer.frames)
+                for (const el of key.elements)
+                    if (layer === holder.layer ? el.k === "instance" && (el.item === headItem || key.elements.length === 1) : along)
+                        parts.moves.set(el, { as: "head" });
+        });
+        // The eyebrows: the topmost dark, wide and thin drawings of the face, over the mouth.
+        const face = timelineBox(rig, rig.timelineOf(headItem), 0, IDENTITY, 0), tall = face.y1 - face.y0, broad = face.x1 - face.x0;
+        const inHead = timelineBox(rig, timeline, 0, way.slice(at).reduce((m, step) => mul(m, step.el.m), IDENTITY), 0);
+        const found = [];
+        const look = (item, m, depth) => {
+            for (const layer of rig.timelineOf(item)?.layers || []) {
+                if (!drawn(layer))
+                    continue;
+                for (const el of (0, evaluate_1.layerStateAt)(layer, 0)?.key.elements || []) {
+                    const b = boxOf(rig, el, m);
+                    if (!b)
+                        continue;
+                    const w = b.x1 - b.x0, h = b.y1 - b.y0, mid = ((b.y0 + b.y1) / 2 - face.y0) / tall;
+                    const top = inHead ? (inHead.y0 - face.y0) / tall : 0.8;
+                    if (w > 0.1 * broad && w < 0.75 * broad && h > 0.004 * tall && h < 0.14 * tall && w > 1.6 * h && mid > 0.22 && mid < top - 0.12 && dark(rig, el)) {
+                        found.push({ el, box: b, tallHere: tall / Math.max(1e-6, Math.hypot(m[2], m[3])), layer, m });
+                        continue;
+                    }
+                    // Not into a piece that is dark all through: that is hair, and a thin strand of it is no eyebrow.
+                    if (el.k === "instance" && depth < 3 && !mouths.includes(el.item) && !dark(rig, el))
+                        look(el.item, mul(m, el.m), depth + 1);
+                }
+            }
+        };
+        look(headItem, IDENTITY, 0);
+        const y = (b) => (b.y0 + b.y1) / 2, topmost = found.sort((a, b) => y(a.box) - y(b.box))[0];
+        if (topmost) {
+            const brows = found.filter((one) => one === topmost || (y(one.box) - y(topmost.box) < 0.06 * tall && (one.box.x0 > topmost.box.x1 - 0.02 * broad || one.box.x1 < topmost.box.x0 + 0.02 * broad)));
+            for (const brow of brows) {
+                parts.moves.set(brow.el, { as: "brow" });
+                // Its other keyframes (a frown, a blink): what lies at the same place there.
+                for (const key of brow.layer.frames)
+                    for (const el of key.elements) {
+                        const b = parts.moves.has(el) ? null : boxOf(rig, el, brow.m);
+                        if (b && Math.abs(y(b) - y(brow.box)) < 0.07 * tall && Math.abs((b.x0 + b.x1) / 2 - (brow.box.x0 + brow.box.x1) / 2) < 0.1 * broad && b.y1 - b.y0 < 0.16 * tall && dark(rig, el))
+                            parts.moves.set(el, { as: "brow" });
+                    }
+            }
+            parts.browTall = topmost.tallHere;
+            parts.brows = true;
+        }
+    }
+    return parts;
+}
+/** What `talk` does to one element: a matrix to lay before its own; null: it stays. */
+function talkMatrix(parts, talk, el) {
+    const move = parts.moves.get(el);
+    if (!move)
+        return null;
+    if (move.as === "mouth") {
+        if (!talk.open)
+            return null;
+        // Taller from the upper lip down, and a little wider.
+        const sx = 1 + talk.open * 0.25, sy = 1 + talk.open;
+        return [sx, 0, 0, sy, move.x * (1 - sx), move.y * (1 - sy)];
+    }
+    if (move.as === "brow")
+        return talk.brows ? [1, 0, 0, 1, 0, -parts.browTall * 0.07 * (talk.brows > 0 ? talk.brows : talk.brows * 0.4)] : null;
+    const head = parts.head;
+    if (!head || !talk.head)
+        return null;
+    const angle = (talk.head * head.way * 5 * Math.PI) / 180, c = Math.cos(angle), s = Math.sin(angle);
+    return [c, s, -s, c, head.x - (c * head.x - s * head.y), head.y - (s * head.x + c * head.y) - head.tall * (talk.head > 0 ? 0.03 : 0.015) * talk.head];
 }
 
 };
