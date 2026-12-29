@@ -7,7 +7,9 @@ import { pathsBounds } from "@/lib/drawing";
 import { drawingShapes, MITER_LIMIT } from "@/lib/drawStroke";
 import type { SymbolPlayer } from "@/lib/native/symbolPlayer";
 import { PLAIN_DRAWING, usePickedSymbols } from "@/lib/pickedSymbols";
+import type { SwapPlayer } from "@/lib/swapParts";
 import DontShowAgain from "./DontShowAgain";
+import { CardPlayer, SwapIcon } from "./SwapPanel";
 
 /** A symbol's drawings as one small picture (each drawing where it stands in the symbol). */
 export function SymbolPreview({ children, size = 40 }: { children: EditorObject[]; size?: number }) {
@@ -38,6 +40,8 @@ export function SymbolPreview({ children, size = 40 }: { children: EditorObject[
 /** One library item as the panel shows it: `name` is the item's own name, `folder` the folder path it is in ("A/B" = B inside A). */
 /** `readOnly`: browsed only (a character's pose in This project): double-clicking its name opens it instead of renaming it. */
 export type LibraryEntry = { id: string; name: string; folder?: string; locked?: boolean; readOnly?: boolean };
+/** A movement: parts that move together in a pose (a whole arm), shown as one moving card. `group`: its folder ("Left Arm"); `name`: the pose; `owner`: the other character it is of (left out: the open one). */
+export type LibraryMovement = { id: string; group: string; name: string; owner?: { id: string; name: string }; thumb: string | null; player: SwapPlayer };
 /**
  * What the Library panel shows and does: the scene's symbols (EditorShell) or, inside a character, the character's own library
  * (NativePoseEditor, lib/native/libraryOps). The same panel, menu, shortcuts and dialogs for both.
@@ -51,6 +55,11 @@ export type LibraryModel = {
   removed?: { count: number; onPutBack: () => void };
   /** A pose's Library lists only the symbols the pose uses; this shows the rest too (`hidden`: how many are left out). */
   showAll?: { on: boolean; hidden: number; onChange: (on: boolean) => void };
+  /**
+   * Inside a pose: the character's movements, listed first (the user, 29 Dec 2026). `find` hands them over as they are found, until what it
+   * answers is called; again when `key` changes. `onUse`: put on the open pose (answers whether it was done). With these, the panel has a search box.
+   */
+  movements?: { key: string; /** Changes with the parts picked on the stage: only their movements are listed. */ parts: string; /** Two or more are picked together: the list shows their movements, not their symbols. */ several: boolean; find: (show: (list: LibraryMovement[], busy: boolean) => void) => () => void; onUse: (id: string) => Promise<boolean>; dragType: string };
   /** Folders (paths); the entries' own folders are added to them. */
   folders: string[];
   /** Instances of each item (worked out when asked: Select all unused, Delete, a row's tooltip). */
@@ -177,13 +186,16 @@ const GridGlyph = () => <svg viewBox="0 0 13 13" aria-hidden="true"><g fill="cur
 
 /** The preview at the top (Animate's): the symbol picked below, with Play / Stop. It goes on playing from one symbol to the next. */
 const NOTE_H = 20; // the line under the drawing (.cb-lib-stage padding-bottom)
-function PreviewStage({ entry, model, drawing }: { entry: LibraryEntry | null; model: LibraryModel; drawing: boolean }) {
+function PreviewStage({ entry, movement, model, drawing }: { entry: LibraryEntry | null; movement: LibraryMovement | null; model: LibraryModel; drawing: boolean }) {
   const [playing, setPlaying] = useState(false);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const stage = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const id = entry?.id ?? null, make = model.player;
-  const player = useMemo(() => { try { return id && make ? make(id) : null; } catch { return null; } }, [id, make]);
+  const symbol = useMemo(() => { try { return id && make ? make(id) : null; } catch { return null; } }, [id, make]);
+  const moving = useMemo<SymbolPlayer | null>(() => (movement ? { frames: movement.player.length, fps: movement.player.fps, kind: "pose", draw: movement.player.draw } : null), [movement]);
+  const player = moving ?? symbol;
+  useEffect(() => { if (moving) setPlaying(true); }, [moving]);
   useEffect(() => {
     const box = stage.current;
     if (!box) return;
@@ -211,7 +223,7 @@ function PreviewStage({ entry, model, drawing }: { entry: LibraryEntry | null; m
     next = requestAnimationFrame(step);
     return () => cancelAnimationFrame(next);
   }, [player, running, size.w, size.h]);
-  const note = !entry ? (drawing ? "The part picked is a drawing, not a symbol" : "Pick a symbol to see it here") : !player ? "" : player.kind === "self" ? `Its own movement · ${player.frames} frames` : player.kind === "pose" ? `How it moves in the pose · ${player.frames} frames` : "Does not move";
+  const note = movement ? `${movement.group}, ${movement.name}${movement.owner ? ` (${movement.owner.name})` : ""} · ${movement.player.length} frames` : !entry ? (drawing ? "The part picked is a drawing, not a symbol" : "Pick a symbol to see it here") : !player ? "" : player.kind === "self" ? `Its own movement · ${player.frames} frames` : player.kind === "pose" ? `How it moves in the pose · ${player.frames} frames` : "Does not move";
   return (
     <div className="cb-lib-stage" ref={stage}>
       {player ? <canvas ref={canvas} data-kind={player.kind} /> : entry && <span className="cb-lib-stage-still">{model.preview(entry.id, Math.max(40, Math.min(size.w, size.h) - 24))}</span>}
@@ -220,6 +232,100 @@ function PreviewStage({ entry, model, drawing }: { entry: LibraryEntry | null; m
         title={running ? "Stop" : moves ? "Play: see how this symbol moves" : "This symbol does not move"} onClick={() => setPlaying((now) => !now || !moves)}>
         <svg viewBox="0 0 12 12" aria-hidden="true">{running ? <rect x="2" y="2" width="8" height="8" rx="1" fill="currentColor" /> : <path d="M2.5 1.2v9.6L10.8 6z" fill="currentColor" />}</svg>
       </button>
+    </div>
+  );
+}
+
+// ---- Movements: a folder for each arm, its cards moving under the pointer. Folders start open; which are closed is remembered.
+const MOVEMENTS_KEY = "cb-library-movements-closed";
+const savedClosed = (): string[] => { try { const saved = JSON.parse(window.localStorage.getItem(MOVEMENTS_KEY) || "[]"); return Array.isArray(saved) ? saved : []; } catch { return []; } };
+
+function MovementCard({ movement, on, dragType, onPick, onUse, onDrag }: { onDrag: (on: boolean) => void; movement: LibraryMovement; on: boolean; dragType: string; onPick: () => void; onUse: () => void }) {
+  const [hover, setHover] = useState(false);
+  return (
+    <div role="button" tabIndex={0} aria-pressed={on} className={`cb-lib-move-card ${on ? "on" : ""}`} data-movement={movement.id} draggable
+      title={`${movement.group}, ${movement.name}${movement.owner ? ` (${movement.owner.name})` : ""} — double-click, drag onto the pose or click Swap: the open pose's ${movement.group.toLowerCase()} moves like this from the frame shown`}
+      onClick={(event) => { event.stopPropagation(); onPick(); }} onDoubleClick={(event) => { event.stopPropagation(); onUse(); }}
+      onKeyDown={(event) => { if (event.target === event.currentTarget && event.key === "Enter") { event.preventDefault(); event.stopPropagation(); onUse(); } }}
+      onDragStart={(event) => { event.dataTransfer.setData(dragType, movement.id); event.dataTransfer.effectAllowed = "copy"; onDrag(true); }} onDragEnd={() => { setHover(false); onDrag(false); }}
+      onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
+      <span className="cb-lib-move-face">
+        {movement.thumb && <img src={movement.thumb} alt="" draggable={false} style={hover ? { visibility: "hidden" } : undefined} />}
+        <CardPlayer player={movement.player} on={hover} />
+        <SwapIcon className="cb-lib-move-use" onClick={onUse} title={`Swap: the open pose's ${movement.group.toLowerCase()} moves like this from the frame shown`} />
+      </span>
+      <span className="cb-lib-move-name">{movement.name}</span>
+    </div>
+  );
+}
+
+function Movements({ from, search, others, picked, onPick, onUse, onDrag }: { /** A card being dragged (null: let go). */ onDrag: (movement: LibraryMovement | null) => void; from: NonNullable<LibraryModel["movements"]>; search: string; /** Symbols the search finds too. */ others: number; picked: string | null; onPick: (movement: LibraryMovement) => void; onUse: (movement: LibraryMovement) => void }) {
+  const [closed, setClosed] = useState(savedClosed);
+  const [found, setFound] = useState<{ list: LibraryMovement[]; busy: boolean }>({ list: [], busy: true });
+  // Looked up when the folder is open (or searched) the first time: it reads every pose's drawing.
+  const wanted = !closed.includes("Movements") || Boolean(search);
+  const fromRef = useRef(from);
+  fromRef.current = from;
+  useEffect(() => {
+    if (!wanted) return;
+    setFound({ list: [], busy: true });
+    return fromRef.current.find((list, busy) => setFound({ list, busy }));
+  }, [from.key, from.parts, wanted]);
+  // The list made anew for other parts (using a movement picks them on the stage): the card used stays in sight.
+  const root = useRef<HTMLDivElement>(null), lookFor = useRef(false);
+  useEffect(() => { lookFor.current = Boolean(pickedRef.current); }, [from.parts]);
+  const pickedRef = useRef(picked);
+  pickedRef.current = picked;
+  useEffect(() => {
+    const card = lookFor.current && picked ? root.current?.querySelector(`[data-movement="${CSS.escape(picked)}"]`) : null;
+    if (card) { lookFor.current = false; card.scrollIntoView({ block: "nearest" }); }
+  }, [found, picked]);
+  const open = (name: string) => Boolean(search) || !closed.includes(name);
+  const toggle = (name: string) => setClosed((now) => {
+    const next = now.includes(name) ? now.filter((one) => one !== name) : [...now, name];
+    try { window.localStorage.setItem(MOVEMENTS_KEY, JSON.stringify(next)); } catch { /* private window */ }
+    return next;
+  });
+  const words = search.split(/\s+/).filter(Boolean);
+  const shown = found.list.filter((one) => { const text = `${one.group} ${one.name} ${one.owner?.name ?? ""}`.toLowerCase(); return words.every((word) => text.includes(word)); });
+  const groups = [...new Set(shown.map((one) => one.group))].sort();
+  if (search && !found.busy && !shown.length) return others ? null : <p className="cb-lib-empty">Nothing matches the search.</p>;
+  const head = (name: string, label: string, count: number | null, depth: number) => (
+    <div className="cb-lib-folder-head cb-lib-move-head" style={{ paddingLeft: 11 + depth * 16 }} onClick={(event) => { event.stopPropagation(); toggle(name); }}>
+      <button type="button" className="cb-lib-disclose" aria-label={`${open(name) ? "Collapse" : "Expand"} ${label}`} aria-expanded={open(name)}>
+        <svg viewBox="0 0 8 8" aria-hidden="true"><path d={open(name) ? "M1 2.2h6L4 6.2Z" : "M2.4 1l4 3-4 3Z"} fill="currentColor" /></svg>
+      </button>
+      <span className="cb-lib-folder-icon"><FolderGlyph /></span>
+      <span className="cb-lib-name">{label}</span>
+      {count != null && <em>{count}</em>}
+    </div>
+  );
+  return (
+    <div ref={root} className="cb-lib-folder cb-lib-movements" data-busy={found.busy || undefined}>
+      {head("Movements", "Movements", null, 0)}
+      {open("Movements") && <>
+        {groups.map((group) => {
+          const cards = shown.filter((one) => one.group === group && !one.owner), owners = new Map<string, { name: string; cards: LibraryMovement[] }>();
+          // The same arm of the other characters, a folder each under this one's own cards.
+          for (const one of shown) if (one.group === group && one.owner) (owners.get(one.owner.id) ?? owners.set(one.owner.id, { name: one.owner.name, cards: [] }).get(one.owner.id)!).cards.push(one);
+          const grid = (list: LibraryMovement[]) => <div className="cb-lib-move-grid">{list.map((one) => <MovementCard key={one.id} movement={one} on={picked === one.id} dragType={from.dragType} onPick={() => onPick(one)} onUse={() => onUse(one)} onDrag={(on) => onDrag(on ? one : null)} />)}</div>;
+          return (
+            <Fragment key={group}>
+              {head(group, group, cards.length, 1)}
+              {open(group) && <>
+                {cards.length > 0 && grid(cards)}
+                {[...owners].map(([id, owner]) => (
+                  <Fragment key={id}>
+                    {head(`${group}/${id}`, owner.name, owner.cards.length, 2)}
+                    {open(`${group}/${id}`) && grid(owner.cards)}
+                  </Fragment>
+                ))}
+              </>}
+            </Fragment>
+          );
+        })}
+        {!groups.length && <p className="cb-lib-empty">{found.busy ? "Looking through the poses…" : (from.parts ? "No pose has these parts." : "No whole arm was found in the poses.")}</p>}
+      </>}
     </div>
   );
 }
@@ -310,32 +416,55 @@ export default function LibraryPanel({ left, top, onClose, model, documents, doc
   const grid = view.view === "grid", [smallest, most] = VIEW_SIZES[view.view], largest = Math.max(smallest + 10, Math.min(most, geom.width - (grid ? 78 : 205)));
   const thumb = Math.min(largest, view[view.view]);
 
-  const { entries } = model;
+  const [searchText, setSearchText] = useState("");
+  const search = model.movements ? searchText.trim().toLowerCase() : "";
+  useEffect(() => setSearchText(""), [model.kind, model.title]);
+  // A movement picked: shown at the top until a symbol is.
+  const [movement, setMovement] = useState<LibraryMovement | null>(null);
+  useEffect(() => setMovement(null), [model.movements?.key]);
+  /**
+   * While a movement is being put on the pose, and just after: the new parts, picked on the stage then, are not ticked here. The movement
+   * stays picked and in sight for the next try, and Delete does not stand ready for the arm's symbols.
+   */
+  const holdUntil = useRef(0), using = useRef(false);
+  const hold = (ms: number) => { holdUntil.current = performance.now() + ms; };
+  const pickMovement = (one: LibraryMovement) => { setSelected([]); setPickedFolder(null); setMovement(one); };
+  const onUseMovement = (one: LibraryMovement) => {
+    if (using.current) return;
+    using.current = true;
+    hold(60000);
+    pickMovement(one);
+    void Promise.resolve(model.movements?.onUse(one.id)).finally(() => { using.current = false; hold(600); });
+  };
+  const entries = useMemo(() => {
+    const words = search.split(/\s+/).filter(Boolean);
+    return words.length ? model.entries.filter((e) => words.every((word) => e.name.toLowerCase().includes(word))) : model.entries;
+  }, [model.entries, search]);
   const byId = useMemo(() => new Map(entries.map((e) => [e.id, e])), [entries]);
   const folders = useMemo(() => {
     const out = new Set<string>();
     const add = (path: string | undefined) => { let p = path; while (p) { out.add(p); p = folderOf(p); } };
-    model.folders.forEach(add);
+    if (!search) model.folders.forEach(add);
     entries.forEach((e) => add(e.folder));
     const first = model.firstFolders || [];
     const rank = (f: string) => { const i = first.indexOf(f); return i < 0 ? first.length : i; };
     return [...out].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
-  }, [model.folders, entries, model.firstFolders]);
+  }, [model.folders, entries, model.firstFolders, search]);
   /** A folder's state before any click: open, unless folders start closed and it is not one of the folders open at the start. */
   const openAtStart = (path: string) => !model.foldersStartClosed || Boolean(model.openFolders?.includes(path));
-  const isOpen = (path: string) => (openAtStart(path) ? !toggled.has(path) : toggled.has(path));
+  const isOpen = (path: string) => Boolean(search) || (openAtStart(path) ? !toggled.has(path) : toggled.has(path));
   const subfolders = (parent: string | undefined) => folders.filter((f) => folderOf(f) === parent);
   const entriesIn = (folder: string | undefined) => entries.filter((e) => (e.folder || undefined) === folder);
   /** The rows in the order they are shown (for ⇧-click ranges). */
   const order = useMemo(() => {
     const out: string[] = [];
     const walk = (folder: string | undefined) => {
-      for (const sub of folders.filter((f) => folderOf(f) === folder)) if (openAtStart(sub) ? !toggled.has(sub) : toggled.has(sub)) walk(sub);
+      for (const sub of folders.filter((f) => folderOf(f) === folder)) if (search || (openAtStart(sub) ? !toggled.has(sub) : toggled.has(sub))) walk(sub);
       for (const e of entries) if ((e.folder || undefined) === folder) out.push(e.id);
     };
     walk(undefined);
     return out;
-  }, [folders, entries, toggled, model.foldersStartClosed, model.openFolders]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [folders, entries, toggled, search, model.foldersStartClosed, model.openFolders]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Ticks only on items that still exist (a deleted or undone item drops out).
   useEffect(() => { setSelected((list) => { const next = list.filter((id) => byId.has(id)); return next.length === list.length ? list : next; }); }, [byId]);
@@ -348,17 +477,23 @@ export default function LibraryPanel({ left, top, onClose, model, documents, doc
   const followKey = follow.join("\n");
   const list = useRef<HTMLDivElement>(null);
   const scrollTo = useRef<string | null>(null);
+  useEffect(() => { list.current?.scrollTo({ top: 0 }); }, [search]);
   useEffect(() => {
-    if (drawing) { setPickedFolder(null); setSelected([]); return; }
+    if (performance.now() < holdUntil.current) return;
+    if (drawing) { setMovement(null); setPickedFolder(null); setSelected([]); return; }
     if (!follow.length) return;
     setPickedFolder(null);
     setSelected(follow);
     setAnchor(follow[0]);
+    setMovement(null);
     const paths = new Set<string>();
     for (const id of follow) for (let path = byId.get(id)?.folder; path; path = folderOf(path)) paths.add(path);
     setToggled((set) => { const next = new Set(set); for (const path of paths) if (openAtStart(path)) next.delete(path); else next.add(path); return next; });
-    scrollTo.current = follow[0];
+    if (model.movements?.several) list.current?.scrollTo({ top: 0 }); else scrollTo.current = follow[0];
   }, [stagePicked, followKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Parts picked together: their movements are at the top of the list. (Not when they were picked by using one: that card stays in sight.)
+  const pickedParts = model.movements?.several ? model.movements.parts : "";
+  useEffect(() => { if (pickedParts && performance.now() >= holdUntil.current) { scrollTo.current = null; list.current?.scrollTo({ top: 0 }); } }, [pickedParts]);
   // Another view or size: what is picked stays in sight.
   useEffect(() => { if (selected[0]) scrollTo.current = selected[0]; }, [grid, thumb]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -374,7 +509,7 @@ export default function LibraryPanel({ left, top, onClose, model, documents, doc
   const folderTarget = pickedFolder || (ticked.length === 1 ? ticked[0].folder || null : null);
 
   const pick = (id: string, event: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }) => {
-    setPickedFolder(null);
+    setPickedFolder(null); setMovement(null);
     if (event.shiftKey && anchor && order.includes(anchor) && order.includes(id)) {
       const [a, b] = [order.indexOf(anchor), order.indexOf(id)].sort((x, y) => x - y);
       setSelected(order.slice(a, b + 1));
@@ -554,7 +689,7 @@ export default function LibraryPanel({ left, top, onClose, model, documents, doc
     return (
       <div key={`folder:${path}`} className={`cb-lib-folder ${overFolder === path ? "drop" : ""}`} {...folderDrop(path)}>
         <div className={`cb-lib-folder-head ${pickedFolder === path ? "on" : ""}`} style={indent(depth)}
-          onClick={(event) => { event.stopPropagation(); setSelected([]); setPickedFolder(path); }}
+          onClick={(event) => { event.stopPropagation(); setSelected([]); setMovement(null); setPickedFolder(path); }}
           onDoubleClick={(event) => { event.stopPropagation(); if (!ro && !model.isReadOnlyFolder?.(path)) setRenamingFolder(path); }}>
           <button type="button" className="cb-lib-disclose" aria-label={open ? "Collapse folder" : "Expand folder"}
             onClick={(event) => { event.stopPropagation(); setOpen(path, !open); }}>
@@ -612,10 +747,19 @@ export default function LibraryPanel({ left, top, onClose, model, documents, doc
             <button type="button" title="List them in this character's Library again" onClick={model.removed.onPutBack}>Put back</button></p>
         )}
         {model.note && <p className="cb-lib-note">{model.note}</p>}
-        <PreviewStage entry={ticked[0] ?? null} model={model} drawing={drawing} />
-        <div ref={list} className={`cb-lib-list ${grid ? "grid" : thumb > 55 ? "tall" : ""} ${overFolder === "" ? "drop" : ""}`} style={{ ["--lib-thumb" as string]: `${thumb}px` }} {...folderDrop(undefined)} onClick={() => { setSelected([]); setPickedFolder(null); }}>
+        {model.movements && (
+          <label className="cb-lib-search">
+            <svg viewBox="0 0 14 14" aria-hidden="true"><circle cx="5.8" cy="5.8" r="4.4" fill="none" stroke="currentColor" strokeWidth="1.4" /><path d="M9.2 9.2l3.8 3.8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
+            <input type="search" value={searchText} placeholder="Search the Library" aria-label="Search the Library" spellCheck={false} onChange={(event) => setSearchText(event.target.value)}
+              onKeyDown={(event) => { event.stopPropagation(); if (event.key === "Escape") { if (searchText) setSearchText(""); else event.currentTarget.blur(); } }} />
+          </label>
+        )}
+        <PreviewStage entry={ticked[0] ?? null} movement={movement} model={model} drawing={drawing} />
+        <div ref={list} className={`cb-lib-list ${grid ? "grid" : thumb > 55 ? "tall" : ""} ${overFolder === "" ? "drop" : ""}`} style={{ ["--lib-thumb" as string]: `${thumb}px`, ["--lib-move" as string]: `${grid ? thumb : 68}px` }} {...folderDrop(undefined)} onClick={() => { setSelected([]); setPickedFolder(null); setMovement(null); }}>
+          {model.movements && <Movements from={model.movements} search={search} others={entries.length} picked={movement?.id ?? null} onUse={onUseMovement} onPick={pickMovement}
+            onDrag={(one) => { if (one) { pickMovement(one); hold(60000); } else hold(2500); }} />}
           {renderLevel(undefined, 0)}
-          {!entries.length && !folders.length && <p className="cb-lib-empty">{model.emptyNote || "Select drawings and press F8 (or +) to make a symbol."}</p>}
+          {!search && !entries.length && !folders.length && <p className="cb-lib-empty">{model.emptyNote || "Select drawings and press F8 (or +) to make a symbol."}</p>}
         </div>
         <footer className="cb-lib-bar">
           <button type="button" disabled={ro} onClick={() => model.onNewFolder(pickedFolder || undefined, ticked.length ? ticked.map((e) => e.id) : undefined)} title="New Folder (the ticked items move into it)" aria-label="New Folder"><FolderGlyph /></button>

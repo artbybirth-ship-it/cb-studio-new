@@ -44,15 +44,17 @@ export type SwapChoices = {
 const SYNC_KEY = "cb-swap-synchronize", COLOURS_KEY = "cb-swap-match-colours";
 /** A tick as it was left last time; ticked the first time. */
 const savedTick = (key: string) => { try { return localStorage.getItem(key) !== "0"; } catch { return true; } };
+/** Whether swapped parts take the main one's colours, as last ticked (what is swapped without the question goes by it too). */
+export const matchColoursTicked = () => savedTick(COLOURS_KEY);
 const saveTick = (key: string, on: boolean) => { try { localStorage.setItem(key, on ? "1" : "0"); } catch { /* private window */ } };
 const ANIMATION_KEY = "cb-swap-with-animation";
 const savedAnimation = () => { try { return window.localStorage.getItem(ANIMATION_KEY) !== "0"; } catch { return true; } };
 const saveAnimation = (on: boolean) => { try { window.localStorage.setItem(ANIMATION_KEY, on ? "1" : "0"); } catch { /* not remembered */ } };
 
 /** The round Swap button (the SVG's "S" with two turning arrows). */
-export function SwapIcon({ onClick, style, className = "" }: { onClick: () => void; style?: React.CSSProperties; className?: string }) {
+export function SwapIcon({ onClick, style, className = "", title = "Swap: put another head, hand… (or pose) in its place" }: { onClick: () => void; style?: React.CSSProperties; className?: string; title?: string }) {
   return (
-    <button type="button" className={`cb-swap-button ${className}`} style={style} title="Swap: put another head, hand… (or pose) in its place" aria-label="Swap"
+    <button type="button" className={`cb-swap-button ${className}`} style={style} title={title} aria-label="Swap"
       onPointerDown={(event) => { event.stopPropagation(); event.preventDefault(); }} onMouseDown={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
       onClick={(event) => { event.stopPropagation(); onClick(); }}>
@@ -72,7 +74,7 @@ export function SwapIcon({ onClick, style, className = "" }: { onClick: () => vo
 const isUndoKey = (event: React.KeyboardEvent) => (event.metaKey || event.ctrlKey) && !event.altKey && (event.code === "KeyZ" || event.code === "KeyY");
 
 /** The part's own animation, played into a canvas over the card's picture while `on`. */
-function CardPlayer({ player, on }: { player: SwapPlayer; on: boolean }) {
+export function CardPlayer({ player, on }: { player: SwapPlayer; on: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     if (!on || !canvas.current) return;
@@ -128,18 +130,19 @@ function Cards({ cards, onPick, empty, browse = false, shown }: { cards: SwapPan
 const Tick = () => <svg viewBox="0 0 9.44 9.44"><polyline points="7.66 2.87 4.05 6.49 2.26 4.7" /></svg>;
 
 /** "Current selection will Swap:" (the user's Swap updated design): With / Without Animation, the two ticks (parts only), Cancel / OK. */
-function SwapAsk({ onOk, onCancel, partOptions }: { onOk: (choices: SwapChoices) => void; onCancel: () => void; partOptions: boolean }) {
+function SwapAsk({ onOk, onCancel, partOptions }: { onOk: (choices: SwapChoices) => void; onCancel: () => void; partOptions: boolean | "colours" }) {
   const [animation, setAnimation] = useState(savedAnimation);
   const [sync, setSync] = useState(() => savedTick(SYNC_KEY));
   const [colours, setColours] = useState(() => savedTick(COLOURS_KEY));
   const ok = () => {
     saveAnimation(animation);
-    if (partOptions) { saveTick(SYNC_KEY, sync); saveTick(COLOURS_KEY, colours); }
-    onOk({ animation, sync: partOptions && sync && animation, colours: partOptions && colours });
+    if (partOptions === true) saveTick(SYNC_KEY, sync);
+    if (partOptions) saveTick(COLOURS_KEY, colours);
+    onOk({ animation, sync: partOptions === true && sync && animation, colours: Boolean(partOptions) && colours });
   };
   return (
     <div className="cb-swap-dim" onPointerDown={(event) => { if (event.target === event.currentTarget) onCancel(); }}>
-      <div className={`cb-swap-ask ${partOptions ? "parts" : ""}`} role="alertdialog" aria-label="Swap" onKeyDown={(event) => { if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) { event.preventDefault(); ok(); } }}>
+      <div className={`cb-swap-ask ${partOptions === true ? "parts" : partOptions ? "colours" : ""}`} role="alertdialog" aria-label="Swap" onKeyDown={(event) => { if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) { event.preventDefault(); ok(); } }}>
         <div className="cb-swap-ask-title">
           <button type="button" className="cb-swap-ask-close" aria-label="Close" title="Close (Esc)" onClick={onCancel}>
             <svg viewBox="0 0 8 8" aria-hidden="true"><line x1="1" y1="1" x2="7" y2="7" /><line x1="7" y1="1" x2="1" y2="7" /></svg>
@@ -157,11 +160,11 @@ function SwapAsk({ onOk, onCancel, partOptions }: { onOk: (choices: SwapChoices)
             <i aria-hidden="true" /> Without Animation
           </label>
           {partOptions && <>
-            <label className={`tick ${sync && animation ? "on" : ""} ${animation ? "" : "off"}`}
+            {partOptions === true && <label className={`tick ${sync && animation ? "on" : ""} ${animation ? "" : "off"}`}
               title={animation ? "The part's animation plays on across the keyframes of its layer instead of starting again on each one" : "Without Animation the part holds one drawing: there is nothing to synchronize"}>
               <input type="checkbox" checked={sync && animation} disabled={!animation} onChange={(event) => setSync(event.target.checked)} />
               <i aria-hidden="true"><Tick /></i> Auto synchronize
-            </label>
+            </label>}
             <label className={`tick ${colours ? "on" : ""}`} title="The new part takes the fill, stroke, shadow and light colours of the part it replaces">
               <input type="checkbox" checked={colours} onChange={(event) => setColours(event.target.checked)} />
               <i aria-hidden="true"><Tick /></i> Match color against main.
@@ -189,8 +192,8 @@ export default function SwapPanel({ own, others, busy, what, onPick, onClose, on
   /** What the character's own section would list, for its empty message ("No other poses of this character"). */
   what: string;
   onPick: (card: SwapPanelCard, choices: SwapChoices) => void;
-  /** The question also offers Auto synchronize and Match color (a part inside a pose; not a whole character on the scene). */
-  partOptions?: boolean;
+  /** The question also offers Auto synchronize and Match color (a part inside a pose; not a whole character on the scene). "colours": Match color only (another character's whole arm). */
+  partOptions?: boolean | "colours";
   onClose: () => void;
   /** ⌘Z / ⌘⇧Z (⌘Y) typed while the search box has the caret: the editor's Undo / Redo (a swap is undone with the panel still open). */
   onUndo?: () => void;

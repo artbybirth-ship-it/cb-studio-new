@@ -76,6 +76,8 @@ export type ShapeElement = {
   cuts?: Array<[number, number]>;
   /** The turn and scale Animate had on the shape, already in its outline (keepWeights): what edits saved before that are known by (lib/native/weights). */
   grown?: [number, number, number, number];
+  /** As on an instance: a whole-arm swap's mark. */
+  armPart?: string;
 };
 export type InstanceElement = {
   k: "instance"; item: string; symbolType: string; m: Matrix; pivot: [number, number];
@@ -89,6 +91,9 @@ export type InstanceElement = {
   /** Swap (lib/swapParts): a swapped-in part moves as one piece: a move, turn or scale of it on one frame is made on every keyframe of its
    *  layer (lib/native/ops carryLinkedMoves). false: unlinked with the chain button (each keyframe on its own again). Not in Animate files. */
   swapLinked?: boolean;
+  /** Whole-arm swap (lib/armSwap): what the part is in its pose ("Left Hand", "Right Extra", "Torso", "Head"), marked when an arm is swapped, so
+   *  the next swap need not work it out from a body whose arm is now another one's. Not in Animate files. */
+  armPart?: string;
 };
 export type BitmapElement = { k: "bitmap"; item: string; m: Matrix; /** Set on pictures the old editor placed as layers: what its saved values call them. */ name?: string; /** A picture placed as a layer sits centred in a container the old editor's values move: this is the picture's place inside it (m = container · local). */ local?: Matrix };
 /** An Illustrator group inside one keyframe (CB: ⌘G on parts of one layer): a click on one picks them all. Not in Animate files. */

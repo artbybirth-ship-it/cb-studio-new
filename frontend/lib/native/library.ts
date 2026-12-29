@@ -101,6 +101,8 @@ function usesOfElements(doc: FlaDocument, elements: FlaElement[]): Uses {
   }
   return uses;
 }
+/** The art brushes `elements` draw with, also inside their symbols. */
+export const brushesOfElements = (doc: FlaDocument, elements: FlaElement[]): string[] => [...usesOfElements(doc, elements).brushes];
 
 // ---------- renaming
 type Names = { symbol: (item: string) => string; bitmap: (name: string) => string; brush: (id: string) => string; hasSymbol: (item: string) => boolean; hasBitmap: (name: string) => boolean };

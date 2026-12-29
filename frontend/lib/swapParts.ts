@@ -228,7 +228,7 @@ const cacheOf = <T,>(store: WeakMap<NativeRenderer, Map<string, T>>, renderer: N
   if (!map) { map = new Map(); store.set(renderer, map); }
   return map;
 };
-const ownBoxCached = (renderer: NativeRenderer, element: InstanceElement, fresh = false): Box | null => {
+export const ownBoxCached = (renderer: NativeRenderer, element: InstanceElement, fresh = false): Box | null => {
   const cache = cacheOf(boxCache, renderer), id = `${element.item}\n${element.first || 0}`;
   if (!fresh && cache.has(id)) return cache.get(id)!;
   const box = ownBox(renderer, element);
@@ -552,7 +552,7 @@ async function partCard(character: Html5CharacterLibraryCharacter, action: Html5
 // ---------- loading ahead, measuring ahead
 const poseLoads = new Map<string, Promise<{ pose: PoseSource; source: NativeLoaded } | null>>();
 /** A pose's file, found and loaded (once a page; null: no file, or it could not be loaded, and it is tried again next time). */
-function poseLoadOf(action: Html5CharacterLibraryAction): Promise<{ pose: PoseSource; source: NativeLoaded } | null> {
+export function poseLoadOf(action: Html5CharacterLibraryAction): Promise<{ pose: PoseSource; source: NativeLoaded } | null> {
   const id = action.assetUrl.split("?")[0];
   let found = poseLoads.get(id);
   if (!found) {

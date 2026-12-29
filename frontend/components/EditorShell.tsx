@@ -5694,13 +5694,19 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     })();
     return () => { alive = false; };
   }, [nativeKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** Frames an arm swap has just made the open pose longer: the character's clip on the scene is lengthened with the same change. */
+  const poseLongerRef = useRef(0);
   /** Every change made in the native editor is kept on the placed character at once (one scene undo step each). */
   const saveNativePose = useCallback((target: NativeInPlace, edits: import("@/lib/native/store").NativeEdits | null) => {
     // A player already loaded answers; else the engine's placement (the same box, lib/native/exportFit). Asking never loads one (C4d-1).
     const fit = playerFitOf(frameAccessRef.current?.(target.objectId, true)) ?? engineFitRef.current?.(target.objectId) ?? null;
+    const longer = poseLongerRef.current;
+    poseLongerRef.current = 0;
     mutate((data) => {
       const placed = data.objects.find((item) => item.id === target.objectId);
       if (!placed) return;
+      // (Whole milliseconds, not over the last frame: a hair more would give the scene an empty frame at its end.)
+      if (longer && placed.actionDurationMs) placed.actionDurationMs = Math.floor(((Math.round((placed.actionDurationMs / 1000) * TIMELINE_FPS) + longer) / TIMELINE_FPS) * 1000);
       const all = { ...(placed.nativePose || {}) };
       if (edits) all[target.js] = edits; else delete all[target.js];
       if (Object.keys(all).length) placed.nativePose = all; else delete placed.nativePose;
@@ -9809,6 +9815,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                     onSave={walk ? refuseWalkEdit : (edits) => saveNativePose(target, edits)}
                     transformRef={nativeTransformRef}
                     onItemsRenamed={walk ? undefined : (renames) => renameColourScopes(target.objectId, renames)}
+                    onPoseLonger={walk ? undefined : (frames) => { poseLongerRef.current = frames; }}
                     colourPick={sceneColourTool || frPicking || boxPicking ? handleStageColorPress : null}
                     onColourFrame={(frame) => { nativeColourRef.current = frame ? { objectId: target.objectId, frame } : null; }}
                     onScope={setNativeScope}

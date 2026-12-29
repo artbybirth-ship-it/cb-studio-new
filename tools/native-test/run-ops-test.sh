@@ -89,3 +89,10 @@ node "$out/swap/swap_colours.test.js"
 (cd "$here/../../frontend" && npx tsc lib/native/weights.ts --outDir "$out/weights" --module commonjs --target es2020 --skipLibCheck --moduleResolution node)
 cp "$here/weights.test.js" "$out/weights/"
 node "$out/weights/weights.test.js"
+
+# Swap: the whole arm with its movement (lib/armSwap.ts)
+(cd "$here/../../frontend" && npx tsc lib/armSwap.ts --outDir "$out/arm" --module commonjs --target es2020 --skipLibCheck --moduleResolution node >/dev/null 2>&1 || true)
+# (the panel's pictures and the file loading are not part of these: left empty)
+echo "" > "$out/arm/poseThumbs.js"; echo "" > "$out/arm/swapParts.js"
+cp "$here/arm_swap.test.js" "$out/arm/"
+node "$out/arm/arm_swap.test.js"

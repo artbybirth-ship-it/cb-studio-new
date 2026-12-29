@@ -12,14 +12,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { BOX_H, BOX_W, colourAtPoint, paletteOf, relativesOf, type Fit } from "../lib/native/character";
-import type { Cmd, Ease, Fill, FlaDocument, FlaElement, Keyframe, Layer, Matrix, Path, ShapeElement, Stroke, Timeline } from "../lib/fla/xfl";
+import type { Brush, Cmd, Ease, Fill, FlaDocument, FlaElement, Keyframe, Layer, LibrarySymbol, Matrix, Path, ShapeElement, Stroke, Timeline } from "../lib/fla/xfl";
 import { styleColour, type NativeRenderer } from "../lib/native/render";
 import { blankKeyframes, clearKeyframe, commit, copyFrames, moveFrames, reverseFrames, synchronizeSymbols, setTween, cutFrames, deleteLayers, duplicateLayers, pasteFrames, type FrameClip, history, insertBlankKeyframe, insertLayer, renameLayer, setLayerLocked, insertFrames, insertKeyframe, moveKeyframe, redo, removeFrames, resolveElements, setEase, setElement, setKeyElements, setLayerOff, setMatrix, swapSymbol, swapSymbolFit, setSwapLinked, levelLinked, fileLayerOf, carryLinkedMoves, undo, type History } from "../lib/native/ops";
 import { addAnchor, bendEdge, convertAnchor, curvedAt, pullAnchor, deleteAnchors, edgeAt, moveAnchors, movePoint, samePoint, shapeOutlines, shapePoints, type EdgeRef, type PointRef, type Pt } from "../lib/native/points";
 import { innerFrame, layerStateAt } from "../lib/native/evaluate";
 import { applyEdits, editsOf, libraryStateOf, parseEdits, serializeEdits, type NativeEdits } from "../lib/native/store";
 import { deleteLibraryItems, duplicateLibraryItems, folderOf, leafOf, libraryFolders, libraryItems, libraryUses, lockLibraryItems, newLibraryItem, renameLibraryItems, setLibraryFolders } from "../lib/native/libraryOps";
-import { IDENTITY, addPicture, importElements, importedOf, invert, mul, poseScale, registerLibrary } from "../lib/native/library";
+import { IDENTITY, addPicture, brushesOfElements, importElements, importedOf, invert, mul, poseScale, registerLibrary } from "../lib/native/library";
 import { copyClip, readClip } from "../lib/native/clipboard";
 import { loadNativeDoc } from "../lib/native/loadDoc";
 import { EaseControl } from "./Timeline";
@@ -69,9 +69,10 @@ import { loadMemory, onMemory, rememberNames, type NameRecord } from "../lib/mem
 import { bitsFrom, closeName, encodeBits, namesFor, type PartLook } from "../lib/nameMemory";
 import { autoNamePose, centredIn, matchInner, microCount, nameFromFile, namesOfPose, placeKey, sideless, oppositeName, pairsOf, partsAt, partsLeft, usedByPose, wrappedOf, withEnding, withName, withoutEnding, wrongSides, type PartBox } from "../lib/rig";
 import type { RigNames } from "../lib/html5CharacterCatalog";
-import SwapPanel, { SwapIcon, type SwapChoices, type SwapPanelCard } from "./SwapPanel";
-import { alignsByChin, containerOf, findCharacterSwaps, findSwaps, fitMatrix, partNameOf, partWords, partsInside, relativeSize, signatureOf, sizeOf, warmSwaps, type SwapCard, type SwapContext, type SwapWanted } from "../lib/swapParts";
-import { colourMatch, recolouredCopies, shortHash } from "../lib/swapColours";
+import SwapPanel, { SwapIcon, matchColoursTicked, type SwapChoices, type SwapPanelCard } from "./SwapPanel";
+import { alignsByChin, containerOf, findCharacterSwaps, findSwaps, fitMatrix, ownBoxCached, partNameOf, partWords, partsInside, relativeSize, signatureOf, sizeOf, warmSwaps, type SwapCard, type SwapContext, type SwapWanted } from "../lib/swapParts";
+import { ARM_ROLES, armTransform, findArmMovements, findArms, findArmSwaps, findOtherArms, armReach, isBackView, layersOf, markArms, markedArms, movementOf, armPartsAt, refitAll, shoulderTop, swapArmParts, wantCount, wantKey, wantName, wantedRoles, type ArmCard, type ArmMovement, type ArmPart, type ArmWant, type PoseArms, type Side } from "../lib/armSwap";
+import { armColourMatch, colourMatch, painterOf, recolouredBrush, recolouredCopies, shortHash } from "../lib/swapColours";
 
 /** Auto rig (lib/rig): the names of the open pose's parts. */
 export type NativeRig = {
@@ -294,7 +295,7 @@ export type NativeStageTool =
   | { kind: "erase"; mode: EraseMode; size: () => number };
 export type NativeChange = { kind: "rotate"; angle: number } | { kind: "reflect"; angle: number } | { kind: "scale"; fx: number; fy: number };
 
-export default function NativePoseEditor({ doc, renderer, poses, initialEdits, onChange, flaUrl, uploadPicture, acceptPictures, pictureSize, embedded, crumbs, onStepOut, transformRef, colourPick: colourPickGiven, onColourFrame, onScope, pointTool, onPointTool, onNotice, redrawKey, note: outsideNote, sceneHistory, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool: drawToolGiven = null, onLibrary, libraryRemoved, enginePaint = null, rig = null, swap = null, startAt, stageTool = null, onItemsRenamed }: {
+export default function NativePoseEditor({ doc, renderer, poses, initialEdits, onChange, flaUrl, uploadPicture, acceptPictures, pictureSize, embedded, crumbs, onStepOut, transformRef, colourPick: colourPickGiven, onColourFrame, onScope, pointTool, onPointTool, onNotice, redrawKey, note: outsideNote, sceneHistory, placement, onViewZoom, onViewZoomRect, onViewZoomStep, onViewPan, zoomTool, playToggle, drawTool: drawToolGiven = null, onLibrary, libraryRemoved, enginePaint = null, rig = null, swap = null, startAt, stageTool = null, onItemsRenamed, onPoseLonger }: {
   /** In place: Auto rig, for a character that can have it. */
   rig?: NativeRig | null;
   /** In place: Swap (lib/swapParts): the character, its pose and the other characters, for the Swap button beside a picked part. */
@@ -373,6 +374,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   onLibrary?: (library: NativeLibrary | null) => void;
   /** In place: changes when a tap of Space in the scene editor plays or pauses the pose (as the timeline's play button does). */
   playToggle?: number;
+  /** In place: an arm swap made the pose `frames` longer (said just before the change itself). */
+  onPoseLonger?: (frames: number) => void;
 }) {
   // In rigging mode a click on the stage picks the part to name: no drawing or colour tool.
   const rigging = Boolean(embedded && rig?.on && rig.ending);
@@ -1309,7 +1312,11 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     }
   }, [base, working, symbol, doc, stack, elIndex, layerIndex, frame, loadedHere]);
   // ---- Swap (Swap.svg): the picked part, by its Auto rig name, for the same part of another pose or of another character (lib/swapParts).
-  const [swapOpen, setSwapOpen] = useState<{ symbol: string; layer: number; el: number; item: string; name: string } | null>(null);
+  const [swapOpen, setSwapOpen] = useState<{ symbol: string; layer: number; el: number; item: string; name: string; arm?: { want: ArmWant; need: ArmWant } } | null>(null);
+  const [armCards, setArmCards] = useState<{ cards: ArmCard[]; busy: boolean }>({ cards: [], busy: false });
+  /** The picked arm parts' "From other Characters", and those of the one clicked there (shown instead of the own ones). */
+  const [armOthers, setArmOthers] = useState<{ cards: ArmCard[]; busy: boolean }>({ cards: [], busy: false });
+  const [armBrowse, setArmBrowse] = useState<{ characterId: string; cards: ArmCard[]; busy: boolean } | null>(null);
   const [swapCards, setSwapCards] = useState<{ own: SwapCard[]; others: SwapCard[]; busy: boolean }>({ own: [], others: [], busy: false });
   const swapRun = useRef(0);
   // A card of "From other Characters" clicked: that character's matching parts, shown in the upper section instead of the own ones.
@@ -1317,14 +1324,65 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const swapBrowseRun = useRef(0);
   const swapWanted = useRef<SwapWanted | null>(null);
   const swapTimelineOf = (item: string) => working.get(item) ?? doc.symbols.get(item)?.timeline;
+  /** The open pose's name for `back` views, and its rig names. */
+  const armNames = () => rig?.names ?? swap?.namesFor(swap.character.id, swap.actionId) ?? {};
+  const backView = () => isBackView(swap?.character.actions.find((action) => action.id === swap.actionId)?.actionName || "");
+  // The open pose's arms on the frame shown (kept until the pose, the frame or what is picked changes: they are asked for on every draw).
+  const armsKept = useRef<{ key: unknown[]; arms: PoseArms } | null>(null);
+  const armsNow = (picks: Sel[] = []): PoseArms => {
+    const names = armNames(), back = backView(), key = [working, doc, stack[0].item, frame, back, JSON.stringify(names), JSON.stringify(picks.map(({ layer, el }) => [layer, el]))];
+    const kept = armsKept.current;
+    if (kept && kept.key.every((value, i) => value === key[i])) return kept.arms;
+    const arms = findArms(swapTimelineOf, stack[0].item, names, (element) => ownBoxCached(renderer, element), { frame, back, picks });
+    armsKept.current = { key, arms };
+    return arms;
+  };
+  const armParts = (arms: PoseArms, side: Side): ArmPart[] => { const arm = arms[side], timeline = swapTimelineOf(stack[0].item); return arm && timeline ? armPartsAt(arm, timeline, frame) : []; };
+  /**
+   * The arm parts picked (of the pose itself): what is picked is what is swapped, the forearm and hand, a whole arm, both hands… What else is
+   * picked with them (a box drawn round an arm often catches the body behind it) is left out. `need`: all that those arms have on this frame.
+   */
+  const pickedArms = (): { want: ArmWant; need: ArmWant; parts: ArmPart[] } => {
+    const want: ArmWant = {}, need: ArmWant = {}, found: ArmPart[] = [];
+    if (!swap || symbol !== stack[0].item || elIndex == null) return { want, need, parts: found };
+    const picks = selected(), arms = armsNow(picks);
+    for (const side of ["Left", "Right"] as Side[]) {
+      const parts = armParts(arms, side), mine = parts.filter((part) => picks.some((sel) => sel.layer === part.layer && sel.el === part.el));
+      if (!mine.length) continue;
+      want[side] = mine.map((part) => part.role); need[side] = parts.map((part) => part.role); found.push(...mine);
+    }
+    return { want, need, parts: found };
+  };
+  /** The Swap panel: for the part picked, or for the arm parts picked together. */
   const openSwap = () => {
-    if (!swap || !base || elIndex == null) return;
-    const layer = base.layers[layerIndex], el = layer && resolveElements(layer, frame)[elIndex];
+    const layerAt = layerIndex, elAt = elIndex;
+    if (!swap || !base || elAt == null) return;
+    const layer = base.layers[layerAt], el = layer && resolveElements(layer, frame)[elAt];
     if (!el || el.k !== "instance") { say("Swap works on a symbol: pick a head, a hand… on the stage"); return; }
     const names = rig?.names ?? swap.namesFor(swap.character.id, swap.actionId);
-    const name = partNameOf(swapTimelineOf, stack[0].item, names, symbol, base.layers, layerIndex, elIndex, el.item);
+    const name = partNameOf(swapTimelineOf, stack[0].item, names, symbol, base.layers, layerAt, elAt, el.item);
     // The part it sits in, by name ("Head" for a face inside the head): a look-alike in a part of that name is preferred.
     const parentName = symbol === stack[0].item ? "" : namesOfPose(swapTimelineOf, stack[0].item, names).items.get(symbol) || "";
+    const { want, need, parts } = pickedArms();
+    if (parts.length > 1) {
+      const run = ++swapRun.current, live = () => swapRun.current === run;
+      swapBrowseRun.current += 1;
+      setSwapBrowse(null);
+      setSwapOpen({ symbol, layer: layerAt, el: elAt, item: el.item, name: wantName(want), arm: { want, need } });
+      setArmCards({ cards: [], busy: true });
+      setArmOthers({ cards: [], busy: true });
+      setArmBrowse(null);
+      void findArmSwaps(swap, swap.character, want, need, { actionId: swap.actionId, items: parts.map((part) => part.item) }, (cards, busy) => setArmCards({ cards, busy }), () => !live()).catch((error: unknown) => {
+        if (!live()) return;
+        setArmCards((now) => ({ ...now, busy: false }));
+        say(`Swap could not look through the poses: ${error instanceof Error ? error.message : "no connection"}`);
+      }).then(() => (live() ? findOtherArms(swap, want, need, (cards, busy) => setArmOthers({ cards, busy }), () => !live()) : undefined)).catch((error: unknown) => {
+        if (!live()) return;
+        setArmOthers((now) => ({ ...now, busy: false }));
+        say(`Swap could not look through the other characters: ${error instanceof Error ? error.message : "no connection"}`);
+      });
+      return;
+    }
     renderer.overrides.clear();
     for (const [item, timeline] of working) renderer.overrides.set(item, timeline);
     const look = signatureOf(renderer, el);
@@ -1332,7 +1390,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const run = ++swapRun.current;
     swapBrowseRun.current += 1;
     setSwapBrowse(null);
-    setSwapOpen({ symbol, layer: layerIndex, el: elIndex, item: el.item, name });
+    setSwapOpen({ symbol, layer: layerAt, el: elAt, item: el.item, name });
     setSwapCards({ own: [], others: [], busy: true });
     const wanted: SwapWanted = { name, parent: parentName, current: el.item, look, size, inside: partsInside(swapTimelineOf, el.item), container: containerOf(renderer, doc, swapTimelineOf, stack[0].item, symbol, true) };
     swapWanted.current = wanted;
@@ -1342,7 +1400,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       say(`Swap could not look through the characters: ${error instanceof Error ? error.message : "no connection"}`);
     });
   };
-  const closeSwap = () => { swapRun.current += 1; swapBrowseRun.current += 1; setSwapBrowse(null); setSwapOpen(null); };
+  const closeSwap = () => { swapRun.current += 1; swapBrowseRun.current += 1; setSwapBrowse(null); setArmBrowse(null); setSwapOpen(null); };
   /** The upper section shows `characterId`'s matching parts (null: the character's own again). */
   const browseSwap = (characterId: string | null) => {
     const run = ++swapBrowseRun.current;
@@ -1353,6 +1411,18 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     void findCharacterSwaps({ ...swap, ownDoc: doc }, wanted, characterId, (cards, busy) => setSwapBrowse({ characterId, cards, busy }), () => !live()).catch((error: unknown) => {
       if (!live()) return;
       setSwapBrowse((now) => (now ? { ...now, busy: false } : now));
+      say(`Swap could not look through that character: ${error instanceof Error ? error.message : "no connection"}`);
+    });
+  };
+  /** The same for arm parts picked together: that character's poses with them. */
+  const browseArms = (characterId: string | null) => {
+    const run = ++swapBrowseRun.current, live = () => swapBrowseRun.current === run;
+    const other = swap?.characters.find((one) => one.id === characterId), arm = swapOpen?.arm;
+    if (!other || !swap || !arm) { setArmBrowse(null); return; }
+    setArmBrowse({ characterId: other.id, cards: [], busy: true });
+    void findArmSwaps(swap, other, arm.want, arm.need, null, (cards, busy) => setArmBrowse({ characterId: other.id, cards, busy }), () => !live()).catch((error: unknown) => {
+      if (!live()) return;
+      setArmBrowse((now) => (now ? { ...now, busy: false } : now));
       say(`Swap could not look through that character: ${error instanceof Error ? error.message : "no connection"}`);
     });
   };
@@ -1367,6 +1437,14 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (swapOpen && swapItemNow && swapItemNow !== swapOpen.item) openSwap();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [swapItemNow]);
+  // A part picked as well, or let go, with the panel open: it shows what is picked now.
+  const picksKey = elIndex == null ? "" : `${symbol}\n${JSON.stringify([[layerIndex, elIndex], ...others.map((sel) => [sel.layer, sel.el])])}`;
+  useEffect(() => {
+    if (!swapOpen || !picksKey) return;
+    const { want, parts } = pickedArms(), was = swapOpen.arm ? wantKey(swapOpen.arm.want) : "";
+    if (parts.length > 1 ? wantKey(want) !== was : was && swapOpen.layer === layerIndex && swapOpen.el === elIndex) openSwap();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [picksKey]);
   const doSwap = async (card: SwapCard, { animation, sync, colours }: SwapChoices) => {
     const still = !animation;
     const pick = card.pick, at = swapOpen;
@@ -1412,6 +1490,137 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       say(error instanceof Error ? `Could not swap: ${error.message}` : "Could not swap");
     }
   };
+  /**
+   * The arm parts picked: each takes the picked pose's drawing. With Animation its movement too, from the frame shown (the pose made longer
+   * if the movement is); without it the pose keeps its own movement.
+   */
+  const doArmSwap = (card: ArmCard, { animation, colours }: SwapChoices) => {
+    if (card.pick && swapOpen?.arm && swapOpen.symbol === symbol) void putArm(card, swapOpen.arm.want, animation, colours);
+  };
+  /**
+   * Another character's arm in this one's colours. `elements`: as its own file has them; `copies`: the same, brought into this file. Answers
+   * the copies with recoloured symbols in place (the originals stay as they are, as for a part: doSwap).
+   */
+  const armInOwnColours = async (elements: FlaElement[], copies: FlaElement[], source: FlaDocument, theirs: ArmPart[], ours: ArmPart[]): Promise<FlaElement[]> => {
+    const noName = () => "", itemsOf = (list: FlaElement[]) => [...new Set(list.flatMap((el) => (el.k === "instance" ? [el.item] : [])))];
+    const match = armColourMatch(theirs.map(({ element }) => ({ element, timelineOf: (item: string) => source.symbols.get(item)?.timeline, nameOf: noName })),
+      ours.map(({ element }) => ({ element, timelineOf: swapTimelineOf, nameOf: noName })), elements, brushesOfElements(source, elements).map((id) => source.brushes[id]?.svg || ""));
+    if (!match.fill.size && !match.stroke.size) return copies;
+    // One copy for each symbol and set of colours: the same arm swapped in again uses it again.
+    const inHand = [...working].filter(([item]) => item !== symbol).map(([item, timeline]) => (doc.symbols.get(item)?.timeline === timeline ? "" : item + JSON.stringify(timeline))).join("");
+    const stamp = shortHash(JSON.stringify([[...match.fill], [...match.stroke]]) + inHand), renamed = new Map<string, string>(), symbols: Record<string, LibrarySymbol> = {};
+    // (A hand can be an art brush: the whole drawing stretched along a line.)
+    const brushes: Record<string, Brush> = {}, rebrushed = new Map<string, string>();
+    for (const id of brushesOfElements(doc, copies)) {
+      const brush = doc.brushes[id], svg = brush && recolouredBrush(brush.svg, match);
+      if (brush && svg !== brush.svg) { brushes[`Matched ${stamp}/${id}`] = { ...brush, svg: svg! }; rebrushed.set(id, `Matched ${stamp}/${id}`); }
+    }
+    for (const item of itemsOf(copies)) {
+      const made = recolouredCopies(item, (one) => doc.symbols.get(one), swapTimelineOf, match, (one) => `Matched ${stamp}/${one}`, rebrushed);
+      if (made) { renamed.set(item, made.item); Object.assign(symbols, made.symbols); }
+    }
+    await registerLibrary(loadedHere, { symbols, bitmaps: {}, brushes });
+    const painter = painterOf(match, rebrushed);
+    return copies.map((el) => (el.k === "instance" && renamed.has(el.item) ? { ...el, item: renamed.get(el.item)! } : el.k === "shape" ? painter.shape(el) : el));
+  };
+  /** Answers whether it was done (the reason not is said). */
+  const putArm = async (card: ArmCard, want: ArmWant, animation: boolean, colours: boolean): Promise<boolean> => {
+    const pick = card.pick, name = wantName(want), sides = (["Left", "Right"] as Side[]).filter((side) => wantedRoles(want, side).length);
+    if (!pick || !base || !swap || symbol !== stack[0].item) return false;
+    const other = card.characterId === swap.character.id ? null : swap.characters.find((one) => one.id === card.characterId);
+    const first = armsNow(selected()), from = pick.source.doc.symbols.get(pick.poseItem)?.timeline;
+    if (!from) return false;
+    for (const side of sides) {
+      const arm = first[side], here = armParts(first, side);
+      if (!arm || !pick.arms[side] || !wantedRoles(want, side).every((role) => here.some((part) => part.role === role))) { say(`${name}: not all there on this frame, go to a frame that shows it`); return false; }
+      const locked = (animation ? layersOf(arm, frame) : layersOf(arm)).find((index) => base.layers[index].locked);
+      if (locked != null) { say(`Layer ${base.layers[locked].name} is locked: unlock it to swap the arm`); return false; }
+    }
+    try {
+      say("Swapping…");
+      // Another character's arm reaches as far as this one's own do.
+      const [ours, theirs] = other ? await Promise.all([swap.character, other].map((one) => armReach(one, swap.namesFor))) : [null, null];
+      let timeline: Timeline = base, arms = first;
+      for (const side of sides) {
+        const roles = wantedRoles(want, side), theirParts = pick.parts[side]!;
+        // (All of the arm that both poses have: a part is sized, turned and coloured by the whole arm.)
+        const now = armPartsAt(arms[side]!, timeline, frame).filter((part) => theirParts.some((their) => their.role === part.role));
+        const sources = now.map((part) => theirParts.find((their) => their.role === part.role)!);
+        const T = armTransform({ doc: pick.source.doc, poseItem: pick.poseItem, arm: sources }, { doc, poseItem: stack[0].item, arm: now }, ours && theirs ? ours / theirs : 1);
+        if (other && roles.includes("Shoulder")) T[5] += T[0] * shoulderTop(sources, (element) => ownBoxCached(pick.source.renderer, element)) - shoulderTop(now, (element) => ownBoxCached(renderer, element));
+        const bring = async (elements: FlaElement[]) => {
+          const copies = await importElements(pick.source, elements, loadedHere);
+          return other && colours ? armInOwnColours(elements, copies, pick.source.doc, sources, now) : copies;
+        };
+        if (animation) {
+          // Every drawing the movement uses, brought into this character's file in one go.
+          const strips = movementOf(from, pick.arms[side]!, pick.arms).filter((strip) => roles.includes(strip.tie));
+          const copies = await bring(strips.flatMap((strip) => strip.keys.flatMap((key) => key.elements)));
+          let next = 0;
+          const brought = strips.map((strip) => ({ ...strip, keys: strip.keys.map((key) => ({ ...key, elements: key.elements.map(() => copies[next++]) })) }));
+          timeline = swapArmParts(timeline, arms, side, roles, brought, { timeline: from, arms: pick.arms, length: pick.length }, { frame, T });
+        } else {
+          const copies = await bring(sources.map((source) => source.element));
+          const layers = markArms(timeline, arms).layers.slice(), levelled = new Set<number>();
+          for (const { part, layer, el, item, frame: at, was, placed } of refitAll(timeline, arms[side]!, now, sources, T[0], frame)) {
+            const incoming = copies[part];
+            if (incoming.k !== "instance" || !roles.includes(sources[part].role)) continue;
+            // (On the right of the old placement, so every keyframe's move and turn still apply.)
+            layers[layer] = swapSymbolFit(layers[layer], item, incoming, mul(invert(was), placed), true, false, false);
+            if (!levelled.has(layer)) { levelled.add(layer); layers[layer] = levelLinked(layers[layer], at, el, fileLayerAt(layer)); }
+          }
+          timeline = { ...timeline, layers, length: lengthOf(layers) };
+        }
+        // The swap marked what is what: the other side, and what is picked now, are read from there.
+        arms = markedArms(timeline) ?? arms;
+      }
+      const picked: Sel[] = sides.flatMap((side) => armPartsAt(arms[side]!, timeline, frame).filter((part) => wantedRoles(want, side).includes(part.role)).map((part) => ({ layer: part.layer, el: part.el })));
+      const map = new Map(working);
+      map.set(symbol, timeline);
+      const longer = timeline.length - lengthOf(base.layers);
+      if (longer > 0) onPoseLonger?.(longer);
+      setHist((h) => (animation ? commit(h, map) : commitLinked(h, map)));
+      closeSwap();
+      if (picked.length) { setLayerIndex(picked[0].layer); setElIndex(picked[0].el); setOthers(picked.slice(1)); }
+      say(`${name} swapped, from ${card.label}${other ? ` (${other.name})` : ""}${animation ? `, moving from frame ${frame + 1}${longer > 0 ? `; the pose is ${longer} frames longer` : ""}` : ", keeping its movement"} (⌘Z undoes it)`);
+      return true;
+    } catch (error) {
+      say(error instanceof Error ? `Could not swap: ${error.message}` : "Could not swap");
+      return false;
+    }
+  };
+  // ---- the Library's Movements, put on the open pose from the frame shown: the arm parts picked on the stage, as every pose of this character
+  // and then of the others moves them; nothing picked: both whole arms.
+  const movementList = useRef<ArmMovement[]>([]);
+  const putMovement = async (id: string): Promise<boolean> => {
+    const movement = movementList.current.find((one) => one.key === id);
+    if (!movement) return false;
+    if (rigging) { say("Leave Auto rig first, then use a movement"); return false; }
+    if (symbol !== stack[0].item) { say("Step back out to the pose first: a movement goes on the pose's own arm"); return false; }
+    return putArm(movement, movement.want, true, matchColoursTicked());
+  };
+  const putMovementRef = useRef(putMovement);
+  putMovementRef.current = putMovement;
+  const swapNow = useRef(swap);
+  swapNow.current = swap;
+  /** Changes with the character, its poses and the names of their parts: the movements are looked up again. */
+  const movementsKey = useMemo(() => {
+    return swap ? JSON.stringify([swap.character, ...swap.characters.filter((one) => one.id !== swap.character.id)].map((one) => [one.id, one.name, one.actions.map((action) => [action.id, action.actionName, action.assetUrl, swap.namesFor(one.id, action.id)])])) : "";
+  }, [swap?.character, swap?.characters, rig?.names]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // (A moment later: parts are picked one after another, and the arms are looked for on each pick.)
+  const [libWant, setLibWant] = useState<{ want: ArmWant; need: ArmWant } | null>(null);
+  useEffect(() => {
+    if (!embedded || !movementsKey) return;
+    const timer = setTimeout(() => {
+      const { want, need } = pickedArms(), next = wantCount(want) ? { want, need } : null;
+      setLibWant((now) => (JSON.stringify(now) === JSON.stringify(next) ? now : next));
+    }, picksKey ? 150 : 0);
+    return () => clearTimeout(timer);
+  }, [picksKey, movementsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const armPanelCards = (list: ArmCard[], others = false): SwapPanelCard[] => list.map((card) => ({ key: card.key, label: card.label, thumb: card.thumb, note: card.note, current: card.current, player: card.player, title: `${card.label} — ${card.character}`,
+    ...(others ? { characterId: card.characterId, disabled: !card.pick, title: card.pick ? `${card.label}: click to see its parts above` : `${card.label}: no matching part` } : {}) }));
   const swapPanelCards = (list: SwapCard[], others = false): SwapPanelCard[] => list.map((card) => ({ key: card.key, label: card.label, thumb: card.thumb, note: card.note, current: card.current, player: card.player, title: card.title ? `${card.label} — ${card.title}` : `${card.label} — ${card.character}`,
     ...(others ? { characterId: card.characterId, disabled: !card.characterId, title: card.characterId ? `${card.label}: click to see its parts above` : `${card.label}: no matching part` } : {}) }));
   copyRef.current = copyPart;
@@ -1669,6 +1878,22 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       preview: (id, size) => <NativePreview item={id} draw={libraryDraw} size={size} />,
       player: libraryPlayer,
       followsStage: true,
+      ...(movementsKey ? { movements: {
+        key: movementsKey,
+        parts: libWant ? wantKey(libWant.want) : "",
+        several: Boolean(libWant && wantCount(libWant.want) > 1),
+        find: (show) => {
+          const from = swapNow.current;
+          let stopped = false;
+          if (from) void findArmMovements(from.namesFor, [from.character, ...from.characters.filter((one) => one.id !== from.character.id)], libWant ? [libWant.want] : [{ Left: ARM_ROLES }, { Right: ARM_ROLES }], libWant?.need ?? {}, (list, busy) => {
+            movementList.current = list;
+            show(list.map((one) => ({ id: one.key, group: wantName(one.want), name: one.label, thumb: one.thumb, player: one.player!, ...(one.characterId === from.character.id ? {} : { owner: { id: one.characterId, name: one.character } }) })), busy);
+          }, () => stopped).catch((error: unknown) => { if (!stopped) { show([], false); say(`The movements could not be read: ${error instanceof Error ? error.message : "no connection"}`); } });
+          return () => { stopped = true; };
+        },
+        onUse: (id) => putMovementRef.current(id),
+        dragType: "application/x-cb-movement",
+      } } : {}),
       dragType: "application/x-cb-native-symbol",
       foldersStartClosed: true,
       newSymbolName: () => { let n = 1; while (doc.symbols.has(`Symbol ${n}`)) n += 1; return `Symbol ${n}`; },
@@ -1684,7 +1909,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       onRenameFolder: (path, name) => libActionsRef.current.renameFolder(path, name),
       onDeleteFolder: (path) => libActionsRef.current.removeFolder(path),
     };
-  }, [libraryListKey, libraryTitle, doc, libraryDraw]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [libraryListKey, libraryTitle, doc, libraryDraw, movementsKey, libWant]); // eslint-disable-line react-hooks/exhaustive-deps
   // In place: the scene's Library panel (⌘L) shows this model.
   useEffect(() => {
     if (!onLibrary) return;
@@ -3596,12 +3821,12 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
                 <i style={{ display: "block", ...pivotRingStyle(density), pointerEvents: "none" }} />
               </i>}
               {/* Swap (Swap.svg): the round button just right of the picked part's box. */}
-              {swap && handleModel.single?.part.k === "instance" && !drag && (() => {
+              {swap && !drag && (handleModel.single ? handleModel.single.part.k === "instance" : pickedArms().parts.length > 1) && (() => {
                 const xs = corners.map((p) => p[0]), ys = corners.map((p) => p[1]);
-                const single = handleModel.single!, part = single.part, left = Math.max(...xs) + 14, top = (Math.min(...ys) + Math.max(...ys)) / 2 - 15;
-                const linked = part.k === "instance" && part.swapLinked === true;
+                const single = handleModel.single, part = single?.part, left = Math.max(...xs) + 14, top = (Math.min(...ys) + Math.max(...ys)) / 2 - 15;
+                const linked = part?.k === "instance" && part.swapLinked === true;
                 const toggleLink = () => {
-                  if (!base || part.k !== "instance") return;
+                  if (!base || !single || part?.k !== "instance") return;
                   const layers = base.layers.map((l, i) => {
                     if (i !== single.layer) return l;
                     const next = setSwapLinked(l, part.item, !linked);
@@ -3615,7 +3840,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
                 return <>
                   <SwapIcon className="cb-swap-on-part" style={{ left, top }} onClick={openSwap} />
                   {/* A swapped part: the chain links it across its layer's keyframes (on after a swap). */}
-                  {part.k === "instance" && part.swapLinked !== undefined && (
+                  {part?.k === "instance" && part.swapLinked !== undefined && (
                     <button type="button" className={`cb-swap-link ${linked ? "on" : ""}`} style={{ left: left + 4, top: top + 32 }} aria-pressed={linked}
                       title={linked ? "Linked: a move, turn or scale of this part on one frame is made on every keyframe of its layer. Click to unlink (fix one frame on its own)." : "Not linked: each keyframe on its own. Click to link: every keyframe is matched to this one, and a change on one frame is then made on all."}
                       onPointerDown={(event) => { event.stopPropagation(); event.preventDefault(); }} onClick={(event) => { event.stopPropagation(); toggleLink(); }}>
@@ -4758,8 +4983,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
           <div data-testid="native-editor" className="cb-native-inplace-stage" style={{ position: "absolute", inset: 0, background: rigging ? "rgba(255,255,255,.66)" : "transparent", overflow: "hidden" }}
             // A symbol dragged from the Library (⌘L) onto the pose: a new layer with it, as Animate does.
             // Pictures from the computer: a new layer each.
-            onDragOver={(event) => { if (event.dataTransfer.types.includes("application/x-cb-native-symbol") || filesOver(event)) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; } }}
-            onDrop={(event) => { const item = event.dataTransfer.getData("application/x-cb-native-symbol"); if (item) { event.preventDefault(); libActionsRef.current.add(item); return; } if (filesOver(event)) { event.preventDefault(); void dropPictures(Array.from(event.dataTransfer.files), event.clientX, event.clientY); } }}
+            onDragOver={(event) => { if (event.dataTransfer.types.includes("application/x-cb-native-symbol") || event.dataTransfer.types.includes("application/x-cb-movement") || filesOver(event)) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; } }}
+            onDrop={(event) => { const item = event.dataTransfer.getData("application/x-cb-native-symbol"); if (item) { event.preventDefault(); libActionsRef.current.add(item); return; } const movement = event.dataTransfer.getData("application/x-cb-movement"); if (movement) { event.preventDefault(); void putMovementRef.current(movement); return; } if (filesOver(event)) { event.preventDefault(); void dropPictures(Array.from(event.dataTransfer.files), event.clientX, event.clientY); } }}
             // For the headless tests: the last message, the picked part (layer, part, its X / Y) and point editing, which no panel shows here.
             data-note={note || outsideNote || ""} data-point-mode={pointMode ? "on" : "off"}
             // ...and the view: the open level -> canvas pixels, canvas pixels per CSS pixel, and whether it is placed on the scene yet.
@@ -4775,7 +5000,12 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
             {rigEl}
           </div>, embedded.stage)}
         {panelEl && createPortal(panelEl, embedded.timeline)}
-        {swapOpen && swap && <SwapPanel own={swapPanelCards(swapBrowse ? swapBrowse.cards : swapCards.own)} others={swapPanelCards(swapCards.others, true)} busy={swapBrowse ? swapBrowse.busy : swapCards.busy}
+        {swapOpen?.arm && swap && <SwapPanel key="arm" own={armPanelCards(armBrowse ? armBrowse.cards : armCards.cards)} others={armPanelCards(armOthers.cards, true)} partOptions={armBrowse ? "colours" : false} busy={armBrowse ? armBrowse.busy : armCards.busy || armOthers.busy}
+          browsing={armBrowse?.characterId ?? null} onBrowse={browseArms}
+          what={`poses of ${swap.character.name} with a ${swapOpen.name}`}
+          onPick={(picked, choices) => { const card = (armBrowse ? armBrowse.cards : armCards.cards).find((c) => c.key === picked.key); if (card) void doArmSwap(card, choices); }} onClose={closeSwap}
+          onUndo={doUndo} onRedo={doRedo} />}
+        {swapOpen && !swapOpen.arm && swap && <SwapPanel key="part" own={swapPanelCards(swapBrowse ? swapBrowse.cards : swapCards.own)} others={swapPanelCards(swapCards.others, true)} busy={swapBrowse ? swapBrowse.busy : swapCards.busy}
           what={`poses of ${swap.character.name} with a part named ${swapOpen.name}`} browsing={swapBrowse?.characterId ?? null} onBrowse={browseSwap}
           onPick={(picked, choices) => { const card = (swapBrowse ? swapBrowse.cards : swapCards.own).find((c) => c.key === picked.key); if (card) void doSwap(card, choices); }} onClose={closeSwap}
           onUndo={doUndo} onRedo={doRedo} />}

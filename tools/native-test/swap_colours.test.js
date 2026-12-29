@@ -70,4 +70,26 @@ assert.deepEqual(firsts(o.synchronizeSymbols(layer([key(0, 5, 2), { i: 5, d: 5, 
   const out = o.carryLinkedMoves(() => ({ layers: [a] }), new Map([["S", { name: "S", length: 10, layers: [b] }]]));
   assert.deepEqual(firsts(out.get("S").layers[0]), [0, 5]);
 }
+{ // A whole arm of another character: skin to skin, sleeve to sleeve, wherever each ends; a trimming keeps its colours
+  const arm = (sleeve, skin, shadow, long, trim) => new Map(Object.entries({
+    Upper: sym(shape([[solid(sleeve), box(0, 0, 40, 100)]])),
+    Lower: long ? sym(...(trim ? [shape([[solid(trim), box(0, 80, 40, 10)]])] : []), shape([[solid(sleeve), box(0, 0, 40, 100)]])) : sym(shape([[solid(skin), box(0, 0, 40, 100)]])),
+    Hand: sym(shape([[solid(shadow), box(20, 0, 10, 30)]]), shape([[solid(skin), box(0, 0, 40, 40)]], [["#5a2d10", box(0, 0, 40, 40)]])),
+    Fist: sym(shape([[solid("#ecc09a"), box(0, 0, 40, 40)]])),
+  }));
+  const parts = (map) => ["Upper", "Lower", "Hand"].map((item) => ({ element: inst(item), timelineOf: (i) => map.get(i), nameOf: () => "" }));
+  const short = arm("#b2dbd2", "#f2c79b", "#d9a273", false), long = arm("#1d8fab", "#8a5a33", "#6b4223", true, "#ecb84a");
+  let m = c.armColourMatch(parts(short), parts(long), [inst("Fist")]);
+  assert.equal(m.fill.get("#f2c79b"), "#8a5a33"); assert.equal(m.fill.get("#d9a273"), "#6b4223"); assert.equal(m.fill.get("#b2dbd2"), "#1d8fab");
+  assert.ok(m.fill.has("#ecc09a"), "another hand of the movement, a shade off, follows the skin");
+  m = c.armColourMatch(parts(long), parts(short));
+  assert.equal(m.fill.get("#1d8fab"), "#b2dbd2"); assert.equal(m.fill.get("#8a5a33"), "#f2c79b"); assert.ok(!m.fill.has("#ecb84a"), "the cuff's trimming stays");
+  // A bare arm: the sleeve takes the skin's colour
+  m = c.armColourMatch(parts(short), parts(arm("#8a5a33", "#8a5a33", "#6b4223", false)));
+  assert.equal(m.fill.get("#b2dbd2"), "#8a5a33");
+  // A hand that is an art brush, and a loose drawing
+  m = c.armColourMatch(parts(short), parts(long), [shape([[solid("#f0c090"), box(0, 0, 9, 9)]])], ['<path fill="#EFC29A"/>']);
+  assert.ok(m.fill.has("#f0c090") && m.fill.has("#efc29a"));
+  assert.equal(c.recolouredBrush('<path fill="#F2C79B" stroke="#123456"/>', m), '<path fill="#8a5a33" stroke="#123456"/>');
+}
 console.log("swap colours and synchronize: all passed");

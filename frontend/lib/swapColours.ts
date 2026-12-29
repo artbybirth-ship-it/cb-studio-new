@@ -156,12 +156,17 @@ function paint(part: ColourPart): Painted {
       ink.count += share; ink.map[at] += share; ink.names.set(entry.name, (ink.names.get(entry.name) || 0) + share);
     }
   });
+  return { inks, all: coloursIn(part.timelineOf, part.element.item) };
+}
+/** Every colour of the symbol, on any frame: "fill:#rrggbb" / "stroke:#rrggbb". */
+function coloursIn(timelineOf: TimelineOf, item: string): Set<string> {
   const all = new Set<string>();
-  for (const item of symbolsIn(part.timelineOf, part.element.item)) eachShape(part.timelineOf(item)!, (shape) => {
-    for (const style of fillsOf(shape)) for (const [color] of coloursOf(style)) { const h = hexed(color); if (h) all.add(`fill:${h}`); }
-    for (const style of strokesOf(shape)) for (const [color] of coloursOf(style.fill)) { const h = hexed(color); if (h) all.add(`stroke:${h}`); }
-  });
-  return { inks, all };
+  for (const one of symbolsIn(timelineOf, item)) eachShape(timelineOf(one)!, (shape) => inkOf(shape, all));
+  return all;
+}
+function inkOf(shape: ShapeElement, all: Set<string>) {
+  for (const style of fillsOf(shape)) for (const [color] of coloursOf(style)) { const h = hexed(color); if (h) all.add(`fill:${h}`); }
+  for (const style of strokesOf(shape)) for (const [color] of coloursOf(style.fill)) { const h = hexed(color); if (h) all.add(`stroke:${h}`); }
 }
 const fillsOf = (shape: ShapeElement): Fill[] => [...shape.fills.map((f) => f.style), ...Object.values(shape.fillStyles)];
 const strokesOf = (shape: ShapeElement): Stroke[] => [...shape.strokes.map((s) => s.style), ...Object.values(shape.strokeStyles)];
@@ -290,18 +295,9 @@ function moved(hex: string, from: Hsl, to: Hsl): string {
   return hexOf(fromHsl(to.h + dh, grey(to) ? to.s : to.s + (grey(from) || grey(c) ? 0 : c.s - from.s), Math.max(0.02, Math.min(0.98, to.l + (c.l - from.l))), 1));
 }
 
-/** What each colour of the `incoming` part becomes to go with the `main` part it replaces. Colours that stay are left out. */
-export function colourMatch(incoming: ColourPart, main: ColourPart): ColourMatch {
-  const a = paint(incoming), b = paint(main), out: ColourMatch = { fill: new Map(), stroke: new Map() };
-  const split = (painted: Painted, thin: boolean) => familiesOf([...painted.inks.values()].filter((ink) => ink.thin === thin && ink.count >= 0.5));
-  const areas = [split(a, false), split(b, false)], lines = [split(a, true), split(b, true)];
-  const faces = areFaces(areas[0], areas[1]);
-  // One facing left, the other right: whichever way they go together better.
-  const straight = pairs(areas[0], areas[1], false, FILL_PAIR, faces), turned = pairs(areas[0], areas[1], true, FILL_PAIR, faces);
-  const mirrored = turned.score > straight.score;
-  const matched = [...(mirrored ? turned : straight).list, ...pairs(lines[0], lines[1], mirrored, LINE_PAIR, faces, true).list];
-  const known = new Set<string>();
-  const set = (ink: Ink, to: string) => { out[ink.kind].set(ink.hex, to); known.add(`${ink.kind}:${ink.hex}`); };
+/** The colours of each pair of families: the base to the base, a shade to the main part's own shade, else as much darker or lighter as it was. */
+function pairUp(matched: Array<[Family, Family]>, out: ColourMatch, known: Set<string>) {
+  const set = (ink: Ink, to: string) => { const id = `${ink.kind}:${ink.hex}`; if (known.has(id)) return; out[ink.kind].set(ink.hex, to); known.add(id); };
   for (const [from, to] of matched) {
     set(from.base, to.base.hex);
     const left = [...to.shades];
@@ -313,6 +309,20 @@ export function colourMatch(incoming: ColourPart, main: ColourPart): ColourMatch
       set(shade.ink, best ? best.s.ink.hex : moved(shade.ink.hex, from.hsl, to.hsl));
     }
   }
+}
+
+/** What each colour of the `incoming` part becomes to go with the `main` part it replaces. Colours that stay are left out. */
+export function colourMatch(incoming: ColourPart, main: ColourPart): ColourMatch {
+  const a = paint(incoming), b = paint(main), out: ColourMatch = { fill: new Map(), stroke: new Map() };
+  const split = (painted: Painted, thin: boolean) => familiesOf([...painted.inks.values()].filter((ink) => ink.thin === thin && ink.count >= 0.5));
+  const areas = [split(a, false), split(b, false)], lines = [split(a, true), split(b, true)];
+  const faces = areFaces(areas[0], areas[1]);
+  // One facing left, the other right: whichever way they go together better.
+  const straight = pairs(areas[0], areas[1], false, FILL_PAIR, faces), turned = pairs(areas[0], areas[1], true, FILL_PAIR, faces);
+  const mirrored = turned.score > straight.score;
+  const matched = [...(mirrored ? turned : straight).list, ...pairs(lines[0], lines[1], mirrored, LINE_PAIR, faces, true).list];
+  const known = new Set<string>();
+  pairUp(matched, out, known);
   // Areas with no partner stay as they are; lines, details, colours not seen on the first frame (a blink's eyelid) or see-through ones
   // follow the matched area they are a shade of (the folds of a turban).
   for (const family of areas[0]) if (family.share >= DETAIL) for (const ink of [family.base, ...family.shades.map((s) => s.ink)]) known.add(`${ink.kind}:${ink.hex}`);
@@ -329,12 +339,55 @@ export function colourMatch(incoming: ColourPart, main: ColourPart): ColourMatch
   return out;
 }
 
-// ---------- the recoloured copy
 /**
- * Copies of the symbols `item` is made of that hold a matched colour (and of those they sit in), in those colours; the originals are not
- * touched, so the same part elsewhere keeps its own. `nameFor`: what a copy is called. Null when no colour changes.
+ * The same for a whole arm of another character (upper arm, forearm, hand, from the shoulder outwards, on both sides): its skin becomes the
+ * main character's skin and its sleeve the main one's sleeve, wherever each ends (a short sleeve stays a short sleeve). Skin is what the hand
+ * is mostly made of. A sleeve on a bare-armed character takes the skin's colour. `also`: everything the movement draws (other
+ * hands, a folded sleeve, loose drawings), whose colours follow the ones matched; `brushes`: the art brushes' pictures (SVG) among it.
  */
-export function recolouredCopies(item: string, symbolOf: (item: string) => LibrarySymbol | undefined, timelineOf: TimelineOf, match: ColourMatch, nameFor: (item: string) => string): { item: string; symbols: Record<string, LibrarySymbol> } | null {
+export function armColourMatch(incoming: ColourPart[], main: ColourPart[], also: FlaElement[] = [], brushes: string[] = []): ColourMatch {
+  const out: ColourMatch = { fill: new Map(), stroke: new Map() }, known = new Set<string>();
+  const sides = [incoming, main].map((parts) => {
+    const painted = parts.map(paint), areas = painted.map((one) => familiesOf([...one.inks.values()].filter((ink) => !ink.thin && ink.count >= 0.5)));
+    const hand = areas[areas.length - 1] ?? [], flesh = biggest(hand, skin) ?? hand[0];
+    const bare = (f: Family) => Boolean(flesh) && relatives(f.hsl, flesh.hsl) && [flesh.base, ...flesh.shades.map((shade) => shade.ink)].some((ink) => alike(ink.hex, f.base.hex) > 0.95);
+    // The arm above the hand, what is not skin: the sleeve first, then its trimmings.
+    const cloth = areas.slice(0, -1).flat().filter((f) => !bare(f)).sort((a, b) => b.count - a.count);
+    return { painted, flesh, bared: areas.slice(0, -1).flat().filter(bare), cloth };
+  });
+  const [a, b] = sides;
+  if (!a.flesh || !b.flesh) return out;
+  const matched: Array<[Family, Family]> = [[a.flesh, b.flesh], ...a.bared.map((f): [Family, Family] => [f, b.flesh!])];
+  const sleeve = a.cloth[0], theirs = b.cloth[0] ?? b.flesh;
+  // (The same cloth is on the upper arm and the forearm. A trimming, an embroidered cuff, keeps its colours.)
+  if (sleeve) for (const f of a.cloth) if (f === sleeve || relatives(f.hsl, sleeve.hsl)) matched.push([f, theirs]);
+  pairUp(matched, out, known);
+  for (const f of a.cloth) for (const ink of [f.base, ...f.shades.map((shade) => shade.ink)]) known.add(`${ink.kind}:${ink.hex}`);
+  // Everything else, and the outlines, follow the area they are a shade of.
+  const all = new Set(a.painted.flatMap((one) => [...one.all]));
+  for (const item of new Set(also.flatMap((el) => (el.k === "instance" ? [el.item] : [])))) for (const id of coloursIn(incoming[0].timelineOf, item)) all.add(id);
+  for (const el of also) if (el.k === "shape") inkOf(el, all);
+  for (const svg of brushes) for (const color of svg.match(HEX) ?? []) { const h = hexed(color); if (h) all.add(`fill:${h}`); }
+  for (const id of all) {
+    if (known.has(id)) continue;
+    const kind = id.startsWith("fill") ? "fill" as const : "stroke" as const, hex = id.slice(id.indexOf(":") + 1), hsl = hslOf(hex);
+    const same = out.fill.get(hex) ?? out.stroke.get(hex);
+    if (same) { out[kind].set(hex, same); continue; }
+    if (grey(hsl)) continue;
+    const near = (f: Family) => relatives(hsl, f.hsl) || (!grey(f.hsl) && turn(hsl.h, f.hsl.h) <= 20 && hsl.l < f.hsl.l && hsl.l > 0.12);
+    const home = matched.filter(([from]) => near(from)).sort((p, q) => alike(q[0].base.hex, hex) - alike(p[0].base.hex, hex))[0];
+    if (home) out[kind].set(hex, moved(hex, home[0].hsl, home[1].hsl));
+  }
+  for (const map of [out.fill, out.stroke]) for (const [from, to] of map) if (from === to) map.delete(from);
+  return out;
+}
+
+// ---------- the recoloured copy
+const HEX = /#(?:[0-9a-f]{6}|[0-9a-f]{3})\b/gi;
+/** An art brush's picture in the matched colours (the same text when none changes). */
+export const recolouredBrush = (svg: string, match: ColourMatch): string => svg.replace(HEX, (color) => { const h = hexed(color); return (h && (match.fill.get(h) ?? match.stroke.get(h))) || color; });
+/** Puts the matched colours on a drawing (`changes`: whether it holds any of them). `brushes`: art brushes with a recoloured copy, old → new. */
+export function painterOf(match: ColourMatch, brushes?: Map<string, string>): { changes: (shape: ShapeElement) => boolean; shape: (shape: ShapeElement) => ShapeElement } {
   const stop = (map: Map<string, string>, color: string) => { const h = hexed(color); return (h && map.get(h)) || color; };
   const styles = new Map<Fill, Fill>(), lineStyles = new Map<Fill, Fill>();
   const fill = (style: Fill, stroke: boolean): Fill => {
@@ -347,8 +400,20 @@ export function recolouredCopies(item: string, symbolOf: (item: string) => Libra
     kept.set(style, next);
     return next;
   };
-  const line = (style: Stroke): Stroke => { const next = fill(style.fill, true); return next === style.fill ? style : { ...style, fill: next }; };
+  const line = (style: Stroke): Stroke => { const next = fill(style.fill, true), brush = style.brush && brushes?.get(style.brush); return next === style.fill && !brush ? style : { ...style, fill: next, ...(brush ? { brush } : {}) }; };
   const changes = (shape: ShapeElement) => fillsOf(shape).some((s) => fill(s, false) !== s) || strokesOf(shape).some((s) => line(s) !== s);
+  return { changes, shape: (el) => (changes(el) ? {
+    ...el, fills: el.fills.map((f) => ({ ...f, style: fill(f.style, false) })), strokes: el.strokes.map((s) => ({ ...s, style: line(s.style) })),
+    fillStyles: Object.fromEntries(Object.entries(el.fillStyles).map(([n, s]) => [n, fill(s, false)])),
+    strokeStyles: Object.fromEntries(Object.entries(el.strokeStyles).map(([n, s]) => [n, line(s)])),
+  } : el) };
+}
+/**
+ * Copies of the symbols `item` is made of that hold a matched colour (and of those they sit in), in those colours; the originals are not
+ * touched, so the same part elsewhere keeps its own. `nameFor`: what a copy is called. Null when no colour changes.
+ */
+export function recolouredCopies(item: string, symbolOf: (item: string) => LibrarySymbol | undefined, timelineOf: TimelineOf, match: ColourMatch, nameFor: (item: string) => string, brushes?: Map<string, string>): { item: string; symbols: Record<string, LibrarySymbol> } | null {
+  const { changes, shape: recoloured } = painterOf(match, brushes);
   const items = symbolsIn(timelineOf, item), copied = new Set<string>();
   for (const one of items) eachShape(timelineOf(one)!, (shape) => { if (!copied.has(one) && changes(shape)) copied.add(one); });
   // What holds a copied symbol is copied too, up to the part itself.
@@ -365,11 +430,7 @@ export function recolouredCopies(item: string, symbolOf: (item: string) => Libra
       timeline: { ...timeline, layers: timeline.layers.map((layer) => ({ ...layer, frames: layer.frames.map((key) => ({ ...key, elements: key.elements.map((el): FlaElement => {
         if (el.k === "instance") return copied.has(el.item) ? { ...el, item: nameFor(el.item) } : el;
         if (el.k !== "shape" || !changes(el)) return el;
-        return {
-          ...el, fills: el.fills.map((f) => ({ ...f, style: fill(f.style, false) })), strokes: el.strokes.map((s) => ({ ...s, style: line(s.style) })),
-          fillStyles: Object.fromEntries(Object.entries(el.fillStyles).map(([n, s]) => [n, fill(s, false)])),
-          strokeStyles: Object.fromEntries(Object.entries(el.strokeStyles).map(([n, s]) => [n, line(s)])),
-        };
+        return recoloured(el);
       }) })) })) },
     };
   }

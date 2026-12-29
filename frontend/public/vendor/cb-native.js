@@ -5526,7 +5526,7 @@ function convertLegacy(symbols, fields, known = {}, prepared = {}, numbering = {
 defs["lib/native/library"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.mul = exports.IDENTITY = exports.importedOf = void 0;
+exports.brushesOfElements = exports.mul = exports.IDENTITY = exports.importedOf = void 0;
 exports.invert = invert;
 exports.poseScale = poseScale;
 exports.scaleThrough = scaleThrough;
@@ -5649,6 +5649,9 @@ function usesOfElements(doc, elements) {
     }
     return uses;
 }
+/** The art brushes `elements` draw with, also inside their symbols. */
+const brushesOfElements = (doc, elements) => [...usesOfElements(doc, elements).brushes];
+exports.brushesOfElements = brushesOfElements;
 function renameShape(el, names) {
     const fix = (style) => (style.brush ? { ...style, brush: names.brush(style.brush) } : style);
     return {
