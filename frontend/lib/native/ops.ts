@@ -547,10 +547,11 @@ export function reverseFrames(layer: Layer, from: number, to: number): Layer {
   return withFrames(layer, [...layer.frames.filter((k) => k.i < from || k.i > to), ...mirrored]);
 }
 
-/** Animate's Delete on selected keyframes: each keyframe that starts in from…to loses its drawing and stays a (blank) keyframe. */
+/** Animate's Delete on selected frames: each keyframe shown in from…to loses its drawing and stays a (blank) keyframe. */
 export function blankKeyframes(layer: Layer, from: number, to: number): Layer {
-  if (!layer.frames.some((k) => k.i >= from && k.i <= to && k.elements.length)) return layer;
-  return withFrames(layer, layer.frames.map((k) => (k.i >= from && k.i <= to ? { ...k, elements: [], tween: undefined, ease: undefined, rotate: undefined, morph: undefined } : k)));
+  const shown = (k: Keyframe) => k.i <= to && end(k) > from;
+  if (!layer.frames.some((k) => shown(k) && k.elements.length)) return layer;
+  return withFrames(layer, layer.frames.map((k) => (shown(k) ? { ...k, elements: [], tween: undefined, ease: undefined, rotate: undefined, morph: undefined } : k)));
 }
 
 /**

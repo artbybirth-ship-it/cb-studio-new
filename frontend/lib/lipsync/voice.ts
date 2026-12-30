@@ -87,6 +87,16 @@ export function putPitch(track: LipSync["pitch"], line: Array<[number, number]>,
 
 /** A clip's shapes, how loud each is, and its pitch, from frame `start` on. */
 export type VoiceTrack = { frames: Viseme[]; sizes: number[]; pitch: Array<[number, number]>; start: number };
+/** Only what lies between frame 0 and frame `count` of a clip that may begin before it. */
+export function cutVoice(voice: VoiceTrack, count: number, fps: number): VoiceTrack {
+  const from = Math.max(0, -voice.start), to = Math.max(from, Math.min(voice.frames.length, count - voice.start));
+  if (from === 0 && to === voice.frames.length) return voice;
+  const a = from / fps, b = to / fps;
+  return {
+    frames: voice.frames.slice(from, to), sizes: voice.sizes.slice(from, to), start: voice.start + from,
+    pitch: voice.pitch.length ? [[0, 0], ...voice.pitch.filter(([at]) => at > a && at < b).map(([at, level]): [number, number] => [at - a, level]), [b - a, 0]] : [],
+  };
+}
 /** A character's lip sync with a clip put in: what was there under the clip goes, the rest stays. */
 export const putVoice = (lip: LipSync, voice: VoiceTrack, fps: number): LipSync => ({
   ...lip,

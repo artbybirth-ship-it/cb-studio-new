@@ -28,6 +28,22 @@ export function headSpan(head: Head, kind: "multi" | "onion", playhead: number, 
   return { from: Math.max(0, at - MARKS_AROUND), to: at + MARKS_AROUND };
 }
 
+/**
+ * Loop playback (Animate): the frames that play round. More than one frame selected on the timeline (`selection`): those; else the loop
+ * markers as last dragged (`marks`); else the whole timeline, up to `last`.
+ */
+export function loopSpan(marks: FrameSpan | null | undefined, selection: FrameSpan | null | undefined, last: number): FrameSpan {
+  const picked = selection && selection.to !== selection.from ? { from: Math.min(selection.from, selection.to), to: Math.max(selection.from, selection.to) } : marks;
+  const end = Math.max(0, last);
+  if (!picked || picked.from > end) return { from: 0, to: end };
+  return { from: Math.max(0, picked.from), to: Math.min(end, picked.to) };
+}
+/** The frame `step` frames after `frame` in a loop over `span`; from outside it, the loop's first frame. */
+export function loopNext(frame: number, step: number, span: FrameSpan): number {
+  if (frame < span.from || frame > span.to) return span.from;
+  return span.from + ((frame - span.from + step) % (span.to - span.from + 1));
+}
+
 /** Onion skin shows at most this many frames on each side of the playhead (the nearest), so a long span stays quick to draw. */
 export const ONION_SIDE_MAX = 12;
 /**

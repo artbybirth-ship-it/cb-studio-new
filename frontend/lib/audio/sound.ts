@@ -9,6 +9,10 @@ export type EnvelopePoint = [number, number, number];
 /** One stretch of one sound: it starts at `at` (scene seconds), plays `length` seconds of the file from `offset`. */
 export type SoundPiece = { id: string; url: string; at: number; offset: number; length: number; points: EnvelopePoint[] };
 
+/** A sound of the main scene seen from inside a symbol: `startTime` counts from the symbol's first frame, which stands at `outer.shift` on
+ *  the scene (`outer.seconds` long); `outer.until`: where the symbol ends, in its own time. Never saved. */
+export type SceneSound = EditorObject & { outer?: { shift: number; seconds: number; until: number } };
+
 export const SOUND_SYNCS: Array<[SoundSync, string]> = [["stream", "Stream"], ["event", "Event"], ["start", "Start"], ["stop", "Stop"]];
 export const SOUND_EFFECTS: Array<[SoundEffect, string]> = [
   ["none", "None"], ["left", "Left Channel"], ["right", "Right Channel"], ["left-to-right", "Fade Left to Right"],
@@ -95,6 +99,13 @@ export function soundPlan(objects: EditorObject[], duration: number, lengthOf: (
   }
   return pieces;
 }
+
+/** The scene's sounds as heard inside a symbol (lib/sceneSymbols soundsInside), in the symbol's time. */
+export const soundPlanInside = (sounds: SceneSound[], lengthOf: (url: string) => number): SoundPiece[] => {
+  const outer = sounds[0]?.outer;
+  if (!outer) return [];
+  return soundPlan(sounds.map((o) => ({ ...o, startTime: Number(o.startTime) + outer.shift })), outer.seconds, lengthOf).map((piece) => ({ ...piece, at: piece.at - outer.shift }));
+};
 
 /** A sound's envelope as points in the file's milliseconds, so editing starts from what is heard now. */
 export function envelopeOfEffect(o: EditorObject, fileSeconds: number): EnvelopePoint[] {

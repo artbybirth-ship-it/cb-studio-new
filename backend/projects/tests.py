@@ -305,11 +305,13 @@ class MemoryTests(APITestCase):
         override.enable()
         self.addCleanup(override.disable)
 
+    EMPTY = {"words": [], "names": [], "mouths": {}, "mouthSounds": {}, "mouthSets": {}}
+
     def record(self, key="c1|Symbol 4|Layer_1|0|0", name="Left Hand"):
         return {"key": key, "name": name, "shape": "AAAA//8=", "ratio": 0.5, "at": [0.3, -0.1], "size": 0.2, "kind": "body", "character": "Sardar", "time": 1}
 
     def test_words_and_names_are_kept(self):
-        self.assertEqual(self.client.get("/api/assets/memory").json(), {"words": [], "names": []})
+        self.assertEqual(self.client.get("/api/assets/memory").json(), self.EMPTY)
         self.assertEqual(self.client.post("/api/assets/memory", {"word": "Bahubali"}, format="json").status_code, 200)
         self.client.post("/api/assets/memory", {"word": "bahubali"}, format="json")
         self.client.post("/api/assets/memory", {"names": [self.record(), self.record("other", "Head")]}, format="json")
@@ -318,10 +320,29 @@ class MemoryTests(APITestCase):
         self.assertEqual([r["name"] for r in memory["names"]], ["Head", "Right Hand"])
         self.assertEqual(self.client.get("/api/assets/memory").json(), memory)
 
+    def test_matched_mouths_go_with_the_character(self):
+        from pathlib import Path
+        folder = Path(self.dir.name) / "character_libraries" / ("a" * 32)
+        folder.mkdir(parents=True)
+        key, sound = f"/media/character_libraries/{'a' * 32}/Titu/Titu.fla", {"id": "own1", "name": "Ch", "letters": "ch"}
+        post = lambda **mouth: self.client.post("/api/assets/memory", {"mouth": {"key": key, "charts": {}, "own": [], **mouth}}, format="json")
+        self.assertEqual(post(charts={"Symbol 1": {"Ah": 3, "Ee": "x"}}, sets={"k1": {"Ah": 3}}, own=[sound]).status_code, 200)
+        memory = post(charts={"Symbol 1": {"Ah": 4}}, sets={"k2": {"Oh": 1}}, own=[sound]).json()
+        self.assertEqual(memory["mouths"], {key: {"Symbol 1": {"Ah": 4}}})
+        self.assertEqual(memory["mouthSets"], {"k1": {"Ah": 3}, "k2": {"Oh": 1}})
+        self.assertEqual(json.loads((folder / "cb-lipsync.json").read_text()), {"version": 1, "sets": {"k1": {"Ah": 3}, "k2": {"Oh": 1}}, "own": {"Titu/Titu.fla": [sound]}})
+        self.assertEqual(post(sets={"k1": {"Ah": 5}}).json()["mouthSets"], {"k2": {"Oh": 1}, "k1": {"Ah": 5}})
+        self.assertEqual(json.loads((folder / "cb-lipsync.json").read_text())["own"], {})
+        self.assertEqual([path.name for path in folder.iterdir()], ["cb-lipsync.json"], "nothing half-written is left")
+        self.assertEqual(post(sets="x").status_code, 400)
+        for elsewhere in (f"/media/character_libraries/{'b' * 32}/x.fla", "/media/character_libraries/../x.fla"):
+            self.assertEqual(self.client.post("/api/assets/memory", {"mouth": {"key": elsewhere, "charts": {}, "sets": {"k": {"Ah": 1}}}}, format="json").status_code, 200)
+        self.assertEqual([path.name for path in folder.parent.iterdir()], ["a" * 32], "no folder is made for a character that is not here")
+
     def test_bad_input_changes_nothing(self):
         for body in ({"word": "two words"}, {"word": "07BH"}, {"names": [{"key": "x"}]}, {"names": "x"}, {}):
             self.assertEqual(self.client.post("/api/assets/memory", body, format="json").status_code, 400, body)
-        self.assertEqual(self.client.get("/api/assets/memory").json(), {"words": [], "names": []})
+        self.assertEqual(self.client.get("/api/assets/memory").json(), self.EMPTY)
 
 
 class ProjectFileBundleTests(APITestCase):

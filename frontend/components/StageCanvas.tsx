@@ -65,6 +65,8 @@ type Props = {
   selectedObjectId: string | null;
   /** The tool in hand boxes a selected drawing (V). "pivot": Scale / Reflect, its registration point only. */
   selectionBox?: boolean | "pivot";
+  /** Edit multiple frames: the frames between its markers, whose objects are picked and changed with this frame's. */
+  multiRange?: { from: number; to: number } | null;
   /** Full multi-selection (Shift+click / marquee). Defaults to [selectedObjectId]. */
   selectedObjectIds?: string[];
   onSelectionChange?: (ids: string[]) => void;
@@ -427,7 +429,7 @@ export type EngineTools = {
   drawSymbol: (canvas: HTMLCanvasElement, id: string, frame?: number) => boolean;
 };
 
-export default function StageCanvas({ data, width, height, selectedObjectId, selectedObjectIds, onSelectionChange, onMoveMany, onDuplicateMoved, onCopyDrawings, toolMode = "transform", penMode = null, penStyle = { strokeColor: "#000000", strokeWidth: 1 }, penShape, onPenMode, onPenCreate, onPenEdit, onRectCorners, directSelect = false, editingText = null, onCreateText, onExpand, onDrawnRig, onEditText, onTextInput, onTextEditEnd, textSizeRef, transparencyGrid = false, clipToStage = false, isPlaying, playhead, onSelect, onMove, onTransform, onTransformMany, enteredObjectGroup = null, onEnterObjectGroup, onObjectGroupStepOut, onEnterSceneSymbol, insideSceneSymbol, onSceneSymbolStepOut, onConvertToSymbol, engineToolsRef, onSetGroupPivot, activeCharacterPart = null, onMoveCharacterPart, onTransformCharacterPart: onTransformCharacterPartProp, onSetCharacterPartPivot, onActiveCharacterPart, onCharacterPartDoubleClick, characterPartEntered = false, frameAccessRef, engineFitRef, colourFrameAccessRef, partsAccessRef, rotateTool = false, transformPointTool = null, scaleLinked = true, onTransformPointDialog, onCutPath, onCutMiss, onErase = null, transformAccessRef, viewCenterRef, layerGeometryRef, blockDoubleClick = false, symbolView = null, onSymbolDoubleClick, onSymbolDragStart, onSymbolBoxSelect, canEnterSymbol, onSymbolHandleStart, onSymbolDeselect, onSymbolContext, onSymbolPivotReset, symbolBox, onEnterSymbol, characterIsolated = false, onDistributeParts, onAutoRig, onSwapCharacter, onLipSync, onTogglePartSelection, onPartsInBox, onIsolationEmptyClick, onIsolationStepOut, onTransformCharacterParts, selectionBox: boxTool = true, colorPickActive = false, colorPickCursor = "pick", onColorPick, onCharacterPartsReady, renderMode = false, renderSeekRevision = 0, zoom = 1, onZoomChange, onFitScaleChange, viewResetRevision = 0, viewStorageKey, viewApiRef, onionSkin = null, posePainter = null, engineRedrawRef, playClock, engineCoversRef, sceneSeconds }: Props) {
+export default function StageCanvas({ multiRange = null, data, width, height, selectedObjectId, selectedObjectIds, onSelectionChange, onMoveMany, onDuplicateMoved, onCopyDrawings, toolMode = "transform", penMode = null, penStyle = { strokeColor: "#000000", strokeWidth: 1 }, penShape, onPenMode, onPenCreate, onPenEdit, onRectCorners, directSelect = false, editingText = null, onCreateText, onExpand, onDrawnRig, onEditText, onTextInput, onTextEditEnd, textSizeRef, transparencyGrid = false, clipToStage = false, isPlaying, playhead, onSelect, onMove, onTransform, onTransformMany, enteredObjectGroup = null, onEnterObjectGroup, onObjectGroupStepOut, onEnterSceneSymbol, insideSceneSymbol, onSceneSymbolStepOut, onConvertToSymbol, engineToolsRef, onSetGroupPivot, activeCharacterPart = null, onMoveCharacterPart, onTransformCharacterPart: onTransformCharacterPartProp, onSetCharacterPartPivot, onActiveCharacterPart, onCharacterPartDoubleClick, characterPartEntered = false, frameAccessRef, engineFitRef, colourFrameAccessRef, partsAccessRef, rotateTool = false, transformPointTool = null, scaleLinked = true, onTransformPointDialog, onCutPath, onCutMiss, onErase = null, transformAccessRef, viewCenterRef, layerGeometryRef, blockDoubleClick = false, symbolView = null, onSymbolDoubleClick, onSymbolDragStart, onSymbolBoxSelect, canEnterSymbol, onSymbolHandleStart, onSymbolDeselect, onSymbolContext, onSymbolPivotReset, symbolBox, onEnterSymbol, characterIsolated = false, onDistributeParts, onAutoRig, onSwapCharacter, onLipSync, onTogglePartSelection, onPartsInBox, onIsolationEmptyClick, onIsolationStepOut, onTransformCharacterParts, selectionBox: boxTool = true, colorPickActive = false, colorPickCursor = "pick", onColorPick, onCharacterPartsReady, renderMode = false, renderSeekRevision = 0, zoom = 1, onZoomChange, onFitScaleChange, viewResetRevision = 0, viewStorageKey, viewApiRef, onionSkin = null, posePainter = null, engineRedrawRef, playClock, engineCoversRef, sceneSeconds }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const frameRefs = useRef<Map<string, HTMLIFrameElement>>(new Map());
   // Characters drawn natively (those with edits from the native editor): the canvas that stands in for the player's, and whether it is showing yet.
@@ -1772,6 +1774,26 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     setSymbolPainter((ctx, id, seconds, k) => { if (engineRef.current) drawOne(ctx, engineRef.current.prepared, id, { width, height }, seconds, new DOMMatrix([k, 0, 0, k, 0, 0])); });
     return () => setSymbolPainter(null);
   }, [engineOn, renderMode, width, height]);
+  // Edit multiple frames (Animate): what starts a keyframe between the markers on another frame is picked, moved and turned like what is
+  // on this one. (The engine draws it under the frame; its element here takes the presses.)
+  const onOtherFrame = (object: EditorObject) => {
+    if (!multiRange || renderMode || isPlaying || object.hidden || object.locked || object.type === "audio" || object.type === "empty" || showsAt(object, playhead)) return false;
+    const frame = Math.round(Math.max(0, Number(object.startTime || 0)) * sceneFps);
+    return frame >= multiRange.from && frame <= multiRange.to;
+  };
+  const timeOf = (object: EditorObject) => (onOtherFrame(object) ? Math.max(0, Number(object.startTime || 0)) : playhead);
+  // (The engine's own options draw what shows at the playhead: here, this object on its own frame.)
+  const otherOptions = (object: EditorObject) => ({ seconds: timeOf(object), shows: (item: { source: EditorObject }) => item.source.id === object.id });
+  const pickOtherFrame = (clientX: number, clientY: number): EditorObject | null => {
+    const view = engineView();
+    if (!view || !multiRange) return null;
+    for (let index = objects.length - 1; index >= 0; index -= 1) {
+      const object = objects[index];
+      if (!onOtherFrame(object) || !pickable(object)) continue;
+      if (pickAt(view.engine.prepared, view.stage, { ...view.options, ...otherOptions(object), ...view.toCanvas(clientX, clientY), reach: PICK_REACH * (window.devicePixelRatio || 1) / Math.max(0.001, view.zoomFactor), can: (item) => item.source.id === object.id })) return object;
+    }
+    return null;
+  };
   const enginePick = (clientX: number, clientY: number, can: (object: EditorObject) => boolean): EditorObject | null => {
     const view = engineView();
     if (!view) return null;
@@ -1795,7 +1817,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     const view = engineView();
     if (!view) return true;
     const a = view.toCanvas(left, top), b = view.toCanvas(right, bottom);
-    return paintsWithin(view.engine.prepared, view.stage, { ...view.options, x0: a.x, y0: a.y, x1: b.x, y1: b.y }, object.id);
+    return paintsWithin(view.engine.prepared, view.stage, { ...view.options, ...(onOtherFrame(object) ? otherOptions(object) : {}), x0: a.x, y0: a.y, x1: b.x, y1: b.y }, object.id);
   };
   /** What a click may pick: shown, unlocked, drawn by the engine; inside a ⌘G group or a character, only what is in focus. */
   const pickable = (object: EditorObject) => (enginePaints(object) || Boolean(object.type === "background" && object.placed)) && !object.locked && !object.hidden && (!isolating || inFocus(object));
@@ -1820,7 +1842,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     if (!engineOn || renderMode || !event.nativeEvent.isTrusted) return false;
     const target = event.target as HTMLElement;
     if (!engineJudges(target)) return false;
-    const picked = enginePick(event.clientX, event.clientY, pickable);
+    const picked = enginePick(event.clientX, event.clientY, pickable) || pickOtherFrame(event.clientX, event.clientY);
     const owner = target.closest<HTMLElement>("[data-editor-object-id]")?.getAttribute("data-editor-object-id") ?? null;
     if (picked && picked.id === owner) return false;
     const world = hostRef.current?.querySelector<HTMLElement>(".cb-stage-world") ?? null;
@@ -1850,7 +1872,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     hoverFrameRef.current = window.requestAnimationFrame(() => {
       hoverFrameRef.current = 0;
       const owner = target.closest<HTMLElement>("[data-editor-object-id]");
-      const off = Boolean(owner?.hasAttribute("data-engine-drawn")) && engineJudges(target) && !enginePick(clientX, clientY, pickable);
+      const off = Boolean(owner?.hasAttribute("data-engine-drawn")) && engineJudges(target) && !enginePick(clientX, clientY, pickable) && !pickOtherFrame(clientX, clientY);
       setEngineOffArt((now) => (now === off ? now : off));
     });
   };
@@ -4799,7 +4821,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
           if (!object.placed) return <img key={object.id} className="cb-stage-background" src={object.assetUrl} alt="" draggable={false} style={{ opacity: opacityAtTime(object, playhead), zIndex: index + 1 }} />;
           // A placed background is a picture (Animate's bitmap): the size that covers the stage, then its layer's move, scale, turn
           // and tween; picked and dragged like one (lib/scene/backgroundBox).
-          if (!showsAt(object, playhead)) return null;
+          if (!showsAt(object, playhead) && !onOtherFrame(object)) return null;
           const shown = resolveObjectTransformAtTime(object, playhead), box = backgroundBox(object, { width, height });
           return (
             <div key={object.id} data-editor-object-id={object.id} data-symbol-focus={inFocus(object) ? "" : undefined} data-engine-drawn={enginePaints(object) ? "" : undefined}
@@ -4824,13 +4846,13 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
           // Empty timeline layers draw nothing; hidden layers only disappear in the editor.
           if (object.type === "background" || object.type === "audio" || object.type === "empty" || (object.hidden && !renderMode)) return null;
           const lockClass = object.locked && !renderMode ? "cb-layer-locked" : "";
-          if (!showsAt(object, playhead)) return null;
+          if (!showsAt(object, playhead) && !onOtherFrame(object)) return null;
           const selected = selectedIds.includes(object.id);
-          const resolvedTransform = resolveObjectTransformAtTime(object, playhead);
+          const resolvedTransform = resolveObjectTransformAtTime(object, timeOf(object));
           const baseStyle = {
             left: `${resolvedTransform.x}px`,
             top: `${resolvedTransform.y}px`,
-            opacity: opacityAtTime(object, playhead),
+            opacity: opacityAtTime(object, timeOf(object)),
             zIndex: 100 + index,
           };
 

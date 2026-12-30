@@ -207,16 +207,20 @@ function steady(frames: Viseme[]): Viseme[] {
 
 /**
  * The line(s) of a whole script that are spoken in a sound: the line that fits best, with the lines after it while they fit too. Null when none does.
- * "Name: …" at a line's start is who speaks it, not spoken. `list`: scriptLines().
+ * "Name: …" at a line's start is who speaks it, not spoken. `list`: scriptLines(). `after`: the lines before it are spoken already; of lines
+ * that say the same ("हाँ" by one, "हाँ" by the other) the first from there on is taken.
  */
-export function findLine(heard: Heard, list: ScriptLine[], words: Map<string, string>, vocab: Record<string, number>): { from: number; to: number; fit: number } | null {
+export function findLine(heard: Heard, list: ScriptLine[], words: Map<string, string>, vocab: Record<string, number>, after = 0): { from: number; to: number; fit: number } | null {
   let best: { from: number; to: number; fit: number } | null = null;
   const fitOfLines = (from: number, to: number) => {
     const units = scriptUnits(list.slice(from, to).map((one) => one.text).join(" "), words);
     // A line far too long for the sound (over 25 sounds a second) cannot be in it.
     return !units.length || units.length > heard.count * 0.5 ? 0 : fits(align(heard, units, vocab));
   };
-  list.forEach((_, i) => { const fit = fitOfLines(i, i + 1); if (fit >= FITS && fit > (best?.fit ?? 0)) best = { from: i, to: i + 1, fit }; });
+  // One recording of the whole script (every line of it is there).
+  const whole = list.length > 1 ? turnsOf(heard, list, words, vocab) : null;
+  if (whole?.turns.every((turn) => !turn || turn.fit >= 0.5)) return { from: 0, to: list.length, fit: fits(whole.timed) };
+  list.forEach((_, i) => { const fit = fitOfLines(i, i + 1), better = fit - (best?.fit ?? 0); if (fit >= FITS && (better > 1e-6 || (better > -1e-6 && i >= after && best!.from < after))) best = { from: i, to: i + 1, fit }; });
   const found = best as { from: number; to: number; fit: number } | null;
   if (!found) return null;
   const grow = (from: number, to: number) => { const fit = from >= 0 && to <= list.length ? fitOfLines(from, to) : 0; if (fit < Math.max(FITS, found.fit - 0.12)) return false; Object.assign(found, { from, to }); return true; };
@@ -230,6 +234,41 @@ export const scriptLines = (script: string): ScriptLine[] => script.split(/\r?\n
   const named = line.match(/^([^:："“]{1,30})[:：]\s*(.*)$/);
   return named ? { who: named[1].trim(), text: named[2].trim() } : { who: "", text: line };
 }).filter((one) => /[\p{L}]/u.test(one.text));
+
+/** Who speaks each line: a line with no name goes on with who spoke before it. */
+export const withSpeakers = (list: ScriptLine[]): ScriptLine[] => { let who = ""; return list.map((line) => { who = line.who || who; return { ...line, who }; }); };
+/** A name's consonants as they sound, first word only: टीटू and Titu have the same. */
+function bones(name: string): string {
+  const word = name.trim().toLowerCase().split(/\s+/)[0] || "";
+  const sounds = /[\u0900-\u097f]/.test(word) ? hindiUnits(word).map((one) => one.p) : spelled(word.replace(/[^a-z]/g, "").replace(/(.)\1+/g, "$1"));
+  const alike: Record<string, string> = { "ʋ": "v", w: "v", "ɹ": "r", "ɚ": "r", "ʃ": "s", z: "s", "θ": "t", "ð": "d", "ŋ": "n" };
+  return sounds.filter((one) => !/^[aeiouɑæʌɐəɛɪʊɔ]/.test(one)).map((one) => alike[one] || one).join(" ");
+}
+/** How well two names agree: 3 the same, 2 the same first word, 1 one written in Hindi and the other in English letters, 0 not. */
+export function nameFit(a: string, b: string): number {
+  const [p, q] = [a, b].map((name) => name.trim().toLowerCase()), hindi = (name: string) => /[\u0900-\u097f]/.test(name);
+  if (!p || !q) return 0;
+  if (p === q) return 3;
+  if (p.split(/\s+/)[0] === q.split(/\s+/)[0]) return 2;
+  return hindi(p) !== hindi(q) && bones(p) !== "" && bones(p) === bones(q) ? 1 : 0;
+}
+
+/** When a line is spoken (seconds into the sound), and how well it fits there. */
+export type Turn = { from: number; to: number; fit: number };
+/** Every line of `list`, spoken in this order in one sound; null: they are not what is said in it. */
+export function turnsOf(heard: Heard, list: ScriptLine[], words: Map<string, string>, vocab: Record<string, number>): { timed: Timed[]; turns: Array<Turn | null> } | null {
+  const units = list.map((line) => scriptUnits(line.text, words)), all = units.flat();
+  if (!all.length || all.length > heard.count * 0.5) return null;
+  const timed = align(heard, all, vocab);
+  if (fits(timed) < FITS) return null;
+  let at = 0;
+  return { timed, turns: units.map((own) => { const mine = timed.slice(at, (at += own.length)); return mine.length ? { from: mine[0].from, to: mine[mine.length - 1].to, fit: fits(mine) } : null; }) };
+}
+/** The stretches (seconds) that belong to the lines marked `mine`: each from its first sound to the first of the next line. */
+export function stretches(turns: Array<Turn | null>, mine: boolean[]): Array<[number, number]> {
+  const spoken = turns.flatMap((turn, i) => (turn ? [{ from: turn.from, mine: mine[i] }] : []));
+  return spoken.flatMap((turn, i): Array<[number, number]> => (turn.mine ? [[i ? turn.from : 0, spoken[i + 1]?.from ?? Infinity]] : []));
+}
 
 /** The mouth shape on every frame of the clip. `loudness`: of each frame; quiet frames close the mouth. */
 export function mouthFramesOf(timed: Timed[], loudness: ArrayLike<number>, fps: number, own?: OwnSound[]): Viseme[] {

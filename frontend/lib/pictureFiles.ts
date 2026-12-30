@@ -22,6 +22,16 @@ const asPicture = (file: File): File | null => {
   return type ? new File([file], file.name, { type, lastModified: file.lastModified }) : null;
 };
 
+const SOUND_TYPES: Record<string, string> = {
+  mp3: "audio/mpeg", wav: "audio/wav", m4a: "audio/mp4", aac: "audio/aac", ogg: "audio/ogg", flac: "audio/flac", aif: "audio/aiff", aiff: "audio/aiff",
+};
+/** The file as a sound (with its type filled in when the system gave none), or null when it is not one. */
+export const asSound = (file: File): File | null => {
+  if (file.type.startsWith("audio/")) return file;
+  const type = file.type ? undefined : SOUND_TYPES[file.name.split(".").pop()?.toLowerCase() || ""];
+  return type ? new File([file], file.name, { type, lastModified: file.lastModified }) : null;
+};
+
 /** "86 MB", "50.1 MB": rounded up, so a file just over a limit never reads as the limit itself. */
 export const megabytes = (bytes: number) => `${Math.ceil((bytes / MB) * 10) / 10} MB`;
 

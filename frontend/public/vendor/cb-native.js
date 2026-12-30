@@ -16,6 +16,7 @@ exports.stagePose = stagePose;
 exports.playerFitOf = playerFitOf;
 exports.drawsNatively = drawsNatively;
 exports.partKeysUsed = partKeysUsed;
+exports.mouthLooks = mouthLooks;
 exports.faceOf = faceOf;
 exports.createNativeCharacter = createNativeCharacter;
 exports.colourAtPoint = colourAtPoint;
@@ -32,6 +33,9 @@ const bucket_1 = require("lib/native/bucket");
 require("lib/native/drawShape");
 const colour_1 = require("lib/native/colour");
 const resolve_1 = require("lib/native/resolve");
+const look_1 = require("lib/lipsync/look");
+const mouth_1 = require("lib/lipsync/mouth");
+const lend_1 = require("lib/native/lend");
 const pieces_1 = require("lib/native/pieces");
 exports.BOX_W = 720, exports.BOX_H = 960;
 /** What a whole-stage pose's library item is (lib/native/resolve PoseSource.stage): not a symbol of the file. */
@@ -175,6 +179,61 @@ function partKeysUsed(object) {
         keys.add(String(key));
     return [...keys];
 }
+/** What a drawing set shows, by its timeline (looking takes a while). */
+const looks = new WeakMap();
+/** What every drawing of a set shows: drawn once to find where they differ, then larger just there. */
+function mouthLooks(renderer, item) {
+    const timeline = renderer.timelineOf(item);
+    if (!timeline || timeline.length < 3 || timeline.length > 60)
+        return [];
+    const had = looks.get(timeline);
+    if (had)
+        return had;
+    const { mouth, talk } = renderer;
+    renderer.mouth = null;
+    renderer.talk = null;
+    const canvas = document.createElement("canvas"), ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const draw = (W, H, m) => Array.from({ length: timeline.length }, (_, frame) => {
+        if (canvas.width !== W || canvas.height !== H) {
+            canvas.width = W;
+            canvas.height = H;
+        }
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, W, H);
+        ctx.setTransform(m[0], 0, 0, m[0], m[1], m[2]);
+        renderer.drawSymbol(ctx, item, frame);
+        return ctx.getImageData(0, 0, W, H);
+    });
+    let seen = [];
+    try {
+        const SIDE = 800, K = 0.5, drawn = draw(SIDE, SIDE, [K, SIDE / 2, SIDE / 2]).map((one) => new Uint32Array(one.data.buffer)).filter((one) => one.some(Boolean));
+        let x0 = SIDE, y0 = SIDE, x1 = -1, y1 = -1;
+        for (let y = 0; y < SIDE; y += 1)
+            for (let x = 0; x < SIDE; x += 1) {
+                const p = y * SIDE + x;
+                if (drawn.every((one) => one[p] === drawn[0][p]))
+                    continue;
+                if (x < x0)
+                    x0 = x;
+                if (x > x1)
+                    x1 = x;
+                if (y < y0)
+                    y0 = y;
+                if (y > y1)
+                    y1 = y;
+            }
+        if (x1 >= 0) {
+            const wide = (x1 - x0 + 3) / K, high = (y1 - y0 + 3) / K, scale = Math.min(320 / wide, 320 / high);
+            seen = (0, look_1.lookAt)(draw(Math.ceil(wide * scale) + 8, Math.ceil(high * scale) + 8, [scale, 4 - ((x0 - 1 - SIDE / 2) / K) * scale, 4 - ((y0 - 1 - SIDE / 2) / K) * scale]));
+        }
+    }
+    finally {
+        renderer.mouth = mouth;
+        renderer.talk = talk;
+    }
+    looks.set(timeline, seen);
+    return seen;
+}
 /** The face in a drawing's pixels: `x` the head's left edge, `y` about the mouth. */
 function faceOf(data, W, H) {
     /** The longest run of ink in a row, or the one through `at`. */
@@ -280,14 +339,18 @@ function createNativeCharacter(object) {
         partBoxes.set(id, found);
         return found;
     };
+    let lentNow = null;
+    const lentMouthsOf = () => (lentNow || (lentNow = (0, lend_1.lentMouths)(state.renderer, state.source.item, state.loaded.doc.symbols.keys(), (item) => (0, look_1.labelledMouths)(state.renderer.timelineOf(item), false) || (0, look_1.guessMouths)(mouthLooks(state.renderer, item)))));
     return {
         get ready() { return Boolean(state); },
         setColourRules(rules) { rulesNow = rules; state?.renderer.setColourRules(rules); },
         setPartEdits(edits) { partEditsNow = edits; extents.clear(); faces.clear(); partBoxes.clear(); state?.renderer.setPartEdits(edits); },
         setOnlyParts(keys) { if (JSON.stringify(keys || []) === JSON.stringify(onlyNow || []))
             return; onlyNow = keys; extents.clear(); faces.clear(); state?.renderer.setOnlyParts(keys); },
-        setMouth(frames) { if (state)
-            state.renderer.mouth = frames; },
+        setMouth(frames, lent) { if (state) {
+            state.renderer.mouth = frames;
+            state.renderer.lent = lent || null;
+        } },
         setTalk(now, mouths = []) { if (state)
             state.renderer.talk = now ? { now, parts: talkParts(mouths) } : null; },
         talkMoves(mouths) {
@@ -301,6 +364,8 @@ function createNativeCharacter(object) {
                 return [];
             const { renderer, source } = state;
             const found = new Map();
+            /** How often the pose shows each drawing of a set. */
+            const shown = new Map();
             const seen = new Set();
             const named = /mouth|lip|muh|munh/i;
             const walk = (item, depth) => {
@@ -316,6 +381,9 @@ function createNativeCharacter(object) {
                             if (length >= 2 && length <= 40 && el.symbolType === "graphic") {
                                 const base = (name) => name.split("/").pop() || name;
                                 const score = (named.test(base(el.item)) ? 4 : 0) + (named.test(base(item)) || named.test(layer.name || "") ? 3 : 0) + (el.loop === "single frame" ? 1 : 0);
+                                const uses = shown.get(el.item) || [];
+                                uses[el.first] = (uses[el.first] || 0) + 1;
+                                shown.set(el.item, uses);
                                 if (score > (found.get(el.item)?.score ?? 0))
                                     found.set(el.item, { item: el.item, frames: length, parent: item, score });
                             }
@@ -367,13 +435,40 @@ function createNativeCharacter(object) {
                     symbol.score += 2 + middle * 2;
             }
             renderer.mouth = was;
-            return [...found.values()].sort((a, b) => b.score - a.score || b.frames - a.frames || a.item.localeCompare(b.item));
+            // (In the file's own colours.)
+            renderer.setColourRules(undefined);
+            const timelineOf = (item) => renderer.timelineOf(item);
+            const sets = [...found.values()].map((symbol) => {
+                const labels = (0, look_1.labelledMouths)(timelineOf(symbol.item), symbol.score >= 3);
+                const auto = labels || (0, look_1.guessMouths)(mouthLooks(renderer, symbol.item), shown.get(symbol.item), symbol.score >= 3);
+                return { ...symbol, score: symbol.score + (labels ? 20 : auto ? 10 : 0), key: (0, look_1.drawingsKey)(timelineOf, symbol.item), auto, by: labels ? "labels" : auto ? "look" : null };
+            });
+            // Only mouths, never hands: what is matched by itself, else what is named so or lies where a mouth does.
+            const mouths = sets.some((one) => one.auto) ? sets.filter((one) => one.auto || one.score >= 4) : sets.filter((one) => one.score >= 2 && one.frames >= 3);
+            if (!mouths.some((one) => one.auto)) {
+                const lent = lentMouthsOf();
+                if (lent.length)
+                    mouths.length = 0;
+                for (const mouth of new Set(lent.map((one) => one.mouth))) {
+                    const uses = lent.filter((one) => one.mouth === mouth), timeline = renderer.timelineOf(mouth);
+                    mouths.push({
+                        item: mouth, frames: timeline.length, parent: uses[0].item, score: 30, key: (0, look_1.drawingsKey)(timelineOf, mouth), auto: { ...uses[0].chart, Neutral: mouth_1.OWN_LIPS }, by: (0, look_1.labelledMouths)(timeline, false) ? "labels" : "look",
+                        lent: Object.fromEntries(uses.map(({ holder, item, m }) => [holder, { item, mouth, m }])),
+                    });
+                }
+            }
+            renderer.setColourRules(rulesNow);
+            return mouths.sort((a, b) => b.score - a.score || b.frames - a.frames || a.item.localeCompare(b.item));
         },
-        mouthPictures(item) {
+        mouthKey(item) {
+            const timelineOf = (name) => state?.renderer.timelineOf(name);
+            return timelineOf(item) ? (0, look_1.drawingsKey)(timelineOf, item) : "";
+        },
+        mouthPictures(item, most = Infinity) {
             if (!state)
                 return [];
             const { renderer } = state;
-            const frames = renderer.timelineOf(item)?.length || 0;
+            const frames = Math.min(most, renderer.timelineOf(item)?.length || 0);
             if (!frames)
                 return [];
             // Where the drawings are, on a wide small canvas; then each frame at one size over that area.
@@ -1664,11 +1759,12 @@ function reverseFrames(layer, from, to) {
     mirrored.forEach((k, n) => { k.d = n + 1 < mirrored.length ? mirrored[n + 1].i - k.i : lastEnd - k.i; });
     return withFrames(layer, [...layer.frames.filter((k) => k.i < from || k.i > to), ...mirrored]);
 }
-/** Animate's Delete on selected keyframes: each keyframe that starts in from…to loses its drawing and stays a (blank) keyframe. */
+/** Animate's Delete on selected frames: each keyframe shown in from…to loses its drawing and stays a (blank) keyframe. */
 function blankKeyframes(layer, from, to) {
-    if (!layer.frames.some((k) => k.i >= from && k.i <= to && k.elements.length))
+    const shown = (k) => k.i <= to && end(k) > from;
+    if (!layer.frames.some((k) => shown(k) && k.elements.length))
         return layer;
-    return withFrames(layer, layer.frames.map((k) => (k.i >= from && k.i <= to ? { ...k, elements: [], tween: undefined, ease: undefined, rotate: undefined, morph: undefined } : k)));
+    return withFrames(layer, layer.frames.map((k) => (shown(k) ? { ...k, elements: [], tween: undefined, ease: undefined, rotate: undefined, morph: undefined } : k)));
 }
 /**
  * Dragging selected frames: the keyframes that start in from…to slide by `by` frames (the first one only later, leaving a blank keyframe). Keyframes outside
@@ -3508,6 +3604,8 @@ class NativeRenderer {
         this.overrides = new Map();
         /** Lip sync: the frame each mouth symbol shows now, in place of the one its instance would play. */
         this.mouth = null;
+        /** Lip sync: a mouth from another pose, by the symbol it is shown in place of (while its own frame is given in `mouth`). */
+        this.lent = null;
         /** Lip sync: what the voice moves now (a wider mouth, the head, the eyebrows), and the pose's pieces it moves. */
         this.talk = null;
         this.brushImages = new Map();
@@ -4654,6 +4752,8 @@ class NativeRenderer {
         this.stats.morphs += 1;
     }
     drawElement(ctx, el, offset, override, autoName = "") {
+        if (el.off)
+            return;
         // A part's own box is measured at rest, so its edits keep their pivot while the character talks.
         const moved = this.talk && !this.measuring ? (0, talk_1.talkMatrix)(this.talk.parts, this.talk.now, el) : null;
         if (!moved) {
@@ -4753,6 +4853,22 @@ class NativeRenderer {
         }
         this.trail.push({ cls: this.classFor(this.inside[this.inside.length - 1] || ""), name: el.name || autoName || "", item });
         this.inside.push(item);
+        const lent = this.lent?.[item], saying = lent && this.mouth?.[lent.mouth], talks = lent && saying != null && saying >= 0, other = talks ? this.timelineOf(lent.item) : undefined;
+        if (lent && talks && (other || !lent.item)) {
+            ctx.transform(...lent.m);
+            this.inside.push(lent.item);
+            try {
+                if (other)
+                    this.drawTimeline(ctx, other, lent.item === lent.mouth ? Math.min(saying, other.length - 1) : 0);
+            }
+            finally {
+                this.inside.pop();
+            }
+            this.inside.pop();
+            this.trail.pop();
+            ctx.restore();
+            return;
+        }
         const said = this.mouth?.[item];
         const innerAt = said != null ? Math.max(0, Math.min(said, timeline.length - 1)) : (0, evaluate_1.innerFrame)(el, offset, timeline.length);
         if (this.partEdits.size && this.partBase && !this.measuring)
@@ -6063,16 +6179,20 @@ async function addPicture(target, picture) {
 defs["lib/native/talk"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.drawn = exports.mul = void 0;
+exports.boxOf = boxOf;
 exports.talkPartsOf = talkPartsOf;
 exports.talkMatrix = talkMatrix;
 const evaluate_1 = require("lib/native/evaluate");
 const IDENTITY = [1, 0, 0, 1, 0, 0];
 const mul = (p, q) => [p[0] * q[0] + p[2] * q[1], p[1] * q[0] + p[3] * q[1], p[0] * q[2] + p[2] * q[3], p[1] * q[2] + p[3] * q[3], p[0] * q[4] + p[2] * q[5] + p[4], p[1] * q[4] + p[3] * q[5] + p[5]];
+exports.mul = mul;
 const drawn = (layer) => !layer.off && layer.type !== "guide" && layer.type !== "folder" && layer.type !== "mask";
+exports.drawn = drawn;
 const joined = (boxes) => boxes.reduce((a, b) => (!a ? b : !b ? a : { x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) }), null);
 /** Around an element's lines and fills (their control points), in the space `m` leads to. */
 function boxOf(rig, el, m = IDENTITY, depth = 0) {
-    const to = mul(m, el.m);
+    const to = (0, exports.mul)(m, el.m);
     if (el.k === "instance")
         return depth > 10 ? null : timelineBox(rig, rig.timelineOf(el.item), el.symbolType === "graphic" ? el.first || 0 : 0, to, depth + 1);
     if (el.k !== "shape")
@@ -6100,12 +6220,12 @@ function boxOf(rig, el, m = IDENTITY, depth = 0) {
 function timelineBox(rig, timeline, frame, m, depth) {
     if (!timeline)
         return null;
-    return joined(timeline.layers.filter(drawn).flatMap((layer) => ((0, evaluate_1.layerStateAt)(layer, frame)?.key.elements || []).map((el) => boxOf(rig, el, m, depth))));
+    return joined(timeline.layers.filter(exports.drawn).flatMap((layer) => ((0, evaluate_1.layerStateAt)(layer, frame)?.key.elements || []).map((el) => boxOf(rig, el, m, depth))));
 }
 /** Only dark colours (hair, brows), not see-through ones. */
 function dark(rig, el, depth = 0) {
     if (el.k === "instance") {
-        const inside = (rig.timelineOf(el.item)?.layers || []).filter(drawn).flatMap((layer) => layer.frames[0]?.elements || []);
+        const inside = (rig.timelineOf(el.item)?.layers || []).filter(exports.drawn).flatMap((layer) => layer.frames[0]?.elements || []);
         return depth < 6 && inside.length > 0 && inside.every((one) => dark(rig, one, depth + 1));
     }
     if (el.k !== "shape")
@@ -6126,7 +6246,7 @@ function wayTo(rig, root, mouth) {
             return null;
         seen.add(item);
         for (const layer of rig.timelineOf(item)?.layers || [])
-            if (drawn(layer))
+            if ((0, exports.drawn)(layer))
                 for (const key of layer.frames)
                     for (const el of key.elements) {
                         if (el.k !== "instance" || el.movedUp)
@@ -6143,10 +6263,10 @@ function talkPartsOf(rig, root, mouths) {
     const parts = { moves: new Map(), head: null, browTall: 0, brows: false };
     for (const mouth of mouths) {
         const way = wayTo(rig, root, mouth), timeline = rig.timelineOf(mouth);
-        if (!way || !timeline)
+        if (!timeline)
             continue;
         // The lips open; a jaw drawn behind them (much wider, on a layer of its own) stays as it is.
-        const layers = timeline.layers.filter(drawn), wide = layers.map((layer) => Math.max(0, ...layer.frames.map((key) => { const b = joined(key.elements.map((el) => boxOf(rig, el))); return b ? b.x1 - b.x0 : 0; })));
+        const layers = timeline.layers.filter(exports.drawn), wide = layers.map((layer) => Math.max(0, ...layer.frames.map((key) => { const b = joined(key.elements.map((el) => boxOf(rig, el))); return b ? b.x1 - b.x0 : 0; })));
         layers.forEach((layer, i) => {
             if (layers.length > 1 && wide[i] > 1.5 * Math.min(...wide.filter((w, j) => j !== i && w > 0)))
                 return;
@@ -6156,10 +6276,11 @@ function talkPartsOf(rig, root, mouths) {
                     key.elements.forEach((el) => parts.moves.set(el, { as: "mouth", x: (box.x0 + box.x1) / 2, y: box.y0 }));
             }
         });
-        if (parts.head)
+        // (A mouth lent by another pose is not in this one: the head is found by the piece it stands in for.)
+        if (parts.head || !way)
             continue;
         // The head: the nearest symbol round the mouth that holds a face's many pieces (not the pose itself).
-        const pieces = (item) => (rig.timelineOf(item)?.layers || []).filter(drawn).reduce((n, layer) => n + (layer.frames[0]?.elements.length || 0), 0);
+        const pieces = (item) => (rig.timelineOf(item)?.layers || []).filter(exports.drawn).reduce((n, layer) => n + (layer.frames[0]?.elements.length || 0), 0);
         let at = way.length - 1;
         while (at > 0 && pieces(way[at].item) < 4)
             at -= 1;
@@ -6172,11 +6293,11 @@ function talkPartsOf(rig, root, mouths) {
         if (!(W > 0 && H > 0))
             continue;
         // Seen from the side it looks up by turning away from where the face points; from the front it only tilts a little.
-        const toOuter = way.slice(at, way.length).reduce((m, step) => mul(m, step.el.m), holder.el.m), lips = timelineBox(rig, timeline, 0, toOuter, 0);
+        const toOuter = way.slice(at, way.length).reduce((m, step) => (0, exports.mul)(m, step.el.m), holder.el.m), lips = timelineBox(rig, timeline, 0, toOuter, 0);
         const off = lips ? ((lips.x0 + lips.x1) / 2 - cx) / W : 0;
         parts.head = { x: cx, y: box.y1, tall: H, way: off > 0.06 ? -1 : 1 };
         outer.layers.forEach((layer) => {
-            if (!drawn(layer))
+            if (!(0, exports.drawn)(layer))
                 return;
             const first = layer.frames.find((key) => key.elements.length), on = joined((first?.elements || []).map((el) => boxOf(rig, el)));
             // Hair, a hat, glasses on layers of their own go with the head.
@@ -6188,11 +6309,11 @@ function talkPartsOf(rig, root, mouths) {
         });
         // The eyebrows: the topmost dark, wide and thin drawings of the face, over the mouth.
         const face = timelineBox(rig, rig.timelineOf(headItem), 0, IDENTITY, 0), tall = face.y1 - face.y0, broad = face.x1 - face.x0;
-        const inHead = timelineBox(rig, timeline, 0, way.slice(at).reduce((m, step) => mul(m, step.el.m), IDENTITY), 0);
+        const inHead = timelineBox(rig, timeline, 0, way.slice(at).reduce((m, step) => (0, exports.mul)(m, step.el.m), IDENTITY), 0);
         const found = [];
         const look = (item, m, depth) => {
             for (const layer of rig.timelineOf(item)?.layers || []) {
-                if (!drawn(layer))
+                if (!(0, exports.drawn)(layer))
                     continue;
                 for (const el of (0, evaluate_1.layerStateAt)(layer, 0)?.key.elements || []) {
                     const b = boxOf(rig, el, m);
@@ -6206,7 +6327,7 @@ function talkPartsOf(rig, root, mouths) {
                     }
                     // Not into a piece that is dark all through: that is hair, and a thin strand of it is no eyebrow.
                     if (el.k === "instance" && depth < 3 && !mouths.includes(el.item) && !dark(rig, el))
-                        look(el.item, mul(m, el.m), depth + 1);
+                        look(el.item, (0, exports.mul)(m, el.m), depth + 1);
                 }
             }
         };
@@ -9141,6 +9262,575 @@ function resolvePoseSource(assetUrl) {
         cache.set(assetUrl.split("?")[0], found);
     }
     return found;
+}
+
+};
+defs["lib/lipsync/look"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.soundsOf = soundsOf;
+exports.labelledMouths = labelledMouths;
+exports.hashOf = hashOf;
+exports.drawingsKey = drawingsKey;
+exports.lookAt = lookAt;
+exports.guessMouths = guessMouths;
+// Matching a character's mouth drawings to the sounds without the user: by the frame labels in its .fla ("Ah", "M, B, Neutral"), or by
+// looking at the drawings (closed, teeth, round, open, tongue). Works on plain pixels and timelines, so it can be tested without a page.
+const mouth_1 = require("lib/lipsync/mouth");
+/** Other names people give the same mouths (Animate's own, the classic mouth charts, plain words). */
+const NAMES = {
+    Neutral: "neutral closed close rest resting silence silent sil normal idle default x", Ah: "ah aa a ai aah open wide आ", B: "b p bp pb बी ब प भ",
+    D: "d t n k g dt td tdn cdgknrsthyz consonant consonants", Ee: "ee e i ea eh ih ei ई इ ए", F: "f v fv vf ph", L: "l ल", M: "m mm म mbp bmp pbm mpb",
+    Oh: "oh o au aw ओ औ", R: "r er र", S: "s sh ch j z ts zh teeth स श च ज", Th: "th dh थ द ध", Uh: "uh u ə schwa अ", "W-Oo": "woo w oo q ou uw wq qw ooh उ ऊ",
+};
+const BY_NAME = new Map(mouth_1.VISEMES.flatMap((sound) => NAMES[sound].normalize("NFC").split(" ").map((name) => [name, sound])));
+/** The sounds a frame label names: "Ah", "M, B, Neutral", "mouth_oh 2". */
+function soundsOf(label) {
+    const found = new Set();
+    for (const part of label.normalize("NFC").toLowerCase().split(/[,;/|&+]+|\band\b/)) {
+        const words = part.replace(/^\s*(mouth|lips?|lip[\s_-]?sync|viseme|phoneme|sound)[\s_:.-]+/, "").replace(/[\s_.-]*\d+\s*$/, "").trim();
+        const whole = BY_NAME.get(words.replace(/[\s_.-]+/g, "")) || (words && words.length <= 2 ? (0, mouth_1.nearestTo)(words) : null);
+        if (whole) {
+            found.add(whole);
+            if (whole === "M" && words.replace(/[^a-z]/g, "").length === 3 && /b/.test(words))
+                found.add("B");
+            continue;
+        }
+        // "M B P" with only spaces between.
+        const each = words.split(/[\s_.]+/).map((word) => BY_NAME.get(word));
+        if (each.length > 1 && each.every(Boolean))
+            each.forEach((sound) => found.add(sound));
+    }
+    return [...found];
+}
+/** The matching the .fla itself gives: each keyframe's label names the sounds that drawing is for. Null: no labels that say so. */
+function labelledMouths(timeline, named) {
+    const chart = {};
+    for (const layer of timeline?.layers || [])
+        for (const key of layer.frames)
+            for (const sound of key.label ? soundsOf(key.label) : [])
+                if (chart[sound] == null || key.i < chart[sound])
+                    chart[sound] = key.i;
+    const count = Object.keys(chart).length;
+    return count >= 3 || (named && count > 0) ? chart : null;
+}
+/** cyrb53: 53 bits, plenty for telling a few thousand drawings apart. */
+function hashOf(text) {
+    let a = 0xdeadbeef, b = 0x41c6ce57;
+    for (let i = 0; i < text.length; i += 1) {
+        const c = text.charCodeAt(i);
+        a = Math.imul(a ^ c, 2654435761);
+        b = Math.imul(b ^ c, 1597334677);
+    }
+    a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+    b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+    return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+}
+/** What a set of drawings is known by: the same for exact copies of a symbol, whatever they are called (labels count: a labelled set is another). */
+function drawingsKey(timelineOf, item) {
+    const seen = new Map();
+    const read = (name, depth) => {
+        const had = seen.get(name);
+        if (had)
+            return had;
+        seen.set(name, "·");
+        const timeline = timelineOf(name);
+        const text = !timeline || depth > 8 ? "?" : JSON.stringify(timeline.layers.map((layer) => layer.frames.map((key) => [key.i, key.d, key.label || "", key.elements])), function (field, value) {
+            if (typeof value === "number")
+                return Math.round(value * 100) / 100;
+            if (field === "item" && typeof value === "string")
+                return read(value, depth + 1);
+            if (field === "name" || field === "cubics")
+                return undefined;
+            return value;
+        });
+        const key = hashOf(text);
+        seen.set(name, key);
+        return key;
+    };
+    return read(item, 0);
+}
+const DARK = 1, WHITE = 2, PINK = 3;
+const lightOf = (r, g, b) => 0.3 * r + 0.59 * g + 0.11 * b;
+const kindOf = (r, g, b, black) => {
+    const light = lightOf(r, g, b);
+    if (light < black)
+        return DARK;
+    if (light > 175 && Math.max(r, g, b) - Math.min(r, g, b) < 40)
+        return WHITE;
+    return r > 150 && r - g > 45 && b > g - 22 && b < r - 20 ? PINK : 0;
+};
+const bin = (r, g, b) => ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+/** Looks at every drawing of a set (all at one size and place). */
+function lookAt(pictures) {
+    if (!pictures.length)
+        return [];
+    const { width: W, height: H } = pictures[0], size = W * H;
+    const inks = pictures.map(({ data }) => {
+        const colours = new Int32Array(32768);
+        let ink = 0;
+        for (let i = 0; i < size * 4; i += 4)
+            if (data[i + 3] > 250) {
+                ink += 1;
+                colours[bin(data[i], data[i + 1], data[i + 2])] += 1;
+            }
+        return { ink, colours };
+    });
+    // A colour that nearly every drawing has is the face (a moustache, the outline, lipstick), not the opening.
+    const full = inks.filter((one) => one.ink > size / 500), face = new Uint8Array(32768);
+    for (let c = 0; c < 32768; c += 1) {
+        const most = Math.max(0, ...full.map((one) => one.colours[c]));
+        if (most && full.filter((one) => one.colours[c] > most * 0.1).length >= full.length * 0.9)
+            face[c] = 1;
+    }
+    // The inside is darker than the skin (in some files a brown): the skin is the biggest middle colour.
+    let skin = 0, much = 0;
+    for (let c = 0; c < 32768; c += 1) {
+        const light = lightOf(((c >> 10) << 3) + 4, (((c >> 5) & 31) << 3) + 4, ((c & 31) << 3) + 4);
+        if (light < 70 || light > 215)
+            continue;
+        let sum = 0;
+        for (const one of full)
+            sum += one.colours[c];
+        if (sum > much) {
+            much = sum;
+            skin = light;
+        }
+    }
+    const black = Math.max(50, Math.min(88, skin * 0.72 || 62));
+    const kinds = pictures.map(({ data }) => {
+        const kind = new Uint8Array(size);
+        for (let p = 0, i = 0; p < size; p += 1, i += 4)
+            if (data[i + 3] > 250 && !face[bin(data[i], data[i + 1], data[i + 2])])
+                kind[p] = kindOf(data[i], data[i + 1], data[i + 2], black);
+        return kind;
+    });
+    const count = (kind, which) => { let n = 0; for (let y = 3; y < H - 3; y += 1)
+        for (let x = 3; x < W - 3; x += 1) {
+            const p = y * W + x;
+            if (kind[p] === which && kind[p - 3] === which && kind[p + 3] === which && kind[p - 3 * W] === which && kind[p + 3 * W] === which)
+                n += 1;
+        } return n; };
+    // Some moustaches are as black as the inside: then what has that black where most drawings do not is the opening.
+    // So it is when no drawing has any dark left, or one with teeth has much that was taken for the moustache.
+    if (full.length > 2) {
+        const often = new Uint8Array(size), was = pictures.map(({ data }) => { const dark = new Uint8Array(size); for (let p = 0, i = 0; p < size; p += 1, i += 4)
+            if (data[i + 3] > 250 && face[bin(data[i], data[i + 1], data[i + 2])] && lightOf(data[i], data[i + 1], data[i + 2]) < Math.min(62, black))
+                dark[p] = 1; return dark; });
+        for (let p = 0; p < size; p += 1) {
+            let n = 0;
+            for (const one of was)
+                n += one[p];
+            if (n >= full.length * 0.5)
+                often[p] = 1;
+        }
+        const near = new Uint8Array(size), R = Math.max(2, Math.round(W / 50));
+        for (let y = 0; y < H; y += 1)
+            for (let x = 0; x < W; x += 1)
+                if (often[y * W + x])
+                    for (let v = Math.max(0, y - R); v <= Math.min(H - 1, y + R); v += 1)
+                        near.fill(1, v * W + Math.max(0, x - R), v * W + Math.min(W - 1, x + R) + 1);
+        const more = was.map((dark) => dark.map((one, p) => (one && !near[p] ? DARK : 0)));
+        const has = kinds.map((kind) => count(kind, DARK)), white = kinds.map((kind) => count(kind, WHITE)), extra = more.map((one) => count(one, DARK));
+        const biggest = Math.max(...kinds.map((_, n) => has[n] + white[n] + extra[n]));
+        if (Math.max(...has) < size * 0.004 || extra.some((one, n) => one > biggest * 0.25 && has[n] < one * 0.1 && white[n] > one * 0.3))
+            more.forEach((dark, n) => { for (let p = 0; p < size; p += 1)
+                if (dark[p])
+                    kinds[n][p] = DARK; });
+    }
+    const raw = kinds.map((kind, n) => {
+        // Lines are not the opening: a spot counts when all round it is the opening too.
+        const solid = (p) => kind[p] && kind[p - 1] && kind[p + 1] && kind[p - W] && kind[p + W] && kind[p - 2] && kind[p + 2] && kind[p - 2 * W] && kind[p + 2 * W];
+        let dark = 0, teeth = 0, tongue = 0, x0 = W, x1 = -1, y0 = H, y1 = -1;
+        const tops = new Int32Array(W).fill(-1), long = new Int32Array(W);
+        let last = [0, 0];
+        for (let y = 2; y < H - 2; y += 1) {
+            let from = -1, to = -1;
+            for (let x = 2; x < W - 2; x += 1) {
+                const p = y * W + x;
+                if (kind[p] === PINK || !solid(p))
+                    continue;
+                if (from < 0)
+                    from = x;
+                to = x;
+                if (kind[p] === DARK)
+                    dark += 1;
+                else
+                    teeth += 1;
+            }
+            if (from < 0)
+                continue;
+            // The tongue is between them; lips are round them. (A tongue can fill the whole width: then the rows above say how wide.)
+            const pink = (row, x) => { if (kind[row * W + x] === PINK) {
+                tongue += 1;
+                long[x] += 1;
+                if (tops[x] < 0)
+                    tops[x] = row;
+            } };
+            if (y1 >= 0)
+                for (let row = y1 + 1; row < y; row += 1)
+                    for (let x = Math.max(last[0], from); x <= Math.min(last[1], to); x += 1)
+                        pink(row, x);
+            for (let x = from; x <= to; x += 1)
+                pink(y, x);
+            last = [from, to];
+            if (from < x0)
+                x0 = from;
+            if (to > x1)
+                x1 = to;
+            if (y < y0)
+                y0 = y;
+            y1 = y;
+        }
+        let columns = 0, touching = 0;
+        const reach = Math.max(4, Math.round(W / 36));
+        for (let x = 0; x < W; x += 1)
+            if (tops[x] >= 0) {
+                columns += 1;
+                for (let y = tops[x]; y >= Math.max(0, tops[x] - reach); y -= 1)
+                    if (kind[y * W + x] === WHITE) {
+                        touching += 1;
+                        break;
+                    }
+            }
+        return { empty: inks[n].ink <= size / 500, dark, teeth, tongue, area: dark + teeth + tongue, thin: kind.reduce((n, one) => n + (one === WHITE ? 1 : 0), 0), w: x1 < 0 ? 0 : x1 - x0 + 1, h: y1 < 0 ? 0 : y1 - y0 + 1, up: columns ? touching / columns : 0, tall: y1 < 0 ? 0 : Math.max(...long) / (y1 - y0 + 1) };
+    });
+    const most = Math.max(1, ...raw.map((one) => one.area)), wide = Math.max(1, ...raw.map((one) => one.w)), tall = Math.max(1, ...raw.map((one) => one.h));
+    return raw.map((one) => ({ empty: one.empty, dark: one.dark / most, teeth: one.teeth / most, tongue: one.tongue / most, area: one.area / most, w: one.w / wide, h: one.h / tall, up: one.up, tall: one.tall, thin: one.thin / most }));
+}
+/**
+ * Which drawing is for which sound, by how they look. `used`: how often the pose itself shows each drawing: a set can hold a happy and an
+ * angry row of mouths, and the pose's own are taken. `small`: it is known to be low in
+ * the head, so a set with few drawings is taken too. Null: this does not look like a set of mouths (hands, sleeves, eyes).
+ */
+function guessMouths(seen, used = [], small = false) {
+    const all = seen.map((one, frame) => ({ ...one, frame, use: used[frame] || 0 })).filter((one) => !one.empty);
+    if (all.length < 3)
+        return null;
+    // Closed: nothing open, or only the dark line between the lips.
+    const shut = all.filter((one) => one.area < 0.006 || (one.teeth < 0.003 && one.tongue < 0.003 && !(one.dark > 0.02 && one.h > 0.4 && one.w < 0.6) && (one.dark < 0.05 || (one.dark < 0.1 && one.w > 0.7)))), open = all.filter((one) => !shut.includes(one));
+    // (A tongue lying down is an open mouth: Ah.)
+    const tongues = open.filter((one) => one.tongue > 0.03 && (one.tall > 0.45 || one.up > 0.4 || (one.tongue > 0.05 && one.dark < 0.05)));
+    const round = open.filter((one) => one.tongue < 0.02 && (one.teeth < one.dark * 0.12 || (one.teeth < one.dark * 0.3 && one.w < 0.75)));
+    const plain = open.filter((one) => !tongues.includes(one) && !round.includes(one));
+    // Teeth: hardly any dark. When no drawing is quite that, the one with the least.
+    let toothy = plain.filter((one) => one.dark < one.area * 0.2);
+    if (!toothy.length && plain.length > 1)
+        toothy = plain.filter((one) => one.dark < one.area * 0.32 && !plain.some((other) => other.dark / other.area < one.dark / one.area));
+    const wide = plain.filter((one) => !toothy.includes(one));
+    // Eyes always have white and black together, and hands have neither. A small set (closed and teeth) could be a hand with paper.
+    const mixed = open.some((one) => one.teeth > 0.05 && one.dark + one.tongue > one.area * 0.15);
+    if (!shut.length || !toothy.length || (!small && !mixed) || !(small || round.length || (tongues.length && wide.length)))
+        return null;
+    const top = (list, score) => (list.length ? list.reduce((a, b) => (score(b) > score(a) + 1e-6 ? b : a)) : null);
+    // The resting mouth is the closed one the pose shows most, else the first. The others are taken near it: a set can hold two rows.
+    const rest = top(shut, (one) => one.use);
+    const best = (list, score) => top(list, (one) => score(one) - 0.03 * Math.abs(one.frame - rest.frame) + (one.use ? 0.1 : 0));
+    const chart = {};
+    const put = (one, ...sounds) => { if (one)
+        for (const sound of sounds)
+            if (chart[sound] == null)
+                chart[sound] = one.frame; };
+    put(rest, "Neutral");
+    // Pressed lips: another closed drawing.
+    // (A closed one with a thin line of teeth, where the resting one has none, is the F.)
+    const bitten = best(shut.filter((one) => one.thin > 0.004 && one.thin > rest.thin * 4), (one) => one.thin);
+    put(best(shut.filter((one) => one !== rest && one !== bitten), () => 0) || rest, "M", "B");
+    // Upper teeth on the lip: teeth alone, a low opening.
+    const lip = best(toothy.filter((one) => one.h < 0.3), (one) => -one.h) || bitten || best(toothy.filter((one) => one.h < 0.4), (one) => -one.h);
+    put(lip, "F");
+    let teeth = best(toothy.filter((one) => one !== lip), (one) => one.teeth * 0.3);
+    // (A moustache can hide the F mouth: then the low one is this row's teeth.)
+    if (lip && (!teeth || Math.abs(teeth.frame - lip.frame) > 6))
+        teeth = lip;
+    put(teeth, "Ee", "S");
+    const ah = best(wide, (one) => Math.min(one.dark, 0.3)) || best(tongues, (one) => one.dark);
+    put(ah, "Ah");
+    const oh = best(round, (one) => one.area);
+    put(oh, "Oh");
+    // (A smaller round one next to it; one of another row is only the same mouth again.)
+    put(round.filter((one) => one !== oh && Math.abs(one.frame - oh.frame) < 4 && one.area < oh.area * 0.8)[0] || oh, "W-Oo");
+    // The tongue: up in an open mouth for L and R, between the teeth for D and Th.
+    const up = best(tongues.some((one) => one !== ah && one.area > 0.8) ? tongues.filter((one) => one !== ah) : tongues, (one) => one.area * 0.5 + Math.min(one.dark, 0.3));
+    put(up, "L", "R");
+    put(best(tongues.filter((one) => one !== up && (one !== ah || !wide.length && one.dark < 0.15)), (one) => -one.dark) || (up && up.dark < 0.1 ? up : teeth) || up, "Th", "D");
+    // Half open.
+    put(best(open.filter((one) => one !== lip && one !== ah && !round.includes(one) && !toothy.includes(one) && one.dark + one.tongue > one.area * 0.25), (one) => -Math.abs(one.h - 0.7)) || ah, "Uh");
+    return chart;
+}
+
+};
+defs["lib/lipsync/mouth"] = function (exports, require) {
+"use strict";
+// Lip sync: the mouth sounds (Animate's 12, B and Th, and the user's own), which frame of a character's mouth symbol shows each, and the
+// mouth track (which sound from when). No imports: the scene engine (and so the export bundle) uses it.
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.keyAt = exports.removeKey = exports.setKey = exports.visemeAt = exports.opens = exports.soundName = exports.isBuiltIn = exports.FEEL = exports.OWN_LIPS = exports.VISEME_HINTS = exports.VISEMES = void 0;
+exports.nearestTo = nearestTo;
+exports.frameFor = frameFor;
+exports.withoutSound = withoutSound;
+exports.talkAt = talkAt;
+exports.mouthFrames = mouthFrames;
+exports.moveKey = moveKey;
+exports.VISEMES = ["Neutral", "Ah", "B", "D", "Ee", "F", "L", "M", "Oh", "R", "S", "Th", "Uh", "W-Oo"];
+/** Which sounds each mouth is for, shown while setting up. */
+exports.VISEME_HINTS = {
+    Neutral: "closed, resting (silence)", Ah: "आ · a in “father”", B: "ब भ प · b p", D: "ट ड त न क ग · t d n k g", Ee: "इ ई ए · ee, e", F: "फ व · f v",
+    L: "ल · l", M: "म · m (lips closed)", Oh: "ओ औ · o", R: "र · r", S: "स श च ज · s sh ch j", Th: "थ द ध · th in “think”, “this”",
+    Uh: "अ · u in “cup”", "W-Oo": "उ ऊ · w, oo",
+};
+/** A sound with no drawing of its own borrows from the nearest one that has. */
+const LIKE = {
+    Neutral: ["M", "B"], M: ["B", "Neutral"], B: ["M", "Neutral"], Ah: ["Uh", "Oh", "Ee"], D: ["Th", "S", "Ee", "Uh"], Th: ["D", "L", "S", "Ee"],
+    Ee: ["S", "D", "Uh", "Ah"], F: ["D", "S", "Ee", "M"], L: ["Th", "D", "Ah", "Ee"], Oh: ["W-Oo", "Ah"], R: ["Uh", "Oh", "D"], S: ["D", "Ee"],
+    Uh: ["Ah", "Ee"], "W-Oo": ["Oh", "R"],
+};
+/** The built-in sound a letter is spoken with (two-letter ones first). */
+const LETTERS = [
+    ["S", "sh ch स श ष च छ ज झ s j z c x"], ["Th", "th थ द ध"], ["F", "ph फ व f v"], ["W-Oo", "oo उ ऊ ु ू w u q"], ["Ee", "ee इ ई ए ऐ ि ी े ै य e i y"],
+    ["B", "ब भ प b p"], ["M", "म m"], ["L", "ल l"], ["R", "र ऋ ड़ ढ़ r"], ["Oh", "ओ औ ो ौ o"], ["Ah", "आ ा a"], ["Uh", "अ ह h"],
+    ["D", "ट ठ ड ढ त न ण क ख ग घ t d n k g"],
+];
+/** The built-in sound nearest to one of the user's own, by its first letters; null when it has none that are known. */
+function nearestTo(letters) {
+    const first = letters.normalize("NFC").toLowerCase().split(/[\s,;/·]+/).find(Boolean) || "";
+    for (const length of [2, 1]) {
+        const part = first.slice(0, length);
+        if (part.length === length)
+            for (const [sound, list] of LETTERS)
+                if (list.normalize("NFC").split(" ").includes(part))
+                    return sound;
+    }
+    return null;
+}
+/** A lent mouth's drawing for silence: none, the pose's own lips show. */
+exports.OWN_LIPS = -1;
+exports.FEEL = { mouth: 50, head: 50, brows: 50 };
+const isBuiltIn = (sound) => exports.VISEMES.includes(sound);
+exports.isBuiltIn = isBuiltIn;
+const soundName = (sound, own) => own?.find((one) => one.id === sound)?.name || ((0, exports.isBuiltIn)(sound) ? sound : "?");
+exports.soundName = soundName;
+function frameFor(chart, sound, own) {
+    const base = (0, exports.isBuiltIn)(sound) ? sound : nearestTo(own?.find((one) => one.id === sound)?.letters || "");
+    for (const one of [sound, ...(base ? [base, ...LIKE[base]] : []), "Neutral"])
+        if (chart[one] != null)
+            return chart[one];
+    return null;
+}
+const SHUT = ["Neutral", "M", "B", "F"];
+/** A sound spoken with an open mouth (a loud one opens wider). */
+const opens = (sound, own) => !SHUT.includes((0, exports.isBuiltIn)(sound) ? sound : nearestTo(own?.find((one) => one.id === sound)?.letters || "") || "Neutral");
+exports.opens = opens;
+/** One of the user's own sounds taken away: its drawings go, and where it was placed the sound it is nearest to takes over. */
+function withoutSound(lip, id) {
+    const instead = nearestTo(lip.own?.find((one) => one.id === id)?.letters || "") || "Neutral";
+    return {
+        charts: Object.fromEntries(Object.entries(lip.charts).map(([item, chart]) => [item, Object.fromEntries(Object.entries(chart).filter(([sound]) => sound !== id))])),
+        keys: lip.keys.map(([ms, sound, ...size]) => [ms, sound === id ? instead : sound, ...size]),
+        own: lip.own?.filter((one) => one.id !== id),
+    };
+}
+/** The key that holds at `seconds`. */
+function heldAt(keys, seconds) {
+    const ms = seconds * 1000 + 0.5;
+    let found = null;
+    for (const key of keys) {
+        if (key[0] > ms)
+            break;
+        found = key;
+    }
+    return found;
+}
+/** The sound at `seconds` (Neutral before the first key). */
+const visemeAt = (keys, seconds) => heldAt(keys, seconds)?.[1] ?? "Neutral";
+exports.visemeAt = visemeAt;
+/** The voice at `seconds`; null: nothing to move. */
+function talkAt(lip, seconds) {
+    if (!lip?.keys?.length)
+        return null;
+    const feel = { ...exports.FEEL, ...lip.feel }, key = heldAt(lip.keys, seconds), ms = seconds * 1000, line = lip.pitch || [];
+    const size = key?.[2] && (0, exports.opens)(key[1], lip.own) ? key[2] / 100 : 0;
+    let level = 0;
+    const after = line.findIndex(([at]) => at > ms);
+    if (after > 0) {
+        const [a, p] = line[after - 1], [b, q] = line[after];
+        level = (p + ((q - p) * (ms - a)) / (b - a)) / 100;
+    }
+    // In steps too small to see, so a still moment is the same drawing.
+    const step = (value) => Math.round(value * 50) / 50 || 0;
+    const talk = { open: step(size * 0.5 * (feel.mouth / 100)), head: step(level * (feel.head / 100)), brows: step(level * (feel.brows / 100)) };
+    return talk.open || talk.head || talk.brows ? talk : null;
+}
+/** The frame each mouth symbol shows at `seconds`; null: no lip sync, the pose plays its mouth as it is. */
+function mouthFrames(lip, seconds) {
+    if (!lip?.keys?.length)
+        return null;
+    const viseme = (0, exports.visemeAt)(lip.keys, seconds);
+    const out = {};
+    for (const [item, chart] of Object.entries(lip.charts || {})) {
+        const frame = frameFor(chart, viseme, lip.own);
+        if (frame != null)
+            out[item] = frame;
+    }
+    return out;
+}
+const near = (a, b) => Math.abs(a - b) <= 2;
+const sorted = (keys) => [...keys].sort((a, b) => a[0] - b[0]);
+/** A key at `ms` (the one there is replaced). */
+const setKey = (keys, ms, viseme) => sorted([...keys.filter(([at]) => !near(at, ms)), [Math.round(ms), viseme]]);
+exports.setKey = setKey;
+const removeKey = (keys, ms) => keys.filter(([at]) => !near(at, ms));
+exports.removeKey = removeKey;
+/** A key dragged to another time (a key already there gives way). */
+function moveKey(keys, from, to) {
+    const moved = keys.find(([at]) => near(at, from));
+    if (!moved)
+        return keys;
+    const [, sound, ...size] = moved, ms = Math.round(Math.max(0, to));
+    return sorted([...(0, exports.removeKey)(keys, from).filter(([at]) => !near(at, ms)), [ms, sound, ...size]]);
+}
+const keyAt = (keys, ms) => keys.find(([at]) => near(at, ms)) || null;
+exports.keyAt = keyAt;
+
+};
+defs["lib/native/lend"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.lentMouths = lentMouths;
+const look_1 = require("lib/lipsync/look");
+const talk_1 = require("lib/native/talk");
+const inverse = ([a, b, c, d, e, f]) => { const D = a * d - b * c; return Math.abs(D) < 1e-9 ? null : [d / D, -b / D, -c / D, a / D, (c * f - d * e) / D, (b * e - a * f) / D]; };
+const at = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+const boxIn = (m, b) => { const p = [at(m, b.x0, b.y0), at(m, b.x1, b.y0), at(m, b.x0, b.y1), at(m, b.x1, b.y1)]; const xs = p.map((q) => q[0]), ys = p.map((q) => q[1]); return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) }; };
+const sizeOf = (b) => Math.max(0, b.x1 - b.x0) * Math.max(0, b.y1 - b.y0);
+const shared = (a, b) => sizeOf({ x0: Math.max(a.x0, b.x0), y0: Math.max(a.y0, b.y0), x1: Math.min(a.x1, b.x1), y1: Math.min(a.y1, b.y1) });
+/** `names`: every symbol of the file; `chartOf`: the matching of a set of drawings, null when it is not a mouth. */
+function lentMouths(rig, root, names, chartOf) {
+    /** What a symbol shows first on each of its layers. */
+    const first = (item) => (rig.timelineOf(item)?.layers || []).filter(talk_1.drawn).flatMap((layer) => layer.frames.find((key) => key.elements.length)?.elements || []);
+    const count = new Map();
+    const pieces = (item) => { let n = count.get(item); if (n === undefined) {
+        n = first(item).length;
+        count.set(item, n);
+    } return n; };
+    const kept = new Map();
+    const piecesOf = (item) => {
+        let list = kept.get(item);
+        if (!list) {
+            list = first(item).map((el) => ({ el, key: el.k === "instance" ? (0, look_1.drawingsKey)((name) => rig.timelineOf(name), el.item) : el.k === "shape" ? (0, look_1.hashOf)(JSON.stringify([el.fills, el.strokes], (_, value) => (typeof value === "number" ? Math.round(value * 100) / 100 : value))) : "" }));
+            kept.set(item, list);
+        }
+        return list;
+    };
+    // The pose's symbols of many pieces: one of them is its head.
+    const mine = new Set(), seen = new Set();
+    const walk = (item, depth) => {
+        if (seen.has(item) || depth > 8)
+            return;
+        seen.add(item);
+        if (pieces(item) >= 4)
+            mine.add(item);
+        for (const layer of (rig.timelineOf(item)?.layers || []).filter(talk_1.drawn))
+            for (const key of layer.frames)
+                for (const el of key.elements)
+                    if (el.k === "instance")
+                        walk(el.item, depth + 1);
+    };
+    walk(root, 0);
+    const heads = [];
+    for (const head of names) {
+        if (pieces(head) < 4)
+            continue;
+        for (const el of first(head)) {
+            if (el.k !== "instance")
+                continue;
+            const look = (item, depth) => {
+                const timeline = rig.timelineOf(item);
+                if (!timeline || depth > 3)
+                    return;
+                if (timeline.length >= 3 && timeline.length <= 40)
+                    heads.push({ head, el, mouth: item });
+                // (Not through another head: that one is looked at by itself.)
+                if (pieces(item) < 4)
+                    for (const inner of first(item))
+                        if (inner.k === "instance")
+                            look(inner.item, depth + 1);
+            };
+            look(el.item, 0);
+        }
+    }
+    const charts = new Map();
+    const mouthOf = (item) => { if (!charts.has(item))
+        charts.set(item, chartOf(item)); return charts.get(item); };
+    const out = [];
+    for (const head of mine) {
+        const ours = piecesOf(head), whole = ours.map((one) => (0, talk_1.boxOf)(rig, one.el)).filter(Boolean).reduce((a, b) => (a && b ? { x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) } : b), null);
+        if (!whole)
+            continue;
+        const near = Math.max(whole.x1 - whole.x0, whole.y1 - whole.y0) * 0.02;
+        const found = [];
+        const maps = new Map();
+        for (const one of heads) {
+            if (one.head === head)
+                continue;
+            if (!maps.has(one.head)) {
+                // Where the other head's space lies in this one, by each piece they share; most must agree.
+                const guesses = [], left = [...piecesOf(one.head)];
+                for (const piece of ours) {
+                    const i = piece.key ? left.findIndex((other) => other.key === piece.key) : -1;
+                    if (i < 0)
+                        continue;
+                    const back = inverse(left[i].el.m);
+                    left.splice(i, 1);
+                    if (back)
+                        guesses.push((0, talk_1.mul)(piece.el.m, back));
+                }
+                const agree = (a, b) => { const back = inverse(a); if (!back)
+                    return false; return [[whole.x0, whole.y0], [whole.x1, whole.y1], [whole.x0, whole.y1]].every(([x, y]) => { const p = at(back, x, y), q = at(b, p[0], p[1]); return Math.hypot(q[0] - x, q[1] - y) < near; }); };
+                const best = guesses.map((map) => ({ map, same: guesses.filter((other) => agree(map, other)).length })).sort((a, b) => b.same - a.same)[0];
+                maps.set(one.head, best && best.same >= 2 ? best : null);
+            }
+            const to = maps.get(one.head), theirs = to && (0, talk_1.boxOf)(rig, one.el);
+            if (!to || !theirs)
+                continue;
+            // The piece here that lies where the mouth goes.
+            const place = boxIn(to.map, theirs);
+            let holder = null;
+            for (const { el } of ours) {
+                const b = el.k === "instance" ? (0, talk_1.boxOf)(rig, el) : null;
+                if (!b || el.k !== "instance")
+                    continue;
+                const both = shared(place, b), fit = both / Math.max(1e-9, sizeOf(place) + sizeOf(b) - both);
+                if (fit > (holder?.fit ?? 0.35))
+                    holder = { el, fit };
+            }
+            if (holder)
+                found.push({ ...one, ...to, holder: holder.el.item, holderAt: holder.el.m, fit: holder.fit });
+        }
+        // The head most like this one, that has a mouth.
+        for (const one of found.sort((a, b) => b.same - a.same || b.fit - a.fit)) {
+            const chart = mouthOf(one.mouth), back = inverse(one.holderAt);
+            if (!chart || !back)
+                continue;
+            if (!out.some((had) => had.holder === one.holder))
+                out.push({ holder: one.holder, item: one.el.item, mouth: one.mouth, m: (0, talk_1.mul)(back, (0, talk_1.mul)(one.map, one.el.m)), chart });
+            // What the lent piece brings along and this head has as a piece by itself (lips on top of the beard) is away while it talks: what lies
+            // there and has no like in the other head.
+            const theirs = (0, talk_1.boxOf)(rig, one.el), place = theirs && boxIn(one.map, theirs);
+            const alike = (list, key) => key !== "" && list.some((piece) => piece.key === key);
+            const others = piecesOf(one.head).filter((piece) => piece.el !== one.el && !alike(ours, piece.key)).map((piece) => (0, talk_1.boxOf)(rig, piece.el)).filter((b) => Boolean(b)).map((b) => boxIn(one.map, b));
+            for (const { el, key } of place ? ours : []) {
+                const b = el.k === "instance" && !alike(piecesOf(one.head), key) && !out.some((had) => had.holder === el.item) ? (0, talk_1.boxOf)(rig, el) : null;
+                if (!b || el.k !== "instance" || shared(place, b) < 0.8 * sizeOf(b) || b.x1 - b.x0 < 0.3 * (place.x1 - place.x0))
+                    continue;
+                if (others.some((other) => shared(other, b) > 0.35 * (sizeOf(other) + sizeOf(b) - shared(other, b))))
+                    continue;
+                out.push({ holder: el.item, item: "", mouth: one.mouth, m: [1, 0, 0, 1, 0, 0], chart });
+            }
+            break;
+        }
+    }
+    return out;
 }
 
 };

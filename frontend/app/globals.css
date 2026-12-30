@@ -2462,6 +2462,7 @@ header .cb-header-user-icon:focus-visible{outline:2px solid #8ca3f8;outline-offs
 .cb-keyframe-cell{position:absolute;top:0;bottom:0;z-index:4;background:#5468ff;pointer-events:none}
 .cb-keyframe-cell i{position:absolute;left:50%;top:50%;width:min(8px,calc(var(--cb-cell) - 3px));aspect-ratio:1;transform:translate(-50%,-50%) rotate(45deg);background:#111;border:1px solid #111;box-sizing:border-box}
 .cb-keyframe-cell.blank i{background:#fff;border:1.5px solid #111}
+.cb-keyframe-cell.sep{box-shadow:-1px 0 0 #0b0b0b,inset 1px 0 0 #0b0b0b}
 .cb-frame-timeline .cb-track-playhead{position:absolute;top:0;bottom:0;width:2px;background:#5468ff;z-index:7!important;pointer-events:none}
 .cb-frame-timeline .cb-track-lane .cb-loop-mark{position:absolute;top:0;bottom:0;border-left:2px solid #8ca3f8;z-index:5;pointer-events:none}
 .cb-frame-timeline .cb-part-keyframe-marker{top:auto!important;bottom:1px;z-index:5;pointer-events:none}
@@ -4926,6 +4927,24 @@ button.cb-rig-pill.cb-rig-exit{position:absolute;right:18px;top:14px}
 .cb-mouth-key.rest{background:#6b4a57}
 .cb-lip-open{position:absolute;left:96px;top:50%;transform:translateY(-50%);height:30px;padding:0 16px;border:0;border-radius:15px;background:#0567df;color:#fff;font:600 13px -apple-system,sans-serif;cursor:pointer;z-index:2}
 .cb-lip-open:hover{background:#2f86f2}
+.cb-lip-cast{display:flex;flex-direction:column;gap:6px}
+.cb-lip-auto .cb-lip-hush{display:flex;align-items:center;gap:8px;font-size:12px;color:#c8c8c8;cursor:pointer}
+.cb-lip-auto .cb-lip-hush input{width:auto;margin:0}
+.cb-lip-lines .by{font-style:normal;font-size:12px;color:#c8c8c8}
+.cb-editor-topbar:has(.cb-lip-pick){overflow:visible;z-index:200}
+.cb-lip-pick{position:absolute;left:96px;top:calc(100% - 4px);min-width:200px;max-height:60vh;overflow:auto;padding:6px;border-radius:8px;background:#2b2b2b;box-shadow:0 8px 24px rgba(0,0,0,.5);z-index:60;display:flex;flex-direction:column}
+.cb-lip-pick small{padding:4px 8px 6px;color:#a8a8a8;font-size:12px}
+.cb-lip-pick button{display:flex;justify-content:space-between;gap:16px;padding:7px 8px;border:0;border-radius:5px;background:none;color:#fff;font:500 13px -apple-system,sans-serif;text-align:left;cursor:pointer}
+.cb-lip-pick button:hover,.cb-lip-pick button:focus-visible{background:#0567df}
+.cb-lip-pick em{font-style:normal;color:#b8b8b8}
 
 /* A selected frame's border, over its keyframe too. */
 .cb-frame-timeline .cb-frame-selection-edge{position:absolute;top:0;bottom:0;z-index:9;box-shadow:inset 0 0 0 2px #fff;pointer-events:none}
+.cb-ctl-fit{flex:none;height:22px;padding:0 10px;border:1px solid #444;border-radius:6px;background:#1c1c1c;color:#e6e6e6;font-size:11px;white-space:nowrap;cursor:pointer}
+.cb-ctl-fit:hover:not(:disabled){border-color:#5468ff}
+.cb-ctl-fit:disabled{opacity:.4;cursor:default}
+.cb-frame-ruler>.cb-loop-range{position:absolute;top:0;bottom:auto;height:6px;background:#4cc38a;pointer-events:none;z-index:4}
+.cb-loop-handle{position:absolute;top:0;width:9px;height:14px;pointer-events:auto;cursor:ew-resize;touch-action:none}
+.cb-loop-handle:before{content:"";position:absolute;top:0;bottom:0;width:4px;border-radius:0 0 2px 2px;background:#4cc38a;box-shadow:0 0 0 1px rgba(0,0,0,.4)}
+.cb-loop-handle.from{left:0}.cb-loop-handle.from:before{left:0}
+.cb-loop-handle.to{right:0}.cb-loop-handle.to:before{right:0}

@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { localDataRoot } from "@/lib/server/localStore";
+import { localDataRoot, localMediaRoot } from "@/lib/server/localStore";
 
 /**
  * What CB Studio remembers for everyone, apart from any project or character (lib/memory has the types): the words added to the spelling
@@ -14,8 +14,13 @@ export type NameRecord = {
 export type Mouths = Record<string, Record<string, Record<string, number>>>;
 /** The lip sync sounds the user made, by character. */
 export type OwnSound = { id: string; name: string; letters: string };
-export type Memory = { words: string[]; names: NameRecord[]; mouths: Mouths; mouthSounds: Record<string, OwnSound[]> };
+export type Memory = { words: string[]; names: NameRecord[]; mouths: Mouths; mouthSounds: Record<string, OwnSound[]>;
+  /** The same by the drawings themselves (lib/lipsync/look drawingsKey): copies of a mouth, and the character uploaded again, have it too. */
+  mouthSets: Mouths[string] };
 export const MAX_MOUTHS = 500;
+export const MAX_SETS = 3000;
+/** A character's matched mouths, kept in its own folder so they go where it goes (a project file, another computer). */
+export const LIPSYNC_FILE = "cb-lipsync.json";
 
 export const MAX_WORDS = 5000;
 export const MAX_NAMES = 4000;
@@ -40,23 +45,44 @@ export function cleanRecord(value: unknown): NameRecord | null {
   return { key, name, shape, ratio, at: at as [number, number], size, kind, character, time };
 }
 
-/** { key: the character's file, charts: { symbol: { sound: frame } } } as it may be kept, or null. */
-function cleanMouth(value: unknown): { key: string; charts: Mouths[string]; own: OwnSound[] } | null {
+/** { name: { sound: frame } } as it may be kept, or null. */
+function cleanCharts(value: unknown): Mouths[string] | null {
   if (!value || typeof value !== "object") return null;
-  const one = value as Record<string, unknown>;
-  const key = str(one.key, 600);
-  if (!key || !one.charts || typeof one.charts !== "object") return null;
   const charts: Mouths[string] = {};
-  for (const [item, chart] of Object.entries(one.charts as Record<string, unknown>).slice(0, 60)) {
+  for (const [item, chart] of Object.entries(value as Record<string, unknown>).slice(0, 60)) {
     if (!chart || typeof chart !== "object") return null;
     charts[item.slice(0, 300)] = Object.fromEntries(Object.entries(chart as Record<string, unknown>).slice(0, 60)
       .flatMap(([sound, frame]) => (typeof frame === "number" && Number.isInteger(frame) && frame >= 0 && frame < 10000 ? [[sound.slice(0, 10), frame]] : [])));
   }
+  return charts;
+}
+
+/** { key: the character's file, charts: { symbol: { sound: frame } }, sets: the same by the drawings } as it may be kept, or null. */
+function cleanMouth(value: unknown): { key: string; charts: Mouths[string]; own: OwnSound[]; sets: Mouths[string] } | null {
+  if (!value || typeof value !== "object") return null;
+  const one = value as Record<string, unknown>;
+  const key = str(one.key, 600), charts = cleanCharts(one.charts), sets = one.sets === undefined ? {} : cleanCharts(one.sets);
+  if (!key || !charts || !sets) return null;
   const own = (Array.isArray(one.own) ? one.own : []).slice(0, 40).flatMap((sound: Record<string, unknown> | null) => {
     const id = str(sound?.id, 10), name = str(sound?.name, 12);
     return id && name ? [{ id, name, letters: str(sound?.letters, 60) }] : [];
   });
-  return { key, charts, own };
+  return { key, charts, own, sets };
+}
+
+/** Puts the matched mouths into the character's own folder too. */
+async function keepWithCharacter(mouth: NonNullable<ReturnType<typeof cleanMouth>>) {
+  const [, id, inside] = mouth.key.match(/^\/media\/character_libraries\/([a-f0-9]{32})\/(.+)$/) || [];
+  if (!id) return;
+  const root = path.join(localMediaRoot(), "character_libraries", id);
+  if (!(await fs.stat(root).then((s) => s.isDirectory(), () => false))) return;
+  const target = path.join(root, LIPSYNC_FILE);
+  const had = await fs.readFile(target, "utf8").then((text) => JSON.parse(text) as { sets?: Mouths[string]; own?: Record<string, OwnSound[]> }).catch(() => null);
+  const own = { ...had?.own, [inside]: mouth.own };
+  if (!mouth.own.length) delete own[inside];
+  const temp = path.join(root, `.${LIPSYNC_FILE}.${process.pid}.${Date.now()}`);
+  await fs.writeFile(temp, JSON.stringify({ version: 1, sets: { ...had?.sets, ...mouth.sets }, own }), "utf8");
+  await fs.rename(temp, target);
 }
 
 async function read(): Promise<Memory> {
@@ -67,9 +93,10 @@ async function read(): Promise<Memory> {
       names: Array.isArray(parsed.names) ? parsed.names.map(cleanRecord).filter((r): r is NameRecord => Boolean(r)) : [],
       mouths: parsed.mouths && typeof parsed.mouths === "object" ? parsed.mouths : {},
       mouthSounds: parsed.mouthSounds && typeof parsed.mouthSounds === "object" ? parsed.mouthSounds : {},
+      mouthSets: parsed.mouthSets && typeof parsed.mouthSets === "object" ? parsed.mouthSets : {},
     };
   } catch (error: unknown) {
-    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return { words: [], names: [], mouths: {}, mouthSounds: {} };
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return { words: [], names: [], mouths: {}, mouthSounds: {}, mouthSets: {} };
     throw error;
   }
 }
@@ -100,11 +127,15 @@ export async function addToMemory(data: { word?: unknown; names?: unknown; mouth
       memory.mouths = Object.fromEntries([...rest, [mouth.key, mouth.charts] as const].slice(-MAX_MOUTHS));
       const sounds = Object.entries(memory.mouthSounds).filter(([key]) => key !== mouth.key);
       memory.mouthSounds = Object.fromEntries([...sounds, ...(mouth.own.length ? [[mouth.key, mouth.own] as const] : [])].slice(-MAX_MOUTHS));
+      const sets = Object.entries(memory.mouthSets).filter(([key]) => !mouth.sets[key]);
+      memory.mouthSets = Object.fromEntries([...sets, ...Object.entries(mouth.sets)].slice(-MAX_SETS));
     }
     await fs.mkdir(localDataRoot(), { recursive: true });
     const temp = `${file()}.${process.pid}.${Date.now()}.tmp`;
     await fs.writeFile(temp, JSON.stringify(memory), "utf8");
     await fs.rename(temp, file());
+    // (Remembered all the same when the character's folder cannot be written.)
+    if (mouth) await keepWithCharacter(mouth).catch(() => undefined);
     return memory;
   });
   queue = run.catch(() => undefined);

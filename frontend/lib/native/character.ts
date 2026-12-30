@@ -22,6 +22,9 @@ import { fillAt, lineAt } from "./bucket";
 import "./drawShape";
 import { hexOf, parseColour, sameFamily, toHsl, type ColourRule } from "./colour";
 import { resolvePoseSource, type PoseSource } from "./resolve";
+import { drawingsKey, guessMouths, labelledMouths, lookAt, type Seen } from "../lipsync/look";
+import { OWN_LIPS, type LentMouth, type MouthChart } from "../lipsync/mouth";
+import { lentMouths, type Lent } from "./lend";
 import { exportShapes, type ExportShapes } from "./pieces";
 
 export const BOX_W = 720, BOX_H = 960;
@@ -147,7 +150,52 @@ export function partKeysUsed(object: CoverageSource): string[] {
   return [...keys];
 }
 
-export type MouthSymbol = { item: string; frames: number; parent: string; score: number };
+export type MouthSymbol = {
+  item: string; frames: number; parent: string; score: number;
+  /** What its drawings are known by: the same for exact copies (lib/lipsync/look drawingsKey). */
+  key: string;
+  /** The matching the app finds by itself: from the .fla's frame labels, or by looking at the drawings; null when it does not look like a mouth. */
+  auto: MouthChart | null; by: "labels" | "look" | null;
+  /** Lent by another pose of the character: where it is shown, by the symbol of this pose it stands in for. */
+  lent?: Record<string, LentMouth>;
+};
+/** What a drawing set shows, by its timeline (looking takes a while). */
+const looks = new WeakMap<object, Seen[]>();
+
+/** What every drawing of a set shows: drawn once to find where they differ, then larger just there. */
+export function mouthLooks(renderer: NativeLoaded["renderer"], item: string): Seen[] {
+  const timeline = renderer.timelineOf(item);
+  if (!timeline || timeline.length < 3 || timeline.length > 60) return [];
+  const had = looks.get(timeline);
+  if (had) return had;
+  const { mouth, talk } = renderer;
+  renderer.mouth = null; renderer.talk = null;
+  const canvas = document.createElement("canvas"), ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+  const draw = (W: number, H: number, m: [number, number, number]) => Array.from({ length: timeline.length }, (_, frame) => {
+    if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    ctx.setTransform(m[0], 0, 0, m[0], m[1], m[2]);
+    renderer.drawSymbol(ctx, item, frame);
+    return ctx.getImageData(0, 0, W, H);
+  });
+  let seen: Seen[] = [];
+  try {
+    const SIDE = 800, K = 0.5, drawn = draw(SIDE, SIDE, [K, SIDE / 2, SIDE / 2]).map((one) => new Uint32Array(one.data.buffer)).filter((one) => one.some(Boolean));
+    let x0 = SIDE, y0 = SIDE, x1 = -1, y1 = -1;
+    for (let y = 0; y < SIDE; y += 1) for (let x = 0; x < SIDE; x += 1) {
+      const p = y * SIDE + x;
+      if (drawn.every((one) => one[p] === drawn[0][p])) continue;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+    }
+    if (x1 >= 0) {
+      const wide = (x1 - x0 + 3) / K, high = (y1 - y0 + 3) / K, scale = Math.min(320 / wide, 320 / high);
+      seen = lookAt(draw(Math.ceil(wide * scale) + 8, Math.ceil(high * scale) + 8, [scale, 4 - ((x0 - 1 - SIDE / 2) / K) * scale, 4 - ((y0 - 1 - SIDE / 2) / K) * scale]));
+    }
+  } finally { renderer.mouth = mouth; renderer.talk = talk; }
+  looks.set(timeline, seen);
+  return seen;
+}
 
 export type NativeCharacter = {
   /** Loads the Animate file and the edits; resolves true when the character can be drawn. */
@@ -160,15 +208,17 @@ export type NativeCharacter = {
   /** Part layers (Distribute to Layers): only these rig parts are drawn; empty draws the whole character. */
   setOnlyParts(keys: string[] | undefined | null): void;
   /** Lip sync: the frame each mouth symbol shows (null: the pose plays its mouth as it is). */
-  setMouth(frames: Record<string, number> | null): void;
+  setMouth(frames: Record<string, number> | null, lent?: Record<string, LentMouth>): void;
   /** Lip sync: what the voice moves now, for a character whose mouth is one of `mouths` (null: nothing). */
   setTalk(now: Talk | null, mouths?: string[]): void;
   /** What of this pose can move with the voice. */
   talkMoves(mouths: string[]): { mouth: boolean; head: boolean; brows: boolean };
   /** Symbols of the pose that look like its mouth drawings, the likeliest first. */
   mouthSymbols(): MouthSymbol[];
+  /** What a symbol's drawings are known by (any symbol of the file); "" when it is not there. */
+  mouthKey(item: string): string;
   /** Every frame of a mouth symbol as a small picture, all at one size (a data URL each). */
-  mouthPictures(item: string): string[];
+  mouthPictures(item: string, most?: number): string[];
   /**
    * Whether this drawing shows the character as its player would: true with native edits (the drawing is then the only one that is
    * right); otherwise when drawsNatively(object) and every part its edits name is a part this pose has. False until loaded.
@@ -319,12 +369,15 @@ export function createNativeCharacter(object: NativeCharacterSource): NativeChar
     return found;
   };
 
+  let lentNow: Lent[] | null = null;
+  const lentMouthsOf = () => (lentNow ||= lentMouths(state!.renderer, state!.source.item, state!.loaded.doc.symbols.keys(), (item) => labelledMouths(state!.renderer.timelineOf(item), false) || guessMouths(mouthLooks(state!.renderer, item))));
+
   return {
     get ready() { return Boolean(state); },
     setColourRules(rules) { rulesNow = rules; state?.renderer.setColourRules(rules); },
     setPartEdits(edits) { partEditsNow = edits; extents.clear(); faces.clear(); partBoxes.clear(); state?.renderer.setPartEdits(edits); },
     setOnlyParts(keys) { if (JSON.stringify(keys || []) === JSON.stringify(onlyNow || [])) return; onlyNow = keys; extents.clear(); faces.clear(); state?.renderer.setOnlyParts(keys); },
-    setMouth(frames) { if (state) state.renderer.mouth = frames; },
+    setMouth(frames, lent) { if (state) { state.renderer.mouth = frames; state.renderer.lent = lent || null; } },
     setTalk(now, mouths = []) { if (state) state.renderer.talk = now ? { now, parts: talkParts(mouths) } : null; },
     talkMoves(mouths) {
       if (!state) return { mouth: false, head: false, brows: false };
@@ -334,7 +387,9 @@ export function createNativeCharacter(object: NativeCharacterSource): NativeChar
     mouthSymbols() {
       if (!state) return [];
       const { renderer, source } = state;
-      const found = new Map<string, MouthSymbol>();
+      const found = new Map<string, Omit<MouthSymbol, "key" | "auto" | "by">>();
+      /** How often the pose shows each drawing of a set. */
+      const shown = new Map<string, number[]>();
       const seen = new Set<string>();
       const named = /mouth|lip|muh|munh/i;
       const walk = (item: string, depth: number) => {
@@ -346,6 +401,9 @@ export function createNativeCharacter(object: NativeCharacterSource): NativeChar
           if (length >= 2 && length <= 40 && el.symbolType === "graphic") {
             const base = (name: string) => name.split("/").pop() || name;
             const score = (named.test(base(el.item)) ? 4 : 0) + (named.test(base(item)) || named.test(layer.name || "") ? 3 : 0) + (el.loop === "single frame" ? 1 : 0);
+            const uses = shown.get(el.item) || [];
+            uses[el.first] = (uses[el.first] || 0) + 1;
+            shown.set(el.item, uses);
             if (score > (found.get(el.item)?.score ?? 0)) found.set(el.item, { item: el.item, frames: length, parent: item, score });
           }
           walk(el.item, depth + 1);
@@ -386,12 +444,38 @@ export function createNativeCharacter(object: NativeCharacterSource): NativeChar
         if (middle < 0.4 && (y1 - y0 + 1) / tall < 0.12) symbol.score += 2 + middle * 2;
       }
       renderer.mouth = was;
-      return [...found.values()].sort((a, b) => b.score - a.score || b.frames - a.frames || a.item.localeCompare(b.item));
+      // (In the file's own colours.)
+      renderer.setColourRules(undefined);
+      const timelineOf = (item: string) => renderer.timelineOf(item);
+      const sets = [...found.values()].map((symbol): MouthSymbol => {
+        const labels = labelledMouths(timelineOf(symbol.item), symbol.score >= 3);
+        const auto = labels || guessMouths(mouthLooks(renderer, symbol.item), shown.get(symbol.item), symbol.score >= 3);
+        return { ...symbol, score: symbol.score + (labels ? 20 : auto ? 10 : 0), key: drawingsKey(timelineOf, symbol.item), auto, by: labels ? "labels" : auto ? "look" : null };
+      });
+      // Only mouths, never hands: what is matched by itself, else what is named so or lies where a mouth does.
+      const mouths = sets.some((one) => one.auto) ? sets.filter((one) => one.auto || one.score >= 4) : sets.filter((one) => one.score >= 2 && one.frames >= 3);
+      if (!mouths.some((one) => one.auto)) {
+        const lent = lentMouthsOf();
+        if (lent.length) mouths.length = 0;
+        for (const mouth of new Set(lent.map((one) => one.mouth))) {
+          const uses = lent.filter((one) => one.mouth === mouth), timeline = renderer.timelineOf(mouth)!;
+          mouths.push({
+            item: mouth, frames: timeline.length, parent: uses[0].item, score: 30, key: drawingsKey(timelineOf, mouth), auto: { ...uses[0].chart, Neutral: OWN_LIPS }, by: labelledMouths(timeline, false) ? "labels" : "look",
+            lent: Object.fromEntries(uses.map(({ holder, item, m }) => [holder, { item, mouth, m }])),
+          });
+        }
+      }
+      renderer.setColourRules(rulesNow);
+      return mouths.sort((a, b) => b.score - a.score || b.frames - a.frames || a.item.localeCompare(b.item));
     },
-    mouthPictures(item) {
+    mouthKey(item) {
+      const timelineOf = (name: string) => state?.renderer.timelineOf(name);
+      return timelineOf(item) ? drawingsKey(timelineOf, item) : "";
+    },
+    mouthPictures(item, most = Infinity) {
       if (!state) return [];
       const { renderer } = state;
-      const frames = renderer.timelineOf(item)?.length || 0;
+      const frames = Math.min(most, renderer.timelineOf(item)?.length || 0);
       if (!frames) return [];
       // Where the drawings are, on a wide small canvas; then each frame at one size over that area.
       const SIDE = 1600, K = 0.5;

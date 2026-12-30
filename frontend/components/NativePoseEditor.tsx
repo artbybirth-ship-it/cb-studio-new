@@ -9,8 +9,11 @@
  * timelines. Save writes the edited timelines (lib/native/store.ts). Not wired into the scene
  * editor yet; opened from /native-lab.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { mouthFrames, talkAt } from "../lib/lipsync/mouth";
+import { talkPartsOf, type TalkParts } from "../lib/native/talk";
+import { PoseSoundContext, poseShift } from "./PoseSound";
 import { BOX_H, BOX_W, colourAtPoint, paletteOf, relativesOf, type Fit } from "../lib/native/character";
 import type { Brush, Cmd, Ease, Fill, FlaDocument, FlaElement, Keyframe, Layer, LibrarySymbol, Matrix, Path, ShapeElement, Stroke, Timeline } from "../lib/fla/xfl";
 import { styleColour, type NativeRenderer } from "../lib/native/render";
@@ -35,6 +38,7 @@ import { fileAnchors, type Anchor } from "../lib/symbolKeys";
 import { autoNameAt, autoNames, layerKey } from "../lib/native/names";
 import type { MediaLibraryItem } from "../lib/mediaLibrary";
 import { pivotOf, propsOf, withProps, type PartProps } from "../lib/native/props";
+import { lockOrHide, released, unlockOrShowAll, type LockKind } from "../lib/native/lockHide";
 import { apply as applyM, boxAround, cornersOf, handleTransform, invert as invertM, mul as mulM, HANDLE_AT, type Box, type Handle } from "../lib/native/handles";
 import { scrubProps, SCRUB_END, SCRUB_START } from "../lib/scrub";
 import { AI_BLUE } from "../lib/drawCursors";
@@ -42,7 +46,7 @@ import { BOX_BLUE, BOX_ROTATE_ZONE, BOX_SKEW_STRIP, BOX_SQUARE, PIVOT_GRAB, ROTA
 import PenOverlay, { type PenMode, type ShapeBox, type ShapeDrag } from "./PenOverlay";
 import { NativePreview, type NativeLibrary } from "./LibraryPanel";
 import DirectOverlay, { directCopyNow, pickAllPointsOf, pickPointAt } from "./DirectOverlay";
-import { headSpan, useTimelineHead } from "./TimelineHead";
+import { loopNext, loopSpan, headSpan, useTimelineHead } from "./TimelineHead";
 import { CURSORS } from "../lib/drawCursors";
 import { canvasAt, ghostsBetween, laySkin, laySkinsOver, type OnionGhost } from "../lib/scene/onion";
 import { onPoseChange, onPoseStroke, showPoseNumbers, type PoseNumbers, type PoseStrokeChange } from "@/lib/poseNumbers";
@@ -106,7 +110,8 @@ const ROW = 24;
 type Working = ReadonlyMap<string, Timeline>;
 type Pose = { item: string; name: string };
 type Sel = { layer: number; el: number };
-type Drag = { kind: "pull"; layer: number; el: number; shape: ShapeElement; at: Pt; start: [number, number]; preview?: Map<number, Layer> } | { kind: "part"; start: [number, number]; held: Array<Sel & { m: Matrix }>; preview?: Map<number, Layer>; copies?: Sel[] } | { kind: "point"; layer: number; el: number; ref: PointRef; preview?: Map<number, Layer> } | { kind: "anchors"; layer: number; el: number; from: Pt[]; start: [number, number]; to?: Pt[]; preview?: Map<number, Layer> } | { kind: "bend"; layer: number; el: number; shape: ShapeElement; edge: EdgeRef; t: number; preview?: Map<number, Layer> } | { kind: "box"; from: [number, number]; to: [number, number]; points?: { add: boolean; onShape: boolean } } | { kind: "key"; layer: number; from: number; start: number; to: number; copy: boolean; toLayer: number; d: number }
+type FarSel = Sel & { at: number };
+type Drag = { kind: "pull"; layer: number; el: number; shape: ShapeElement; at: Pt; start: [number, number]; preview?: Map<number, Layer> } | { kind: "part"; start: [number, number]; held: Array<Sel & { m: Matrix }>; far?: FarSel[]; preview?: Map<number, Layer>; copies?: Sel[] } | { kind: "point"; layer: number; el: number; ref: PointRef; preview?: Map<number, Layer> } | { kind: "anchors"; layer: number; el: number; from: Pt[]; start: [number, number]; to?: Pt[]; preview?: Map<number, Layer> } | { kind: "bend"; layer: number; el: number; shape: ShapeElement; edge: EdgeRef; t: number; preview?: Map<number, Layer> } | { kind: "box"; from: [number, number]; to: [number, number]; points?: { add: boolean; onShape: boolean } } | { kind: "key"; layer: number; from: number; start: number; to: number; copy: boolean; toLayer: number; d: number }
   | { kind: "handle"; handle: Handle; frame: Matrix; box: Box; pivot: [number, number]; start: [number, number]; held: Array<Sel & { m: Matrix }>; preview?: Map<number, Layer> }
   | { kind: "pivot"; layer: number; el: number; m: Matrix; preview?: Map<number, Layer> }
   | { kind: "groupPivot"; key: string }
@@ -420,6 +425,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     if (cutting) dropCutPick();
     opened.current = map;
     emitted.current = map;
+    selectReleased(hist.present, map);
     setHist(history<Working>(map));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sceneHistory?.turn]);
@@ -445,6 +451,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const [elIndex, setElIndex] = useState<number | null>(null);
   /** Parts selected besides the main one (layerIndex/elIndex): shift-click adds, a drag box adds, they all move together. */
   const [others, setOthers] = useState<Sel[]>([]);
+  // Edit multiple frames: the parts picked on the other keyframes between its markers (`at`: that keyframe's first frame).
+  const [far, setFar] = useState<FarSel[]>([]);
   /** Several parts selected (Animate): their one transformation point, where it was dragged to (level space), for that selection only. */
   const [groupPivot, setGroupPivot] = useState<{ key: string; at: [number, number] } | null>(null);
   const [allLayers, setAllLayers] = useState(false);
@@ -711,6 +719,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
         const offset = layerStateAt(layer, at)?.offset ?? 0;
         for (let ei = els.length - 1; ei >= 0; ei -= 1) {
           const el = els[ei];
+          if (el.off || el.locked) continue;
           const full = m ? mulM(m, el.m) : el.m;
           if (el.k === "shape") {
             const prefix = ctx >= 0 ? `nsub:${ctx}:${li}:${ei}` : `nshape:${li}:${ei}`;
@@ -958,6 +967,31 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startAt, shown, length, doc.fps]);
   const fps = doc.fps;
+  // Lip sync in place: at the pose's own level its mouth talks as on the scene. The head and the wide open mouth move with the voice while it
+  // plays only: with the pose standing still the parts stay where they are picked and dragged.
+  const onScene = useContext(PoseSoundContext), sceneShift = poseShift(onScene, playLength, fps);
+  const lipHere = startAt && onScene?.lip && stack.length === 1 ? onScene.character.lipSync : undefined;
+  const lipAt = sceneShift + frame / fps, saying = mouthFrames(lipHere, lipAt), voicing = playing ? talkAt(lipHere, lipAt) : null;
+  const lipKey = saying ? JSON.stringify([saying, voicing, lipHere?.lent]) : "";
+  const talkingParts = useRef<{ shown: unknown; key: string; parts: TalkParts } | null>(null);
+  /** Draws with the talking mouth (`overrides` are set); what the shared renderer had is put back. */
+  const withMouth = (draw: () => void) => {
+    const { mouth, talk, lent } = renderer;
+    renderer.mouth = saying; renderer.lent = (saying && lipHere?.lent) || null; renderer.talk = null;
+    if (voicing) {
+      const mouths = [...Object.keys(lipHere?.charts || {}), ...Object.keys(lipHere?.lent || {})], key = mouths.join("|");
+      if (talkingParts.current?.shown !== shown || talkingParts.current?.key !== key) talkingParts.current = { shown, key, parts: talkPartsOf(renderer, symbol, mouths) };
+      renderer.talk = { now: voicing, parts: talkingParts.current!.parts };
+    }
+    try { draw(); } finally { renderer.mouth = mouth; renderer.talk = talk; renderer.lent = lent; }
+  };
+  const tellTime = startAt && stack.length === 1 ? onScene?.lip?.onTime : undefined, lipSeek = startAt && stack.length === 1 ? onScene?.lip?.seek : undefined;
+  useEffect(() => { if (!playing) tellTime?.(lipAt); }, [tellTime, playing, lipAt]);
+  useEffect(() => {
+    if (!lipSeek) return;
+    lipSeek.current = (seconds) => { setPlaying(false); setFrame(Math.max(0, Math.min(playLength - 1, Math.round((seconds - sceneShift) * fps)))); };
+    return () => { lipSeek.current = null; };
+  }, [lipSeek, playLength, sceneShift, fps]);
 
   // ---- editing
   const edit = useCallback((change: (layer: Layer, index: number) => Layer, only?: number) => {
@@ -1029,17 +1063,34 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     const count = (w: Working) => (w.get(symbol) ?? doc.symbols.get(symbol)?.timeline)?.layers.length ?? 0;
     if (count(next.present) !== count(hist.present) || inLayer(next.present) !== inLayer(hist.present)) { setElIndex(null); setOthers([]); }
     if (cutting) dropCutPick();
+    selectReleased(hist.present, next.present);
     setHist(next);
   };
+  /** What an Undo / Redo unlocks or shows again on this level comes back selected, as ⌥⌘2 / ⌥⌘3 bring it back. */
+  function selectReleased(before: Working, after: Working) {
+    const layersOfLevel = (w: Working) => (w.get(symbol) ?? doc.symbols.get(symbol)?.timeline)?.layers;
+    const was = layersOfLevel(before), now = layersOfLevel(after);
+    const back = was && now && was.length === now.length ? released(was, now, frame) : [];
+    if (!back.length) return;
+    setLayerIndex(back[0].layer); setElIndex(back[0].el); setOthers(back.slice(1)); setFar([]);
+  }
   /** Delete layer: the layers of the selected parts, or the layer picked in the timeline when no part is selected. */
+  const selectAllRef = useRef<() => boolean>(() => false);
   const deleteSelected = useCallback(() => {
     if (!base) return;
     const picked = [...(elIndex != null ? [{ layer: layerIndex, el: elIndex }] : []), ...others];
-    if (picked.length) {
+    const farGone = farPicked();
+    if (picked.length || farGone.length) {
       // Illustrator: the picked parts and shapes go, not their whole layers; a layer left with nothing on any frame goes with them.
       const byLayer = new Map<number, Set<number>>();
       picked.forEach((o) => { if (!byLayer.has(o.layer)) byLayer.set(o.layer, new Set()); byLayer.get(o.layer)!.add(o.el); });
       let layers = base.layers.map((l, i) => { const gone = byLayer.get(i); return gone && !l.locked ? setKeyElements(l, frame, (els) => els.filter((_, ei) => !gone.has(ei))) : l; });
+      // Edit multiple frames: those picked on other keyframes go from their own keyframe (which stays, blank when nothing is left).
+      farGone.forEach((f) => { if (!byLayer.has(f.layer)) byLayer.set(f.layer, new Set()); });
+      layers = layers.map((l, i) => (l.locked || !farGone.some((f) => f.layer === i) ? l : { ...l, frames: l.frames.map((key) => {
+        const gone = new Set(farGone.filter((f) => f.layer === i && f.at === key.i).map((f) => f.el));
+        return gone.size ? { ...key, morph: undefined, elements: key.elements.filter((_, ei) => !gone.has(ei)) } : key;
+      }) }));
       // A layer is kept, empty, as in Illustrator, unless what went from it were parts (symbols: the older "delete the part's layer") and it plays no sound.
       const partsOnly = (i: number) => [...(byLayer.get(i) || [])].every((ei) => resolveElements(base.layers[i], frame)[ei]?.k === "instance");
       const emptied = [...byLayer.keys()].filter((i) => layers[i] && layers[i].type !== "folder" && partsOnly(i) && layers[i].frames.every((k) => !k.elements.length && !k.sound));
@@ -1047,8 +1098,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       const map = new Map(working);
       map.set(symbol, { ...base, layers, length: lengthOf(layers) });
       setHist((h) => commitLinked(h, map));
-      setLayerIndex(Math.max(0, Math.min(layerIndex, layers.length - 1))); setElIndex(null); setOthers([]);
-      setNote(`Deleted ${picked.length > 1 ? `${picked.length} parts` : "the part"}${emptied.length ? ` (and ${emptied.length > 1 ? `${emptied.length} layers left empty` : "its layer, left empty"})` : ""}`);
+      setLayerIndex(Math.max(0, Math.min(layerIndex, layers.length - 1))); setElIndex(null); setOthers([]); setFar([]);
+      setNote(`Deleted ${picked.length + farGone.length > 1 ? `${picked.length + farGone.length} parts` : "the part"}${emptied.length ? ` (and ${emptied.length > 1 ? `${emptied.length} layers left empty` : "its layer, left empty"})` : ""}`);
       return;
     }
     // Nothing picked on the stage: Delete does nothing (Illustrator); a layer goes only when it was just picked in the timeline.
@@ -1062,7 +1113,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     setHist((h) => commitLinked(h, map));
     setLayerIndex(0); setElIndex(null); setOthers([]);
     setNote(`Deleted ${doomed.length > 1 ? `${doomed.length} layers` : `layer ${base.layers[doomed[0]].name}`}`);
-  }, [base, working, symbol, elIndex, layerIndex, others, frame]);
+  }, [base, working, symbol, elIndex, layerIndex, others, frame, far]);
   const deleteRef = useRef<() => void>(() => {});
   deleteRef.current = () => { if (!deletePointsRef.current()) deleteSelected(); };
   const deletePointsRef = useRef<() => boolean>(() => false);
@@ -1077,6 +1128,33 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     edit((l) => setLayerLocked(l, !layer.locked), index);
     if (!layer.locked) { if (layerIndex === index) setElIndex(null); setOthers((o) => o.filter((x) => x.layer !== index)); }
   };
+  /** ⌘2 lock / ⌘3 hide the picked parts; ⌥⌘2 / ⌥⌘3 unlock / show everything here (lib/native/lockHide). One undo step. */
+  const lockHideRef = useRef<(kind: LockKind, all: boolean) => void>(() => {});
+  lockHideRef.current = (kind, all) => {
+    if (!base) return;
+    const picked = selected();
+    if (!all && !picked.length) { setNote(`Click a part first, then ${kind}`); return; }
+    const layers = all ? unlockOrShowAll(base.layers, kind) : lockOrHide(base.layers, frame, picked, kind);
+    if (layers === base.layers) return;
+    const map = new Map(working);
+    map.set(symbol, { ...base, layers });
+    setHist((h) => commitLinked(h, map));
+    // ⌘2 / ⌘3 let go of what they took; ⌥ brings it back selected (Illustrator), in place of what was picked before.
+    const back = all ? released(base.layers, layers, frame) : [];
+    if (back.length) setLayerIndex(back[0].layer);
+    setElIndex(back[0]?.el ?? null); setOthers(back.slice(1)); setFar([]);
+    setNote(all ? (kind === "lock" ? "Everything unlocked" : "Everything shown") : (kind === "lock" ? "Locked: ⌥⌘2 unlocks all" : "Hidden: ⌥⌘3 shows all"));
+  };
+  // A locked or hidden part is never left picked (a layer picked by its name, a keyframe reached by stepping).
+  useEffect(() => {
+    if (!base) return;
+    const barred = (sel: { layer: number; el: number }) => {
+      const layer = base.layers[sel.layer], part = layer && resolveElements(layer, frame)[sel.el];
+      return Boolean(part && (part.locked || part.off));
+    };
+    if (elIndex != null && barred({ layer: layerIndex, el: elIndex })) setElIndex(null);
+    if (others.some(barred)) setOthers(others.filter((sel) => !barred(sel)));
+  }, [base, frame, elIndex, layerIndex, others]);
   const [renaming, setRenaming] = useState<number | null>(null);
   const commitRename = (index: number, name: string) => {
     setRenaming(null);
@@ -1117,6 +1195,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       if (embeddedRef.current && (/^F[567]$/.test(e.key) || (mod && e.altKey && /^Key[CXV]$/.test(e.code)) || (mod && e.shiftKey && e.code === "KeyV") || e.key === "," || e.key === ".")) return;
       // In place, ⌘Z is the scene's (it reaches the scene editor); here it is the editor's own.
       if (mod && e.code === "KeyZ") { if (sceneHistory || document.body.dataset.cbPenDraft) return; take(); if (e.shiftKey) doRedo(); else doUndo(); return; }
+      if (mod && !e.shiftKey && (e.code === "Digit2" || e.code === "Digit3")) { take(); if (!e.repeat) lockHideRef.current(e.code === "Digit2" ? "lock" : "hide", e.altKey); return; }
       // Direct Selection has points picked: Delete and the arrows are theirs (components/DirectOverlay).
       if (document.body.dataset.cbPoints && (e.key === "Delete" || e.key === "Backspace" || e.key.startsWith("Arrow"))) return;
       // In place, the part menu's shortcuts (as the older pose view had them): ⌘X cut, ⌘F / ⌘B paste in front / back, ⌘↑ / ⌘↓ arrange
@@ -1136,6 +1215,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       if (mod && e.shiftKey && e.code === "KeyV") { take(); framesRef.current.paste(true); return; }
       if (mod && e.code === "KeyC") { take(); if (focusRef.current === "timeline") framesRef.current.copy(false); else copyRef.current(); return; }
       if (mod && e.code === "KeyV") { take(); if (focusRef.current === "timeline") framesRef.current.paste(false); else pasteRef.current(); return; }
+      if (mod && !e.shiftKey && !e.altKey && e.code === "KeyA" && selectAllRef.current()) { take(); return; }
       if (e.key === "Delete" || e.key === "Backspace") { take(); deleteRef.current(); return; }
       // Arrow keys nudge the selected parts one unit (Shift: ten), each press one undo step.
       if (!mod && e.key.startsWith("Arrow") && nudgeRef.current) {
@@ -1158,14 +1238,16 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   // Play: with the timeline head's Loop on it goes on from frame 1 after the last frame, otherwise it stops on the last frame
   // (Play there starts again from frame 1), as on the scene.
   const [timelineHead] = useTimelineHead();
-  const loopRef = useRef(timelineHead.loop);
-  loopRef.current = timelineHead.loop;
+  // Loop playback's frames: those selected on the pose's timeline, else its loop markers, else the whole pose (set further down).
+  const loopRef = useRef<{ from: number; to: number } | null>(null);
   useEffect(() => {
     if (!playing) return;
-    if (!loopRef.current) setFrame((f) => (f >= playLength - 1 ? 0 : f));
+    const range = loopRef.current;
+    if (!range) setFrame((f) => (f >= playLength - 1 ? 0 : f));
+    else setFrame((f) => (f < range.from || f > range.to ? range.from : f));
     const timer = window.setInterval(() => setFrame((f) => {
+      if (loopRef.current) return loopNext(f, 1, loopRef.current);
       if (f + 1 < playLength) return f + 1;
-      if (loopRef.current) return 0;
       setPlaying(false);
       return f;
     }), 1000 / fps);
@@ -2094,6 +2176,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   }, []);
   // The frames between the ruler's markers (components/TimelineHead headSpan): round the frame on screen, as dragged, every frame or the
   // frames selected on the pose's timeline.
+  loopRef.current = timelineHead.loop ? loopSpan(timelineHead.poseLoopMarks, poseFrameSel, playLength - 1) : null;
   const poseMultiRange = playing ? null : headSpan(timelineHead, "multi", frame, Infinity, poseFrameSel);
   const poseOnionRange = playing ? null : headSpan(timelineHead, "onion", frame, Infinity, poseFrameSel);
   const poseMultiRangeRef = useRef(poseMultiRange);
@@ -2174,7 +2257,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     }
     ctx.setTransform(v.m[0], v.m[1], v.m[2], v.m[3], v.m[4], v.m[5]);
     // Past the open timeline's last frame the stage shows nothing of it (Animate): the renderer would loop back to frame 1.
-    if (frame < Math.max(1, shown.length)) renderer.drawSymbol(ctx, symbol, frame);
+    if (frame < Math.max(1, shown.length)) withMouth(() => renderer.drawSymbol(ctx, symbol, frame));
     // Onion skin over the frame, see-through, so the whole pose takes the tint (Animate; lib/scene/onion laySkinsOver).
     if (poseOnion) {
       renderer.overrides.set(symbol, poseOnion.timeline);
@@ -2295,13 +2378,34 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
         el.dataset.traced = String(anchors.length);
       }
     }
+    // Parts picked on other keyframes: each one's box, where it is (or is being dragged to).
+    delete el.dataset.farPicked;
+    const picks = farPicked();
+    if (picks.length && base) {
+      ctx.lineWidth = density; ctx.strokeStyle = AI_BLUE;
+      const spots: Pt[] = [];
+      for (const f of picks) {
+        const layer = shown.layers[f.layer], part = layer?.frames.find((key) => key.i === f.at)?.elements[f.el];
+        const box = part && localBoxOf(base.layers[f.layer], f, f.at);
+        if (!part || !box) continue;
+        const corners = ([[box.x0, box.y0], [box.x1, box.y0], [box.x1, box.y1], [box.x0, box.y1]] as Pt[]).map((p) => onCanvas(v, applyM(part.m, p)));
+        ctx.beginPath();
+        corners.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+        ctx.closePath(); ctx.stroke();
+        spots.push([(corners[0][0] + corners[2][0]) / 2, (corners[0][1] + corners[2][1]) / 2]);
+      }
+      // Where they are on the canvas, for the headless tests.
+      el.dataset.farPicked = JSON.stringify(spots);
+    }
     if (drag?.kind === "box") {
       // The scene's selection marquee (.cb-selection-marquee).
       ctx.strokeStyle = "#2b9bff"; ctx.fillStyle = "rgba(43,155,255,0.08)"; ctx.lineWidth = density;
       const x = Math.min(drag.from[0], drag.to[0]), y = Math.min(drag.from[1], drag.to[1]), w = Math.abs(drag.to[0] - drag.from[0]), h = Math.abs(drag.to[1] - drag.from[1]);
       ctx.fillRect(x, y, w, h); ctx.strokeRect(x, y, w, h);
     }
-  }, [renderer, working, shown, symbol, frame, viewOf, stack, layerIndex, elIndex, others, drag, pointMode, selPts, canvasW, canvasH, redrawKey, ui, enginePaints, engineOwns, poseOnion, poseMulti, drawTool?.mode, deepPreview]);
+  }, [renderer, working, shown, symbol, frame, viewOf, stack, layerIndex, elIndex, others, drag, pointMode, selPts, canvasW, canvasH, redrawKey, ui, enginePaints, engineOwns, poseOnion, poseMulti, drawTool?.mode, deepPreview, far, lipKey]);
+  // The other frames' picks belong to the frame and markers they were made with.
+  useEffect(() => { setFar([]); }, [symbol, frame, multiFrom, multiTo]);
   // The selected points belong to one shape at one frame.
   useEffect(() => { setSelPts([]); }, [symbol, frame, layerIndex, elIndex, pointMode]);
   // After Undo / Redo (or any change to the shape), only the selected points the shape still has stay selected.
@@ -2336,11 +2440,15 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       const state = layerStateAt(layer, at);
       if (!state || !test(layer)) continue;
       const parts = resolveElements(layer, at);
+      let fallback = -1;
       for (let j = parts.length - 1; j >= 0; j -= 1) {
+        // A locked part lets the click through to what is under it.
+        if (parts[j].locked || parts[j].off) continue;
+        if (fallback < 0) fallback = j;
         const only: Layer = { ...layer, frames: [{ i: state.key.i, d: state.key.d, elements: [parts[j] as FlaElement] }] };
         if (test(only)) return { layer: i, el: j };
       }
-      return { layer: i, el: Math.max(0, parts.length - 1) };
+      if (!parts.some((part) => part.locked)) return { layer: i, el: fallback < 0 ? Math.max(0, parts.length - 1) : fallback };
     }
     return null;
   }
@@ -2395,7 +2503,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     return [(e.clientX - rect.left) * (e.currentTarget.width / rect.width), (e.clientY - rect.top) * (e.currentTarget.height / rect.height)];
   };
   /** Every part whose artwork touches the box (canvas pixels). */
-  function boxPick(x0: number, y0: number, x1: number, y1: number): Sel[] {
+  function boxPick(x0: number, y0: number, x1: number, y1: number, at = frame): Sel[] {
     if (!shown || !canvas.current) return [];
     const { m: vm } = viewOf(canvas.current.width, canvas.current.height);
     const w = Math.max(1, Math.ceil(x1 - x0)), h = Math.max(1, Math.ceil(y1 - y0));
@@ -2405,13 +2513,15 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     renderer.overrides.set(symbol, shown);
     shown.layers.forEach((layer, i) => {
       if (layer.type === "folder" || layer.type === "guide" || layer.type === "mask" || layer.locked) return;
-      const state = layerStateAt(layer, frame);
-      if (!state) return;
-      resolveElements(layer, frame).forEach((part, j) => {
+      const state = layerStateAt(layer, at);
+      // On another frame (Edit multiple frames): only what is not the same keyframe as on screen.
+      if (!state || (at !== frame && (layer.off || state.key.i === layerStateAt(layer, frame)?.key.i))) return;
+      resolveElements(layer, at).forEach((part, j) => {
+        if (part.locked || part.off) return;
         const probe = new OffscreenCanvas(w, h), ctx = probe.getContext("2d", { willReadFrequently: true })!;
         ctx.setTransform(vm[0], vm[1], vm[2], vm[3], vm[4] - x0, vm[5] - y0);
         const only: Layer = { ...layer, parent: null, type: "normal", frames: [{ i: state.key.i, d: state.key.d, elements: [part as FlaElement] }] };
-        renderer.drawTimeline(ctx, { name: "", layers: [only], length: shown.length }, frame);
+        renderer.drawTimeline(ctx, { name: "", layers: [only], length: shown.length }, at);
         const data = ctx.getImageData(0, 0, w, h).data;
         for (let k = 3; k < data.length; k += 4) if (data[k] > 8) { found.push({ layer: i, el: j }); return; }
       });
@@ -2419,6 +2529,46 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     return found;
   }
   const selected = (): Sel[] => [...(elIndex != null ? [{ layer: layerIndex, el: elIndex }] : []), ...others];
+  const sameFar = (a: FarSel, b: FarSel) => a.layer === b.layer && a.el === b.el && a.at === b.at;
+  /** The picked parts of the other keyframes that are still there, with the markers on. */
+  const farPicked = (): FarSel[] => (poseMultiRange && base
+    ? far.filter((f) => base.layers[f.layer]?.frames.some((key) => key.i === f.at && key.i >= poseMultiRange.from && key.i <= poseMultiRange.to && Boolean(key.elements[f.el]))) : []);
+  /** What a box (canvas pixels) touches on the other keyframes, nearest frame first. */
+  const farIn = (x0: number, y0: number, x1: number, y1: number): FarSel[] => {
+    const found: FarSel[] = [];
+    for (const ghost of [...(poseMulti?.ghosts || [])].reverse()) {
+      for (const hit of boxPick(x0, y0, x1, y1, ghost.frame)) {
+        const layer = shown!.layers[hit.layer], entry = { ...hit, at: layerStateAt(layer, ghost.frame)!.key.i };
+        if (!found.some((f) => sameFar(f, entry))) found.push(entry);
+      }
+    }
+    return found;
+  };
+  /** The part on another keyframe under the pointer (the top one of the nearest frame). */
+  const farAt = (cx: number, cy: number): FarSel | null => {
+    const hits = farIn(cx - ui, cy - ui, cx + ui, cy + ui);
+    if (!hits.length) return null;
+    const first = hits[0], layer = Math.min(...hits.filter((h) => h.at === first.at).map((h) => h.layer));
+    return hits.filter((h) => h.at === first.at && h.layer === layer).sort((a, b) => b.el - a.el)[0];
+  };
+  /** `change` (a matrix applied on the outside) on each part picked on another keyframe, in `preview`. */
+  const changeFar = (preview: Map<number, Layer>, list: FarSel[], change: Matrix) => {
+    for (const f of list) {
+      const layer = preview.get(f.layer) ?? base?.layers[f.layer];
+      if (!layer || layer.locked) continue;
+      preview.set(f.layer, { ...layer, frames: layer.frames.map((key) => (key.i !== f.at || !key.elements[f.el] ? key
+        : { ...key, morph: undefined, elements: key.elements.map((el, i) => (i === f.el ? { ...el, m: mulM(change, el.m) } as FlaElement : el)) })) });
+    }
+    return preview;
+  };
+  /** ⌘A with Edit multiple frames: every part on this frame and on the keyframes between the markers. */
+  selectAllRef.current = () => {
+    if (!poseMultiRangeRef.current || !canvas.current) return false;
+    const all = boxPick(0, 0, canvas.current.width, canvas.current.height), others_ = farIn(0, 0, canvas.current.width, canvas.current.height);
+    setLayerIndex(all[0]?.layer ?? layerIndex); setElIndex(all[0]?.el ?? null); setOthers(all.slice(1)); setFar(others_);
+    setNote(`${all.length + others_.length} parts selected`);
+    return true;
+  };
   // The colour tools work on the picked parts (as in the old pose view): their scope goes out whenever the selection changes.
   const scopeNow = base && (elIndex != null || others.length) ? renderer.partScope(symbol, base, selected(), frame) : null;
   useEffect(() => { onScope?.(scopeNow); }, [onScope, scopeNow]);
@@ -2658,22 +2808,35 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       setDrag({ kind: "box", from: [cx, cy], to: [cx, cy], points: { add: e.shiftKey, onShape: Boolean(hit) || onEdge } });
       return;
     }
+    // Edit multiple frames: a part of another keyframe is picked and dragged where its ghost shows.
+    const other = !hit && shown && poseMultiRangeRef.current ? farAt(cx, cy) : null;
+    if (other) {
+      const picks = farPicked(), had = picks.some((f) => sameFar(f, other));
+      if (e.shiftKey) { setFar(had ? picks.filter((f) => !sameFar(f, other)) : [...picks, other]); return; }
+      if (!had) { setElIndex(null); setOthers([]); setFar([other]); }
+      const held = !had ? [] : selected().flatMap((o) => { const part = resolveElements(shown!.layers[o.layer], frame)[o.el]; return part ? [{ ...o, m: [...part.m] as Matrix }] : []; });
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setDrag({ kind: "part", start: [cx, cy], held, far: had ? picks : [other] });
+      return;
+    }
     if (!hit || !shown) {
       // Empty stage: a drag draws a box (shift keeps what is selected already).
-      if (!e.shiftKey) { setElIndex(null); setOthers([]); }
+      if (!e.shiftKey) { setElIndex(null); setOthers([]); setFar([]); }
       e.currentTarget.setPointerCapture(e.pointerId);
       setDrag({ kind: "box", from: [cx, cy], to: [cx, cy] });
       return;
     }
     if (e.shiftKey) { pickMore(hit); return; }
-    const now = selected(), next: Sel[] = now.some((o) => same(o, hit)) ? now : [hit];
+    const now = selected(), kept = now.some((o) => same(o, hit)), next: Sel[] = kept ? now : [hit];
+    const farHeld = kept ? farPicked() : [];
+    if (!kept) setFar([]);
     setLayerIndex(next[0].layer);
     setElIndex(next[0].el);
     setOthers(next.slice(1));
     const held = next.flatMap((o) => { const part = resolveElements(shown.layers[o.layer], frame)[o.el]; return part ? [{ ...o, m: [...part.m] as Matrix }] : []; });
     if (!held.length) return;
     e.currentTarget.setPointerCapture(e.pointerId);
-    setDrag({ kind: "part", start: [cx, cy], held });
+    setDrag({ kind: "part", start: [cx, cy], held, far: farHeld });
   };
   const onStageMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.currentTarget === canvas.current) lastStageMove.current = { clientX: e.clientX, clientY: e.clientY, altKey: e.altKey };
@@ -2770,6 +2933,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       return;
     }
     for (const h of drag.held) preview.set(h.layer, setMatrix(preview.get(h.layer) ?? base!.layers[h.layer], frame, h.el, [h.m[0], h.m[1], h.m[2], h.m[3], h.m[4] + dx, h.m[5] + dy]));
+    changeFar(preview, drag.far || [], [1, 0, 0, 1, dx, dy]);
     setDrag({ ...drag, preview, copies: undefined });
   };
   // Pressing or letting go of Shift while parts or points are dragged straightens or frees the move at once (the pointer need not move).
@@ -2791,29 +2955,6 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     window.addEventListener("keyup", key);
     return () => { window.removeEventListener("keydown", key); window.removeEventListener("keyup", key); };
   }, [draggingMove]);
-  /** Edit multiple frames: a part moved at this frame moves by as much in every other keyframe of its layer between the markers (the same
-   *  symbol there, or the drawing at the same place in the keyframe). */
-  const spreadMove = (preview: Map<number, Layer>, held: Array<Sel & { m: Matrix }>, range: { from: number; to: number }) => {
-    const out = new Map(preview);
-    for (const h of held) {
-      const now = out.get(h.layer), before = base?.layers[h.layer];
-      const moved = now && resolveElements(now, frame)[h.el], was = before && resolveElements(before, frame)[h.el];
-      if (!now || !moved || !was) continue;
-      const dx = moved.m[4] - h.m[4], dy = moved.m[5] - h.m[5];
-      if (Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9) continue;
-      const edited = layerStateAt(now, frame)?.key.i;
-      out.set(h.layer, { ...now, frames: now.frames.map((key) => {
-        if (key.i === edited || key.i < range.from || key.i > range.to) return key;
-        const same = key.elements[h.el];
-        const at = was.k === "instance"
-          ? (same?.k === "instance" && same.item === was.item ? h.el : key.elements.findIndex((el) => el.k === "instance" && el.item === was.item))
-          : (same?.k === was.k ? h.el : -1);
-        if (at < 0) return key;
-        return { ...key, morph: undefined, elements: key.elements.map((el, i) => (i === at ? { ...el, m: [el.m[0], el.m[1], el.m[2], el.m[3], el.m[4] + dx, el.m[5] + dy] } as FlaElement : el)) };
-      }) });
-    }
-    return out;
-  };
   const onStageUp = (e?: React.PointerEvent<Element>) => {
     if (panDrag.current) { panDrag.current = null; setPanning(false); return; }
     const zooming = zoomDrag.current;
@@ -2864,13 +3005,13 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     // Convert Anchor: a click (no drag) on a curve point makes it a corner; on a corner it changes nothing.
     if (drag?.kind === "pull" && !drag.preview && curvedAt(drag.shape, drag.at)) editShape(drag.layer, drag.el, (shape) => convertAnchor(shape, drag.at));
     if ((drag?.kind === "part" || drag?.kind === "point" || drag?.kind === "pull" || drag?.kind === "bend" || drag?.kind === "anchors" || drag?.kind === "handle" || drag?.kind === "pivot") && drag.preview) {
-      const preview = drag.kind === "part" && !drag.copies?.length && poseMultiRangeRef.current ? spreadMove(drag.preview, drag.held, poseMultiRangeRef.current) : drag.preview;
+      const preview = drag.preview;
       const layers = base!.layers.map((l, i) => preview.get(i) ?? l);
       const map = new Map(working);
       map.set(symbol, { ...base!, layers, length: lengthOf(layers) });
       setHist((h) => commitLinked(h, map));
       // Several parts' own transformation point goes with them (moved, turned or scaled about it).
-      if (groupPivot && (drag.kind === "handle" || drag.kind === "part") && !(drag.kind === "part" && drag.copies?.length)) {
+      if (groupPivot && (drag.kind === "handle" || drag.kind === "part") && drag.held.length && !(drag.kind === "part" && drag.copies?.length)) {
         const h = drag.held[0], now = preview.get(h.layer), m = now && resolveElements(now, frame)[h.el]?.m;
         if (m) setGroupPivot({ ...groupPivot, at: applyM(mulM(m, invertM(h.m)), groupPivot.at) });
       }
@@ -2884,8 +3025,11 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       if (big) {
         const inside = boxPick(Math.min(drag.from[0], drag.to[0]), Math.min(drag.from[1], drag.to[1]), Math.max(drag.from[0], drag.to[0]), Math.max(drag.from[1], drag.to[1]));
         const all = [...selected(), ...inside.filter((n) => !selected().some((o) => same(o, n)))];
+        const others_ = poseMultiRangeRef.current ? farIn(Math.min(drag.from[0], drag.to[0]), Math.min(drag.from[1], drag.to[1]), Math.max(drag.from[0], drag.to[0]), Math.max(drag.from[1], drag.to[1])) : [];
+        const farAll = [...farPicked(), ...others_.filter((n) => !farPicked().some((o) => sameFar(o, n)))];
+        setFar(farAll);
         if (all.length) { setLayerIndex(all[0].layer); setElIndex(all[0].el); setOthers(all.slice(1)); }
-        setNote(`${all.length} part${all.length === 1 ? "" : "s"} selected`);
+        setNote(`${all.length + farAll.length} part${all.length + farAll.length === 1 ? "" : "s"} selected`);
       }
     }
     setDrag(null);
@@ -2895,16 +3039,16 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   // rotate just outside a corner, skew along an edge, drag the transformation point. Each drag is one undo step.
   const boxCache = useRef(new Map<string, Box | null>());
   /** The artwork's box in the part's own space at this frame (drawn alone, found from its pixels; remembered per part and frame). */
-  const localBoxOf = (layer: Layer, sel: Sel): Box | null => {
-    const state = layerStateAt(layer, frame);
-    const el = state ? resolveElements(layer, frame)[sel.el] : undefined;
+  const localBoxOf = (layer: Layer, sel: Sel, at = frame): Box | null => {
+    const state = layerStateAt(layer, at);
+    const el = state ? resolveElements(layer, at)[sel.el] : undefined;
     if (!state || !el) return null;
-    const key = `${symbol}|${sel.layer}|${frame - state.key.i}|${JSON.stringify({ ...el, m: 0 })}`;
+    const key = `${symbol}|${sel.layer}|${at - state.key.i}|${JSON.stringify({ ...el, m: 0 })}`;
     if (boxCache.current.has(key)) return boxCache.current.get(key)!;
     renderer.overrides.clear();
     for (const [name, t] of working) renderer.overrides.set(name, t);
     const alone: Layer = { ...layer, parent: null, type: "normal", off: false, frames: [{ i: state.key.i, d: state.key.d, elements: [{ ...el, m: IDENTITY } as FlaElement] }] };
-    const ink = inkBox((ctx) => renderer.drawTimeline(ctx, { name: "", layers: [alone], length: Math.max(1, base?.length || 1) }, frame), el.k === "shape" ? pointsBounds(el) : null);
+    const ink = inkBox((ctx) => renderer.drawTimeline(ctx, { name: "", layers: [alone], length: Math.max(1, base?.length || 1) }, at), el.k === "shape" ? pointsBounds(el) : null);
     const box = ink ? { x0: ink.x, y0: ink.y, x1: ink.x + Math.max(ink.w, 0.5), y1: ink.y + Math.max(ink.h, 0.5) } : null;
     if (boxCache.current.size > 300) boxCache.current.clear();
     boxCache.current.set(key, box);
@@ -3009,9 +3153,11 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       setSelPts(to);
       return true;
     }
-    if (!base || !handleModel) return false;
+    const picks = farPicked();
+    if (!base || (!handleModel && !picks.length)) return false;
     let layers = base.layers.slice();
-    for (const p of handleModel.parts) layers[p.layer] = setMatrix(layers[p.layer], frame, p.el, [p.part.m[0], p.part.m[1], p.part.m[2], p.part.m[3], p.part.m[4] + by[0], p.part.m[5] + by[1]]);
+    for (const p of handleModel?.parts || []) layers[p.layer] = setMatrix(layers[p.layer], frame, p.el, [p.part.m[0], p.part.m[1], p.part.m[2], p.part.m[3], p.part.m[4] + by[0], p.part.m[5] + by[1]]);
+    for (const [index, layer] of changeFar(new Map(layers.map((l, i) => [i, l])), picks, [1, 0, 0, 1, by[0], by[1]])) layers[index] = layer;
     const map = new Map(working);
     map.set(symbol, { ...base, layers, length: lengthOf(layers) });
     setHist((h) => commitLinked(h, map));
@@ -3056,6 +3202,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       ...(drag.handle === "scale-tool" && canvas.current ? { even: stageTool?.kind === "scale" && stageTool.linked !== false, view: viewOf(canvas.current.width, canvas.current.height).m } : {}) });
     const preview = new Map<number, Layer>();
     for (const h of drag.held) preview.set(h.layer, setMatrix(preview.get(h.layer) ?? base.layers[h.layer], frame, h.el, mulM(G, h.m)));
+    changeFar(preview, farPicked(), G);
     setDrag({ ...drag, preview });
   };
   /** Double-click on the transformation point: back to the middle of the part. */

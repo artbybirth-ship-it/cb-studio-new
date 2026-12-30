@@ -1,5 +1,6 @@
 "use client";
 
+import { filesOver } from "@/lib/pictureFiles";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 // Frames a second on the panel: the project's frame rate.
 import { sceneFps as FPS } from "@/lib/frameRate";
@@ -11,7 +12,7 @@ import { holdHeadSlot } from "@/lib/headSlot";
 import { useSqueeze } from "@/lib/squeeze";
 import type { PlaybackClock } from "@/lib/playbackClock";
 import { stagePressedLast } from "@/lib/pressFocus";
-import { DEFAULT_HEAD, HeadSwitches, MARKS_AROUND, TransportControls, ZoomControl, fitZoom, headSpan, type TimelineHeadState } from "@/components/TimelineHead";
+import { DEFAULT_HEAD, HeadSwitches, MARKS_AROUND, TransportControls, ZoomControl, fitZoom, headSpan, loopSpan, type TimelineHeadState } from "@/components/TimelineHead";
 import SoundWave from "./SoundWave";
 import MouthTrack from "./MouthTrack";
 import type { SoundRow } from "./PoseSound";
@@ -23,7 +24,7 @@ export const selectionLayerIds = (selection: FrameSelection): string[] =>
   (selection ? (selection.layerIds?.length ? selection.layerIds : [selection.layerId]) : []);
 /** Where dragged frames land: onto a layer, or into the gap above `belowId` (null = below the last layer). */
 export type LayerDropTarget = { kind: "layer"; id: string } | { kind: "gap"; belowId: string | null };
-export type FrameAction = "keyframe" | "blank" | "insert-frame" | "remove-frames" | "clear-keyframe" | "tween" | "shape-tween" | "remove-tween" | "split-audio";
+export type FrameAction = "keyframe" | "blank" | "insert-frame" | "remove-frames" | "clear-keyframe" | "empty-keyframe" | "tween" | "shape-tween" | "remove-tween" | "split-audio";
 /** Animate's frame operations on a pose's timeline (inside a character, native poses). */
 export type FrameOp = "insert-frame" | "remove-frames" | "insert-keyframe" | "clear-keyframe" | "blank-keyframe" | "delete-drawing" | "paste-place" | "create-tween" | "create-shape-tween" | "remove-tween" | "copy" | "cut" | "paste" | "move" | "reverse" | "synchronize";
 
@@ -104,6 +105,8 @@ type Props = {
   onClipDragChange?: (active: boolean) => void;
   /** Animate frame selection on the frame grid. */
   frameSelection?: FrameSelection;
+  /** Files from the computer let go on the layers, at this frame. */
+  onDropFiles?: (files: File[], frame: number) => void;
   /** `quiet`: only the frames are selected (Edit multiple frames' own 7 frames): not the layers' objects or parts, the playhead stays. */
   onSelectFrames?: (selection: FrameSelection, options?: { quiet?: boolean }) => void;
   onFrameAction?: (action: FrameAction, layerIds: string[], from: number, to: number) => void;
@@ -442,7 +445,7 @@ const LayerRow = memo(function LayerRow({ layer, cell, lastFrame, selected, drag
           return (
             <Fragment key={piece.id}>
               <span className={`cb-frame-span cb-span-${isSymbolObject(one) ? "symbol" : one.type} ${spanEditing ? "editing" : ""}`} data-piece={piece.id} style={{ left: `${piece.frame * cell}px`, width: `${frames * cell}px` }}
-                title={`${one.name} · frames ${piece.frame + 1}–${until + 1}${one.type === "audio" ? " · double-click for Sound settings" : isSymbolObject(one) ? " · double-click to go inside" : ""}`}>
+                title={`${one.name} · frames ${piece.frame + 1}–${until + 1}${one.type === "audio" ? " · double-click for Sound settings" : ""}`}>
                 {one.type === "audio" && <SoundWave sound={one} frames={frames} cell={cell} fps={FPS} />}
                 <b className="cb-span-handle left" title="Drag to trim the start" /><b className="cb-span-handle right" title="Drag to trim or extend the end" />
               </span>
@@ -459,7 +462,7 @@ const LayerRow = memo(function LayerRow({ layer, cell, lastFrame, selected, drag
         <span
           className={`cb-frame-span cb-span-${group ? "group" : symbol ? "symbol" : layer.type} ${spanEditing ? "editing" : ""}`}
           style={{ left: `${span.startFrame * cell}px`, width: `${spanFrames * cell}px` }}
-          title={`${layer.type === "empty" ? "Empty layer" : layer.name} · frames ${span.startFrame + 1}–${span.endFrame + 1}${layer.type === "audio" ? " · double-click for Sound settings" : symbol ? " · double-click to go inside" : ""}`}
+          title={`${layer.type === "empty" ? "Empty layer" : layer.name} · frames ${span.startFrame + 1}–${span.endFrame + 1}${layer.type === "audio" ? " · double-click for Sound settings" : ""}`}
         >
           {layer.type === "audio" && memberCount < 2 && <SoundWave sound={layer} frames={spanFrames} cell={cell} fps={FPS} />}
           {layer.type !== "empty" && <><b className="cb-span-handle left" title="Drag to trim the start" /><b className="cb-span-handle right" title="Drag to trim or extend the end" /></>}
@@ -517,7 +520,7 @@ const LayerRow = memo(function LayerRow({ layer, cell, lastFrame, selected, drag
         {moveGhost && <span className={`cb-frame-move-ghost ${moveGhost.invalid ? "invalid" : ""}`} style={{ left: `${moveGhost.from * cell}px`, width: `${(moveGhost.to - moveGhost.from + 1) * cell}px` }} aria-hidden="true" />}
         {ghostFrame != null && <span className="cb-keyframe-ghost" style={{ left: `${ghostFrame * cell}px`, width: `${cell}px` }} aria-hidden="true"><i /></span>}
         {[...keyframes].map((frame) => (
-          <span key={`key-${frame}`} className={`cb-keyframe-cell ${layer.type === "empty" || layer.rowKeys?.find((key) => key.frame === frame)?.blank ? "blank" : ""}`} style={{ left: `${frame * cell}px`, width: `${cell}px` }}
+          <span key={`key-${frame}`} className={`cb-keyframe-cell ${layer.type === "empty" || layer.rowKeys?.find((key) => key.frame === frame)?.blank ? "blank" : ""} ${frame > 0 ? "sep" : ""}`} style={{ left: `${frame * cell}px`, width: `${cell}px` }}
             title={layer.type === "empty" || layer.rowKeys?.find((key) => key.frame === frame)?.blank ? "Blank keyframe — draw here, or add a character or object" : `Keyframe · frame ${frame + 1}`}>
             <i />
           </span>
@@ -611,7 +614,7 @@ function PoseLayerRow({ layer, pose, cell, selected, dragging, dropLine, moveGho
                 </span>
               )}
               {!tween && span.kind !== "blank" && span.d > 1 && <span className="cb-span-end" style={{ left: `${(span.i + span.d - 1) * cell}px`, width: `${cell}px` }} aria-hidden="true" />}
-              <span className={`cb-keyframe-cell ${span.kind === "blank" ? "blank" : ""} ${pose.chosen === span.i ? "chosen" : ""}`} data-key={span.kind} data-d={span.d} style={{ left: `${left}px`, width: `${cell}px` }} title={span.info}><i /></span>
+              <span className={`cb-keyframe-cell ${span.kind === "blank" ? "blank" : ""} ${pose.chosen === span.i ? "chosen" : ""} ${span.i > 0 ? "sep" : ""}`} data-key={span.kind} data-d={span.d} style={{ left: `${left}px`, width: `${cell}px` }} title={span.info}><i /></span>
               {(span.label || span.sound) && <small className="cb-pose-mark" style={{ left: `${left + cell + 3}px` }}>{span.label ? `⚑ ${span.label}` : `♪ ${span.sound}`}</small>}
             </Fragment>
           );
@@ -681,7 +684,7 @@ type LayerDrag = { id: string; originY: number; active: boolean; gap: number | n
 /** How the timeline header makes room (.cb-head[data-squeeze] in globals.css), tried in this order. */
 const HEAD_SQUEEZE = ["", "1", "1 2", "1 2 3", "1 4", "1 2 4", "1 2 3 4", "1 2 3 4 5", "1 2 3 4 5 6", "1 2 3 4 5 6 7", "1 2 3 4 5 6 7 8"];
 
-export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, layers, selectedObjectId, isPlaying, playhead, activeDuration, onSelectLayer, onSelectLayers, onPlay, onSeek, onReorderLayers, onMoveFramesToLayer, onDeleteLayer, onDuplicateLayers, markSelection, onUpdateLayerTiming, onUpdatePieceTiming, onConvertToSymbol, onToggleLayerLoop, sourceDurations = {}, onClipDragChange, frameSelection = null, onSelectFrames, onFrameAction, onAddLayer, onToggleLayerHidden, onSoloLayer, onRenameLayer, onRenameObject, onEnterGroup, onMergeLayers, onSplitLayers, layerMemberCounts = {}, onToggleLayerLocked, onMoveKeyframe, onSetTweenEase, head = DEFAULT_HEAD, onHeadChange, crumbs, headExtra, counter, headLoopOnly, headNoMulti, layerTools, labelFps = FPS, pose, playClock, onEmptyPress, soundRows = [], onMoveMouth, onOpenSound }: Props) {
+export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, layers, selectedObjectId, isPlaying, playhead, activeDuration, onSelectLayer, onSelectLayers, onPlay, onSeek, onReorderLayers, onMoveFramesToLayer, onDeleteLayer, onDuplicateLayers, markSelection, onUpdateLayerTiming, onUpdatePieceTiming, onDropFiles, onConvertToSymbol, onToggleLayerLoop, sourceDurations = {}, onClipDragChange, frameSelection = null, onSelectFrames, onFrameAction, onAddLayer, onToggleLayerHidden, onSoloLayer, onRenameLayer, onRenameObject, onEnterGroup, onMergeLayers, onSplitLayers, layerMemberCounts = {}, onToggleLayerLocked, onMoveKeyframe, onSetTweenEase, head = DEFAULT_HEAD, onHeadChange, crumbs, headExtra, counter, headLoopOnly, headNoMulti, layerTools, labelFps = FPS, pose, playClock, onEmptyPress, soundRows = [], onMoveMouth, onOpenSound }: Props) {
   const frameCount = Math.max(1, Math.ceil(activeDuration * FPS - 1e-6));
   const lastFrame = frameCount - 1;
   // The playhead stops on the last frame; empty frames past it can still be selected (for F5 / F6 / F7).
@@ -862,6 +865,31 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
   const pickedSpan = marked ? { from: marked.from, to: marked.to } : null;
   const multiSpan = isPlaying ? null : headSpan(head, "multi", playheadFrame, lastFrame, pickedSpan);
   const onionSpan = isPlaying ? null : headSpan(head, "onion", playheadFrame, lastFrame, pickedSpan);
+  // Loop playback (Animate): two markers hold the frames that play round; more than one frame selected: those (TimelineHead loopSpan).
+  const loopKey = pose ? "poseLoopMarks" : "loopMarks";
+  const loopShown = head.loop ? loopSpan(head[loopKey], pickedSpan, lastFrame) : null;
+  const dragLoopMark = (event: ReactPointerEvent<HTMLElement>, end: "from" | "to") => {
+    if (event.button !== 0 || !loopShown || !onHeadChange) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const ruler = event.currentTarget.closest<HTMLElement>(".cb-frame-ruler");
+    if (!ruler) return;
+    const start = loopShown, releaseSelection = blockTextSelection();
+    // A dragged marker takes over from the selected frames.
+    clearFrameSelection();
+    const move = (moveEvent: PointerEvent) => {
+      const at = Math.max(0, Math.min(lastFrame, frameAt(moveEvent.clientX, ruler)));
+      onHeadChange({ [loopKey]: { from: end === "from" ? Math.min(at, start.to) : start.from, to: end === "to" ? Math.max(at, start.from) : start.to } });
+    };
+    const up = () => {
+      releaseSelection();
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    onHeadChange({ [loopKey]: start });
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
   /**
    * "Selected frames": frames `from`…`to` selected on the timeline (the layers of the frame selection there is, else the selected layer,
    * else every layer), the playhead staying where it is. False when there is nothing to select on.
@@ -1083,10 +1111,10 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
   const poseDouble = (event: ReactMouseEvent<HTMLDivElement>, layer: TimelineLayer) => {
     const frame = frameAt(event.clientX, event.currentTarget);
     const span = layer.poseRow?.spans.find((item) => frame >= item.i && frame < item.i + item.d);
-    if (span?.enter) pose?.onStepInto(layer.id, frame);
+    if (span && span.kind !== "blank") onSelectFrames?.({ layerId: layer.id, from: span.i, to: span.i + span.d - 1 });
   };
 
-  // Double-click on content selects the whole span (Animate).
+  // Double-click on content selects the frames from its keyframe to the one before the next keyframe (Animate).
   const selectLayerSpan = (event: ReactMouseEvent<HTMLDivElement>, layer: EditorObject) => {
     if ((event.target as HTMLElement).closest(".cb-ease-box, .cb-ease-input") || layer.type === "empty") return;
     const frame = frameAt(event.clientX, event.currentTarget);
@@ -1094,7 +1122,10 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
     if (layer.rowPieces && !piece) return;
     const span = piece ? { startFrame: piece.frame, endFrame: Number.isFinite(piece.frames) ? piece.frame + piece.frames - 1 : lastFrame } : layerSpan(layer, lastFrame);
     if (frame < span.startFrame || frame > span.endFrame) return;
-    onSelectFrames?.({ layerId: layer.id, from: span.startFrame, to: span.endFrame });
+    const keys = [...layerKeyframeFrames(layer, lastFrame)];
+    const from = Math.max(span.startFrame, ...keys.filter((key) => key <= frame));
+    const to = Math.min(span.endFrame, ...keys.filter((key) => key > frame).map((key) => key - 1));
+    onSelectFrames?.({ layerId: layer.id, from, to });
   };
 
   /**
@@ -1480,7 +1511,6 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
   const openContent = (event: ReactMouseEvent<HTMLDivElement>, layer: EditorObject) => {
     const frame = frameAt(event.clientX, event.currentTarget);
     const one = layer.rowPieces ? layer.rowPieces.find((piece) => frame >= piece.frame && frame < piece.frame + piece.frames)?.source : layer;
-    if (one && isSymbolObject(one)) { onEnterGroup?.(one.id); return; }
     if (one?.type === "audio") onOpenSound?.(one.id);
     selectLayerSpan(event, layer);
   };
@@ -1488,7 +1518,7 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
   latestRef.current = { openContent, clickLayerName, beginLanePress, selectLayerSpan, openMenu, openNameMenu, finishRename, beginLayerPress, onSelectLayer, onDeleteLayer, onToggleLayerLoop, onToggleLayerHidden, onSoloLayer, onToggleLayerLocked, onSetTweenEase, onEnterGroup, poseDouble, pose, onSeek, onMoveMouth, onOpenSound };
   const rowHandlers = useMemo<RowHandlers>(() => ({
     lanePress: (event, layer) => latestRef.current.beginLanePress(event, layer),
-    laneDoubleClick: (event, layer) => ((layer as TimelineLayer).poseRow ? latestRef.current.poseDouble(event, layer) : isGroupRow(layer.id) ? latestRef.current.onEnterGroup?.(layer.id) : latestRef.current.openContent(event, layer)),
+    laneDoubleClick: (event, layer) => ((layer as TimelineLayer).poseRow ? latestRef.current.poseDouble(event, layer) : latestRef.current.openContent(event, layer)),
     contextMenu: (event, layer) => latestRef.current.openMenu(event, layer),
     selectLayer: (id, how) => latestRef.current.clickLayerName(id, how),
     deleteLayer: (id) => latestRef.current.onDeleteLayer?.(id),
@@ -1569,14 +1599,22 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
           {onHeadChange && <HeadSwitches state={head} onChange={headChange} loopOnly={headLoopOnly} noMulti={headNoMulti} />}
         </div>
         <TransportControls playing={isPlaying} onFirst={() => goToFrame(0)} onPrev={() => goToFrame(playheadFrame - 1)}
-          onPlay={() => { clearFrameSelection(); onPlay(); }} onNext={() => goToFrame(playheadFrame + 1)} onLast={() => goToFrame(lastFrame)}>{counter}</TransportControls>
+          onPlay={() => { if (!head.loop) clearFrameSelection(); onPlay(); }} onNext={() => goToFrame(playheadFrame + 1)} onLast={() => goToFrame(lastFrame)}>{counter}</TransportControls>
         {/* The canvas zoom bar (drawn here by the editor): what the canvas shows, beside how it plays. */}
         <div className="cb-head-view" ref={holdSlot} />
       </div>
 
       <div className="cb-layer-panel-resizer" style={{ left: `${layerPanelWidth - 3}px` }} onMouseDown={beginLayerPanelResize} title="Drag left/right to resize Layers panel" />
 
-      <div className="cb-timeline-tracks" ref={tracksRef} onPointerDown={(event) => {
+      <div className="cb-timeline-tracks" ref={tracksRef}
+        onDragOver={(event) => { if (onDropFiles && !pose && filesOver(event)) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; } }}
+        onDrop={(event) => {
+          if (!onDropFiles || pose || !filesOver(event)) return;
+          event.preventDefault();
+          const lane = tracksRef.current?.querySelector<HTMLElement>(".cb-track-lane");
+          onDropFiles(Array.from(event.dataTransfer.files), lane ? Math.min(lastFrame, frameAt(event.clientX, lane)) : playheadFrame);
+        }}
+        onPointerDown={(event) => {
         // A click on the timeline's empty space (below the layers, or the panel itself) clears the selected frames (Animate).
         const target = event.target as HTMLElement;
         const empty = target === event.currentTarget || Boolean(target.closest(".cb-filler-row"));
@@ -1601,6 +1639,12 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
               <span key={`${label.frame}-${label.text}`} className={label.second ? "second" : ""} style={{ left: `${(label.frame - 1) * cell + cell / 2}px` }}>{label.text}</span>
             ))}
             {labels.filter((label) => label.second).map((label) => <b key={`tab-${label.frame}`} className="cb-second-tab" style={{ left: `${(label.frame - 1) * cell}px`, width: `${cell}px` }} aria-hidden="true" />)}
+            {loopShown && (
+              <div className="cb-loop-range" style={{ left: `${loopShown.from * cell}px`, width: `${(loopShown.to - loopShown.from + 1) * cell}px` }}>
+                <b className="cb-loop-handle from" role="slider" aria-label="Loop: first frame" aria-valuenow={loopShown.from + 1} title="Loop: drag to set the first frame" onPointerDown={(event) => dragLoopMark(event, "from")} />
+                <b className="cb-loop-handle to" role="slider" aria-label="Loop: last frame" aria-valuenow={loopShown.to + 1} title="Loop: drag to set the last frame" onPointerDown={(event) => dragLoopMark(event, "to")} />
+              </div>
+            )}
             {onionSpan && marks("onion", onionSpan, multiSpan ? "top" : "")}
             {multiSpan && marks("multi", multiSpan, onionSpan ? "bottom" : "")}
             <i ref={rulerHeadRef} className="cb-ruler-head" style={{ transform: `translateX(${playheadFrame * cell}px)`, width: `${cell}px` }} />
@@ -1609,14 +1653,15 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
 
         {soundRows.map((row, index) => (
           <div key={`sound-${row.id}`} className="cb-timeline-row cb-sound-row" style={{ top: `${RULER_HEIGHT + index * ROW_HEIGHT}px` }}
-            title="The scene's sound, to see and hear. Double-click for its settings; move or trim it on the scene's timeline." onPointerDown={(event) => event.stopPropagation()} onDoubleClick={row.open}>
-            <div className="cb-layer-name"><span aria-hidden="true">♫</span><em className="cb-layer-title">{row.name}</em></div>
+            title={row.mouth ? "The mouth shapes of the lip sync. Drag one to move it; click it for the Lip Sync window." : "The scene's sound, to see and hear. Double-click for its settings; move or trim it on the scene's timeline."} onPointerDown={(event) => event.stopPropagation()} onDoubleClick={row.open}>
+            <div className="cb-layer-name"><span aria-hidden="true">{row.mouth ? "👄" : "♫"}</span><em className="cb-layer-title">{row.name}</em></div>
             <div className="cb-track-lane">
               {row.parts.map((part, i) => (
-                <span key={i} className="cb-frame-span cb-span-audio" style={{ left: `${part.at * FPS * cell}px`, width: `${part.length * FPS * cell}px` }}>
-                  <SoundWave sound={{ id: row.id, type: "audio", name: row.name, x: 0, y: 0, scale: 1, assetUrl: part.url, audioInMs: part.offset * 1000 }} frames={part.length * FPS} cell={cell} fps={FPS} />
+                <span key={i} className="cb-frame-span cb-span-audio" style={{ left: `${part.at * row.fps * cell}px`, width: `${part.length * row.fps * cell}px` }}>
+                  <SoundWave sound={{ id: row.id, type: "audio", name: row.name, x: 0, y: 0, scale: 1, assetUrl: part.url, audioInMs: part.offset * 1000 }} frames={part.length * row.fps} cell={cell} fps={row.fps} />
                 </span>
               ))}
+              {row.mouth && <MouthTrack layer={row.mouth.layer} cell={cell} fps={row.fps} end={frameCount} onMove={row.mouth.move} onPick={row.mouth.pick} />}
             </div>
           </div>
         ))}

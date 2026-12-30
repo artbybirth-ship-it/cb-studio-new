@@ -576,6 +576,13 @@ export default function LibraryPanel({ left, top, onClose, model, documents, doc
   runRef.current = run;
   const readOnlyRef = useRef(ro);
   readOnlyRef.current = ro;
+  // ⌥⌘2 is the Library's Lock only after a press inside it; otherwise it is the stage's Unlock all.
+  const pressedInside = useRef(false);
+  useEffect(() => {
+    const onPress = (event: PointerEvent) => { pressedInside.current = Boolean((event.target as Element | null)?.closest?.(".cb-symbol-library, .cb-lib-menu")); };
+    window.addEventListener("pointerdown", onPress, true);
+    return () => window.removeEventListener("pointerdown", onPress, true);
+  }, []);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (isTyping(event.target) || document.querySelector(".cb-sym-props") || !event.altKey) return;
@@ -584,7 +591,7 @@ export default function LibraryPanel({ left, top, onClose, model, documents, doc
       const r = runRef.current;
       let action: (() => void) | null = null;
       if (cmd && !event.shiftKey && event.code === "KeyA") action = r.selectUnused;
-      else if (cmd && !event.shiftKey && event.code === "Digit2") action = r.lock;
+      else if (cmd && !event.shiftKey && event.code === "Digit2" && pressedInside.current) action = r.lock;
       else if (!cmd && event.shiftKey && event.code === "KeyD") action = r.duplicate;
       else if (!cmd && !event.shiftKey && event.code === "KeyN") action = r.newSymbol;
       else if (!cmd && !event.shiftKey && (event.code === "Backspace" || event.code === "Delete")) action = r.remove;

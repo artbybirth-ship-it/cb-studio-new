@@ -212,7 +212,7 @@ function useKeepTyping(bar: RefObject<HTMLElement | null>) {
 }
 
 const NONE: Swatch = { colour: null, title: "Stroke colour", disabled: true, onClick: () => undefined };
-export default function ControlBar({ label, target, size, fill, stroke, weight, text, opacity, align, transform, onFlip, pose }: ControlBarProps) {
+export default function ControlBar({ label, target, size, fill, stroke, weight, text, opacity, align, transform, onFlip, pose, fit }: ControlBarProps & { fit?: { why: string; run: () => void } }) {
   const bar = useRef<HTMLDivElement>(null);
   useKeepTyping(bar);
   useSqueeze(bar, SQUEEZE);
@@ -246,6 +246,7 @@ export default function ControlBar({ label, target, size, fill, stroke, weight, 
           </div>
         )}
         {transform && <LayerTransform key={`x-${target}`} {...transform} />}
+        {fit && <button type="button" className="cb-ctl-fit" disabled={Boolean(fit.why)} title={fit.why ? `Fit to canvas: ${fit.why}` : "Fill the whole canvas with this picture, centred"} onClick={fit.run}>Fit to canvas</button>}
         {onFlip && (
           <div className="cb-ctl-group cb-ctl-flips">
             <button type="button" className="cb-ctl-icon" aria-label="Flip horizontal" title="Flip horizontal (left to right)" onClick={() => onFlip(90)}><FlipIcon /></button>

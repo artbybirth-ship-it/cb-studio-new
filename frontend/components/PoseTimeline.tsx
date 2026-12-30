@@ -334,7 +334,7 @@ function PoseTimelineView(props: Props) {
   );
 
   // The scene's sounds, at the pose's own level only (a symbol inside it counts other frames).
-  const soundRows = usePoseSound({ show: (crumbs?.length || 0) <= 3, playing, frame, frames: symbol.frames, fps: FPS });
+  const soundRows = usePoseSound({ show: (crumbs?.length || 0) <= 3, playing, frame, frames: symbol.frames, fps: symbol.fps || FPS });
 
   return (
     <>

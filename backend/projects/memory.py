@@ -14,6 +14,8 @@ from django.conf import settings
 MAX_WORDS = 5000
 MAX_NAMES = 4000
 MAX_MOUTHS = 500
+MAX_SETS = 3000
+LIPSYNC_FILE = "cb-lipsync.json"  # a character's matched mouths, kept in its own folder so they go where it goes
 WORD = re.compile(r"^[A-Za-zÀ-ɏ][A-Za-zÀ-ɏ'’-]{0,39}$")
 SHAPE = re.compile(r"^[A-Za-z0-9+/=]{1,400}$")
 _lock = threading.Lock()
@@ -48,38 +50,68 @@ def clean_record(value):
             "time": when if when is not None else time.time() * 1000}
 
 
-def clean_mouth(value):
-    """{ key: the character's file, charts: { symbol: { sound: frame } }, own: [the user's sounds] } as it may be kept, or None."""
+def _clean_charts(value):
+    """{ name: { sound: frame } } as it may be kept, or None."""
     if not isinstance(value, dict):
         return None
-    key, charts = _str(value.get("key"), 600), value.get("charts")
-    if not key or not isinstance(charts, dict):
-        return None
     kept = {}
-    for item, chart in list(charts.items())[:60]:
+    for item, chart in list(value.items())[:60]:
         if not isinstance(chart, dict):
             return None
         kept[str(item)[:300]] = {str(sound)[:10]: frame for sound, frame in list(chart.items())[:60]
                                  if isinstance(frame, int) and not isinstance(frame, bool) and 0 <= frame < 10000}
+    return kept
+
+
+def clean_mouth(value):
+    """{ key: the character's file, charts: { symbol: { sound: frame } }, sets: the same by the drawings, own: [the user's sounds] } as it
+    may be kept, or None."""
+    if not isinstance(value, dict):
+        return None
+    key, charts = _str(value.get("key"), 600), _clean_charts(value.get("charts"))
+    sets = {} if value.get("sets") is None else _clean_charts(value.get("sets"))
+    if not key or charts is None or sets is None:
+        return None
     own = []
     for sound in (value.get("own") if isinstance(value.get("own"), list) else [])[:40]:
         if isinstance(sound, dict):
             sound_id, name = _str(sound.get("id"), 10), _str(sound.get("name"), 12)
             if sound_id and name:
                 own.append({"id": sound_id, "name": name, "letters": _str(sound.get("letters"), 60)})
-    return {"key": key, "charts": kept, "own": own}
+    return {"key": key, "charts": charts, "own": own, "sets": sets}
+
+
+def _keep_with_character(mouth):
+    """Puts the matched mouths into the character's own folder too."""
+    match = re.match(r"^/media/character_libraries/([a-f0-9]{32})/(.+)$", mouth["key"])
+    root = Path(settings.MEDIA_ROOT) / "character_libraries" / match.group(1) if match else None
+    if not root or not root.is_dir():
+        return
+    target = root / LIPSYNC_FILE
+    try:
+        had = json.loads(target.read_text("utf-8"))
+    except (OSError, ValueError):
+        had = {}
+    had = had if isinstance(had, dict) else {}
+    own = {**(had.get("own") or {}), match.group(2): mouth["own"]}
+    if not mouth["own"]:
+        del own[match.group(2)]
+    temp = root / f".{LIPSYNC_FILE}.{os.getpid()}.{time.time_ns()}"
+    temp.write_text(json.dumps({"version": 1, "sets": {**(had.get("sets") or {}), **mouth["sets"]}, "own": own}, ensure_ascii=False), "utf-8")
+    os.replace(temp, target)
 
 
 def _read():
     try:
         parsed = json.loads(_file().read_text("utf-8"))
     except FileNotFoundError:
-        return {"words": [], "names": [], "mouths": {}, "mouthSounds": {}}
+        return {"words": [], "names": [], "mouths": {}, "mouthSounds": {}, "mouthSets": {}}
     words = [w for w in parsed.get("words", []) if isinstance(w, str) and WORD.match(w)] if isinstance(parsed.get("words"), list) else []
     names = [r for r in (clean_record(one) for one in parsed.get("names", [])) if r] if isinstance(parsed.get("names"), list) else []
     mouths = parsed.get("mouths") if isinstance(parsed.get("mouths"), dict) else {}
     sounds = parsed.get("mouthSounds") if isinstance(parsed.get("mouthSounds"), dict) else {}
-    return {"words": words, "names": names, "mouths": mouths, "mouthSounds": sounds}
+    sets = parsed.get("mouthSets") if isinstance(parsed.get("mouthSets"), dict) else {}
+    return {"words": words, "names": names, "mouths": mouths, "mouthSounds": sounds, "mouthSets": sets}
 
 
 def read_memory():
@@ -115,9 +147,16 @@ def add_to_memory(data):
             memory["mouths"] = dict((rest + [(mouth["key"], mouth["charts"])])[-MAX_MOUTHS:])
             sounds = [(key, value) for key, value in memory["mouthSounds"].items() if key != mouth["key"]]
             memory["mouthSounds"] = dict((sounds + ([(mouth["key"], mouth["own"])] if mouth["own"] else []))[-MAX_MOUTHS:])
+            sets = [(key, value) for key, value in memory["mouthSets"].items() if key not in mouth["sets"]]
+            memory["mouthSets"] = dict((sets + list(mouth["sets"].items()))[-MAX_SETS:])
         target = _file()
         target.parent.mkdir(parents=True, exist_ok=True)
         temp = target.with_name(f"{target.name}.{os.getpid()}.{time.time_ns()}.tmp")
         temp.write_text(json.dumps(memory), "utf-8")
         os.replace(temp, target)
+        if mouth:
+            try:
+                _keep_with_character(mouth)
+            except OSError:
+                pass  # remembered all the same when the character's folder cannot be written
         return memory, None

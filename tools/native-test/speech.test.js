@@ -10,7 +10,7 @@ const load = (name) => {
   new Function("module", "exports", "require", out)(mod, mod.exports, (id) => load(id.replace("./", "")));
   return mod.exports;
 };
-const { hindiUnits, readWords, scriptUnits, hasDigits, align, fits, heardUnits, mouthFramesOf, putFrames, findLine, scriptLines } = load("speech");
+const { hindiUnits, readWords, scriptUnits, hasDigits, align, fits, heardUnits, mouthFramesOf, putFrames, findLine, scriptLines, withSpeakers, nameFit, turnsOf, stretches } = load("speech");
 const { sizesOf, pitchOf, pitchLine, putPitch, putVoice } = load("voice"), { talkAt, moveKey } = load("mouth");
 const vocab = JSON.parse(fs.readFileSync(path.join(front, "public/vendor/lipsync/vocab.json"), "utf8"));
 const words = readWords(fs.readFileSync(path.join(front, "public/vendor/lipsync/words.txt"), "utf8"));
@@ -84,4 +84,21 @@ assert.deepStrictEqual(talkAt(lip, 1.05), { open: 0.26, head: 0.5, brows: 0.5 })
 assert.strictEqual(talkAt(lip, 0.5), null); assert.strictEqual(talkAt(lip, 1.5), null);
 assert.strictEqual(talkAt({ ...lip, feel: { mouth: 0, head: 0, brows: 0 } }, 1.05), null);
 assert.deepStrictEqual(moveKey(lip.keys, 1033, 1067), [[1000, "M"], [1067, "Ah", 100], [1100, "Neutral"]], "a moved shape keeps its size");
+
+// A conversation: a line without a name goes on with who spoke; a name is a character's, also in the other script.
+assert.deepStrictEqual(withSpeakers(scriptLines("Titu: map\njury\nDhruv: map")).map((one) => one.who), ["Titu", "Titu", "Dhruv"]);
+assert.strictEqual(nameFit("Titu", "titu"), 3);
+for (const [a, b] of [["Dhruv", "ध्रुव"], ["Titu", "टीटू"]]) assert.ok(nameFit(a, b) > 0, `${a} is ${b}`);
+for (const [a, b] of [["Titu", "Tota"], ["Titu", "Dhruv"], ["Titu", "ध्रुव"]]) assert.strictEqual(nameFit(a, b), 0, `${a} is not ${b}`);
+// Each line starts where its first sound is heard, and lasts until the next one does.
+const talk = withSpeakers(scriptLines("Titu: map\nDhruv: jury\nTitu: map")), sounds = talk.map((one) => scriptUnits(one.text, words));
+const both = turnsOf(hear(sounds.flat()), talk, words, vocab), starts = [0.2, 0.2 + sounds[0].length * 0.1, 0.2 + (sounds[0].length + sounds[1].length) * 0.1];
+both.turns.forEach((turn, i) => assert.ok(Math.abs(turn.from - starts[i]) <= 0.04, `line ${i} at ${turn.from}, not ${starts[i]}`));
+const titu = stretches(both.turns, [true, false, true]), dhruv = stretches(both.turns, [false, true, false]);
+assert.deepStrictEqual(titu, [[0, both.turns[1].from], [both.turns[2].from, Infinity]]);
+assert.deepStrictEqual(dhruv, [[both.turns[1].from, both.turns[2].from]]);
+assert.strictEqual(turnsOf(hear(scriptUnits("hello there friend", words)), talk, words, vocab), null, "another script is not taken");
+// Two people say the same: the second sound is the second one's line; a line that fits better still wins.
+const same = scriptLines("Titu: map\nDhruv: jury\nDhruv: map"), nth = (text, after) => findLine(hear(scriptUnits(text, words)), same, words, vocab, after)?.from;
+assert.deepStrictEqual([nth("map", 0), nth("map", 1), nth("map", 3), nth("jury", 2)], [0, 2, 0, 1]);
 console.log("speech rules: all passed");

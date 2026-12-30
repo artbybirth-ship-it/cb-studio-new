@@ -33,7 +33,7 @@ export default function MouthTrack({ layer, cell, fps, end, onMove, onPick }: {
               event.currentTarget.setPointerCapture(event.pointerId);
               setDrag({ ms, x: event.clientX, frames: 0 });
             }}
-            onPointerMove={(event) => { if (drag?.ms === ms) setDrag({ ...drag, frames: Math.max(-frame, Math.round((event.clientX - drag.x) / cell)) }); }}
+            onPointerMove={(event) => { if (drag?.ms === ms) setDrag({ ...drag, frames: Math.max(Math.min(0, -frame), Math.round((event.clientX - drag.x) / cell)) }); }}
             onPointerUp={() => {
               if (drag?.ms !== ms) return;
               if (drag.frames) onMove(ms, ((frame + drag.frames) / fps) * 1000); else onPick(ms);

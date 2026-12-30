@@ -252,13 +252,14 @@ export function keyframe(layer: SceneLayer, from: number, newId: IdMaker): Frame
   if (before && !after) {
     // Past the end: the last keyframe is held up to it, and the new keyframe (one frame) copies it.
     before.d = from - before.i;
+    before.open = false; // (Left open it would run on under the new keyframe, and a click would pick both.)
     layer.spans.push({ i: from, d: 1, open: false, elements: before.elements.map((element) => copyAt(element, from, newId)) });
     return ok;
   }
   if (after) {
     // Before the first keyframe (or in a gap): that keyframe starts here instead.
     const target = before ?? after;
-    if (target === after) { after.d += after.i - from; after.i = from; } else { target.d = from - target.i; layer.spans.push({ i: from, d: after.i - from, open: false, elements: target.elements.map((element) => copyAt(element, from, newId)) }); }
+    if (target === after) { after.d += after.i - from; after.i = from; } else { target.d = from - target.i; target.open = false; layer.spans.push({ i: from, d: after.i - from, open: false, elements: target.elements.map((element) => copyAt(element, from, newId)) }); }
     joinPieces(layer);
     return ok;
   }
@@ -297,6 +298,37 @@ export function blankKeyframe(layer: SceneLayer, from: number, newId: IdMaker): 
   at.d = from - at.i;
   at.open = false;
   return ok;
+}
+
+/**
+ * Delete on selected frames (Animate): every keyframe shown in `from`..`to` loses its content and stays, blank, on its own frames; the
+ * keyframes around it stay as they are (nothing is carried forward). A character's motion keys are keyframes of their own too.
+ */
+export function emptyKeyframes(layer: SceneLayer, from: number, to: number, newId: IdMaker): FrameEdit {
+  let done = 0;
+  for (const span of [...sorted(layer)]) {
+    if (end(span) <= from || span.i > to || span.elements.every((element) => element.k === "empty")) continue;
+    if (span.elements.some((element) => element.source.locked || element.k === "audio")) continue;
+    // Where its keyframes begin: its first frame, and the motion keys inside it. Blank: from the one `from` is in to the end of `to`'s.
+    const cuts = [span.i, ...new Set(span.elements.flatMap((element) => (movesByKeys(element) ? element.keys.map((key) => key.f) : [])).filter((f) => f > span.i && f < end(span)))].sort((a, b) => a - b);
+    const lo = Math.max(span.i, ...cuts.filter((f) => f <= from));
+    const hi = Math.min(end(span), ...cuts.filter((f) => f > to));
+    const elements = span.elements, open = span.open, last = end(span);
+    const blank = blankElement(newId(), elements[0]);
+    if (hi < last) layer.spans.push({ i: hi, d: last - hi, open, elements: elements.map((element) => copyAt(element, hi, newId)) });
+    if (lo > span.i) {
+      span.elements = elements.map((element) => (isCharacter(element) ? characterBefore(element, lo) : element));
+      span.d = lo - span.i;
+      span.open = false;
+      layer.spans.push({ i: lo, d: hi - lo, open: open && hi === last, elements: [blank] });
+    } else {
+      span.elements = [blank];
+      span.d = hi - lo;
+      span.open = open && hi === last;
+    }
+    done += 1;
+  }
+  return done ? ok : no("There is nothing to delete on these frames.");
 }
 
 /** Shift+F6 on a layer without characters: keyframes starting in `from`..`to` become frames of the one before them. */

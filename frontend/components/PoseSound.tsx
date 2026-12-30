@@ -4,16 +4,42 @@
 // or is moved. The pose counts its own frames, so every sound is shifted by the scene time the pose's frame 1 stands at.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { loadSound, onSoundLoaded, playPieces, soundLength } from "@/lib/audio/player";
-import { soundPlan, syncOf, type SoundPiece } from "@/lib/audio/sound";
+import { soundPlan, soundPlanInside, syncOf, type SceneSound, type SoundPiece } from "@/lib/audio/sound";
 import { resolveSourceSeekMs } from "@/lib/partKeyframes";
+import type { MouthKey } from "@/lib/lipsync/mouth";
 import type { EditorObject } from "@/types";
 
 /** Set by the editor while a character's pose is open: the scene's sounds, its length, the character and the scene's playhead. */
-export type PoseSoundValue = { sounds: EditorObject[]; duration: number; character: EditorObject; playhead: number; open: (soundId: string) => void };
+export type PoseSoundValue = { /** With the character inside a symbol: the symbol's own sounds and the scene's (`outer`). */ sounds: SceneSound[]; duration: number; character: EditorObject; playhead: number; open: (soundId: string) => void;
+  /** The character's lip sync, seen and changed inside its pose (the native pose editor); its times are the scene's. */
+  lip?: {
+    /** Its window. */
+    open: () => void; move: (fromMs: number, toMs: number) => void;
+    /** Where the pose's playhead stands, in scene seconds: told while the window is open. */
+    onTime?: (seconds: number) => void;
+    /** Moves the pose's playhead to a scene time; the open pose puts it here. */
+    seek: { current: ((seconds: number) => void) | null };
+  };
+};
+/** The scene time (seconds) of the pose's frame 1: the frame shown when it was opened, counted back from the scene's playhead. */
+export function poseShift(value: PoseSoundValue | null, frames: number, fps: number): number {
+  if (!value) return 0;
+  const time = Math.max(value.playhead, Number(value.character.startTime || 0));
+  let seek = resolveSourceSeekMs(value.character, time) / 1000;
+  if (value.character.loopMode === "loop" && frames > 0) seek %= frames / fps;
+  return time - seek;
+}
 export const PoseSoundContext = createContext<PoseSoundValue | null>(null);
 
 /** One sound's row: the stretches of its file that are heard, `at` in the pose's seconds. */
-export type SoundRow = { id: string; name: string; parts: Array<{ url: string; at: number; offset: number; length: number }>; open: () => void };
+export type SoundRow = { id: string; name: string; parts: Array<{ url: string; at: number; offset: number; length: number }>; open: () => void;
+  /** The character's mouth shapes in place of a sound: a stand-in whose times count from the pose's frame 1. */
+  mouth?: { layer: EditorObject; move: (fromMs: number, toMs: number) => void; pick: (ms: number) => void };
+  /** The frames a second of the timeline the row is on. */
+  fps: number;
+};
+
+const planOf = (sounds: SceneSound[], duration: number) => [...soundPlan(sounds.filter((o) => !o.outer), duration, soundLength), ...soundPlanInside(sounds.filter((o) => o.outer), soundLength)];
 
 export function usePoseSound({ show, playing, frame, frames, fps }: { show: boolean; playing: boolean; frame: number; frames: number; fps: number }): SoundRow[] {
   const value = useContext(PoseSoundContext);
@@ -22,26 +48,30 @@ export function usePoseSound({ show, playing, frame, frames, fps }: { show: bool
   const sounds = show && value?.sounds.length ? value.sounds : null;
   useEffect(() => { sounds?.forEach((sound) => void loadSound(sound.assetUrl!)); }, [sounds]);
 
-  // The scene time of the pose's frame 1: the frame shown when it was opened, counted back from the scene's playhead.
-  let shift = 0;
-  if (value) {
-    const time = Math.max(value.playhead, Number(value.character.startTime || 0));
-    let seek = resolveSourceSeekMs(value.character, time) / 1000;
-    if (value.character.loopMode === "loop" && frames > 0) seek %= frames / fps;
-    shift = time - seek;
-  }
+  const shift = poseShift(value, frames, fps);
 
-  const plan = useMemo<SoundPiece[]>(() => (sounds ? soundPlan(sounds, value!.duration, soundLength) : []), [sounds, value?.duration, loaded]); // eslint-disable-line react-hooks/exhaustive-deps
+  const plan = useMemo<SoundPiece[]>(() => (sounds ? planOf(sounds, value!.duration) : []), [sounds, value?.duration, loaded]); // eslint-disable-line react-hooks/exhaustive-deps
   const rows = useMemo<SoundRow[]>(() => (sounds || []).filter((sound) => syncOf(sound) !== "stop").map((sound) => ({
     id: sound.id,
     name: sound.name,
+    fps,
     open: () => value!.open(sound.id),
     parts: plan.filter((piece) => piece.id === sound.id).flatMap((piece) => {
       // What lies before the pose's frame 1 is left off.
       const before = Math.max(0, shift - piece.at);
       return piece.length - before > 0.001 ? [{ url: piece.url, at: piece.at + before - shift, offset: piece.offset + before, length: piece.length - before }] : [];
     }),
-  })), [sounds, plan, shift]);
+  })), [sounds, plan, shift, fps]);
+  const lipSync = show && value?.lip ? value.character.lipSync : undefined, lip = useRef(value?.lip);
+  lip.current = value?.lip;
+  const mouth = useMemo<SoundRow[]>(() => (lipSync?.keys.length ? [{
+    id: "mouth", name: "Mouth", fps, parts: [], open: () => lip.current?.open(),
+    mouth: {
+      layer: { ...value!.character, startTime: 0, lipSync: { ...lipSync, keys: lipSync.keys.map(([at, ...rest]): MouthKey => [at - shift * 1000, ...rest]) } },
+      move: (from, to) => lip.current?.move(from + shift * 1000, Math.max(0, to + shift * 1000)),
+      pick: (ms) => { lip.current?.seek.current?.(ms / 1000 + shift); lip.current?.open(); },
+    },
+  }] : []), [lipSync, shift, fps]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const engine = useRef<{ context: AudioContext | null; sources: AudioBufferSourceNode[]; from: number | null; since: number }>({ context: null, sources: [], from: null, since: 0 });
   const stop = useCallback(() => {
@@ -83,8 +113,8 @@ export function usePoseSound({ show, playing, frame, frames, fps }: { show: bool
     const streams = sounds.filter((sound) => ["stream", "stop"].includes(syncOf(sound)));
     if (!streams.length) return;
     const c = context();
-    e.sources = playPieces(c, soundPlan(streams, value!.duration, soundLength), at, c.currentTime, 2 / fps);
+    e.sources = playPieces(c, planOf(streams, value!.duration), at, c.currentTime, 2 / fps);
   }, [frame, playing, plan, sounds, shift, fps, stop, context]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  return rows;
+  return useMemo(() => [...rows, ...mouth], [rows, mouth]);
 }

@@ -131,11 +131,14 @@ export type TimelineHeadState = {
    *  dragged; null: the markers stay 3 frames either side of the playhead and move with it (Animate). */
   multiMarks: { from: number; to: number } | null;
   onionMarks: { from: number; to: number } | null;
+  /** Loop playback: the loop markers as last dragged, on the scene and inside a pose; null: the whole timeline. */
+  loopMarks?: { from: number; to: number } | null;
+  poseLoopMarks?: { from: number; to: number } | null;
   /** 3: the markers' version of the switches (older states meant the whole timeline by "All Frames", then the markers round the playhead). */
   rangeV?: number;
 };
 export type { FrameSpan } from "@/lib/frameMarks";
-export { MARKS_AROUND, headSpan } from "@/lib/frameMarks";
+export { MARKS_AROUND, headSpan, loopNext, loopSpan } from "@/lib/frameMarks";
 /** The sheet's own swatch colours for Prev 01, Center and next 01; Prev 02 and next 02 (None in the sheet) are their deeper shades. */
 export const ONION_COLORS = ["#007a3d", "#00cb66", "#6060f7", "#adc600", "#6b7a00"];
 export const ONION_RANGES = [1, 3, 5];
@@ -155,6 +158,8 @@ export function readHead(): TimelineHeadState {
       ? { from: Math.max(0, Math.round(Math.min(marks.from, marks.to))), to: Math.max(0, Math.round(Math.max(marks.from, marks.to))) } : null);
     head.multiMarks = tidy(head.multiMarks);
     head.onionMarks = tidy(head.onionMarks);
+    head.loopMarks = tidy(head.loopMarks);
+    head.poseLoopMarks = tidy(head.poseLoopMarks);
     // Before the markers, "All Frames" was the default (and dragged markers were kept under it): now the markers round the playhead are.
     // Version 3: Edit multiple frames starts on "Selected frames" (the 7 frames round the playhead selected), Onion skin on its markers
     // (its "Selected frames" used to mean the selected layers only, which showed nothing with no part picked).
@@ -242,7 +247,7 @@ export const HeadSwitches = memo(function HeadSwitches({ state, onChange, loopOn
   const [skinOpen, setSkinOpen] = useState(false);
   const loop = (
     <HeadSwitch className="cb-head-loop" on={state.loop} label="Loop playback" title={state.loop ? "Loop playback: on" : "Loop playback: off"}
-      onToggle={() => onChange({ loop: !state.loop })} art={<LoopArt />} />
+      onToggle={() => onChange({ loop: !state.loop, loopMarks: null, poseLoopMarks: null })} art={<LoopArt />} />
   );
   if (loopOnly) return <div className="cb-head-switches">{loop}</div>;
   return (

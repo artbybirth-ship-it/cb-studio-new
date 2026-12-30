@@ -12,7 +12,7 @@ import { frameStyles, innerFrame, layerStateAt, lerp, parentMatrix, tweenMatrix,
 import { widthOutline } from "./widthLine";
 import { exportShownAt, type ExportShapes } from "./pieces";
 import { talkMatrix, type TalkParts } from "./talk";
-import type { Talk } from "../lipsync/mouth";
+import type { LentMouth, Talk } from "../lipsync/mouth";
 
 export type NativeAssets = {
   /** Library bitmap name → decoded picture. */
@@ -160,6 +160,8 @@ export class NativeRenderer {
   readonly overrides = new Map<string, Timeline>();
   /** Lip sync: the frame each mouth symbol shows now, in place of the one its instance would play. */
   mouth: Record<string, number> | null = null;
+  /** Lip sync: a mouth from another pose, by the symbol it is shown in place of (while its own frame is given in `mouth`). */
+  lent: Record<string, LentMouth> | null = null;
   /** Lip sync: what the voice moves now (a wider mouth, the head, the eyebrows), and the pose's pieces it moves. */
   talk: { now: Talk; parts: TalkParts } | null = null;
   private brushImages = new Map<string, HTMLImageElement>();
@@ -1035,6 +1037,7 @@ export class NativeRenderer {
   }
 
   private drawElement(ctx: Ctx, el: FlaElement, offset: number, override?: { m?: Matrix; alpha?: number }, autoName = "") {
+    if (el.off) return;
     // A part's own box is measured at rest, so its edits keep their pivot while the character talks.
     const moved = this.talk && !this.measuring ? talkMatrix(this.talk.parts, this.talk.now, el) : null;
     if (!moved) { this.drawPlacedElement(ctx, el, offset, override, autoName); return; }
@@ -1103,6 +1106,16 @@ export class NativeRenderer {
     if (this.probe && alpha === 0) { ctx.restore(); return; }
     this.trail.push({ cls: this.classFor(this.inside[this.inside.length - 1] || ""), name: el.name || autoName || "", item });
     this.inside.push(item);
+    const lent = this.lent?.[item], saying = lent && this.mouth?.[lent.mouth], talks = lent && saying != null && saying >= 0, other = talks ? this.timelineOf(lent.item) : undefined;
+    if (lent && talks && (other || !lent.item)) {
+      ctx.transform(...lent.m);
+      this.inside.push(lent.item);
+      try { if (other) this.drawTimeline(ctx, other, lent.item === lent.mouth ? Math.min(saying!, other.length - 1) : 0); } finally { this.inside.pop(); }
+      this.inside.pop();
+      this.trail.pop();
+      ctx.restore();
+      return;
+    }
     const said = this.mouth?.[item];
     const innerAt = said != null ? Math.max(0, Math.min(said, timeline.length - 1)) : innerFrame(el, offset, timeline.length);
     if (this.partEdits.size && this.partBase && !this.measuring) this.measureGroups(ctx, timeline, innerAt);

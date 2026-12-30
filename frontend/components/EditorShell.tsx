@@ -15,7 +15,7 @@ import { opacityAtTime, resolveCharacterTransformAtTime, setKeyedOpacity, sortKe
 import { composeGroupChange, groupPivotAtTime, isRestPose, movePivot, removeGroupPose, resolveGroupPose, resolveObjectTransformAtTime, sortGroupKeyframes } from "@/lib/groupMotion";
 import { extractFrames, newLayerId, shiftObjectTimes } from "@/lib/layerSplit";
 import { fromScene, toScene } from "@/lib/scene/document";
-import { blankKeyframe as blankOnLayer, clearKeyframe as clearOnLayer, insertFrames as insertOnLayer, keyframe as keyframeOn, layerOf, removeFrames as removeOnLayer, type FrameEdit } from "@/lib/scene/edit";
+import { blankKeyframe as blankOnLayer, clearKeyframe as clearOnLayer, emptyKeyframes as emptyOnLayer, insertFrames as insertOnLayer, keyframe as keyframeOn, layerOf, removeFrames as removeOnLayer, type FrameEdit } from "@/lib/scene/edit";
 import { fitsLayer, framesOverlap, mixesSound, groupOfRow, inLayerSpan, isGroupRow, layerKeyOf, layerMembers, orderByLayers, retagCopies, removeObjects, rowKeyOf, rowMembersOf, rowPiecesOf, timelineRows } from "@/lib/layerRows";
 import { groupForPart, isMultiPartKey, joinPartKeys, parentPartKey, partMembers, partTitle, togglePartKey } from "@/lib/partSelection";
 import { exportSourceOfPlayer, symbolPlayerUrl } from "@/lib/partVariants";
@@ -42,11 +42,11 @@ import PoseTimeline from "./PoseTimeline";
 import SoundPanel from "./SoundPanel";
 import LipSyncPanel from "./LipSyncPanel";
 import { moveKey } from "@/lib/lipsync/mouth";
-import { PoseSoundContext } from "./PoseSound";
+import { PoseSoundContext, type SoundRow } from "./PoseSound";
 import { loadSound, onSoundLoaded, playPieces, soundLength } from "@/lib/audio/player";
-import { soundPlan, splitSound, syncOf } from "@/lib/audio/sound";
+import { soundPlan, soundPlanInside, splitSound, syncOf } from "@/lib/audio/sound";
 import Timeline, { selectionLayerIds, type FrameAction, type FrameSelection, type LayerDropTarget } from "./Timeline";
-import { headSpan, useTimelineHead } from "./TimelineHead";
+import { loopNext, loopSpan, headSpan, useTimelineHead } from "./TimelineHead";
 import { stagePressedLast } from "@/lib/pressFocus";
 import { multiFrameSkinAt, onionSkinAt } from "@/lib/scene/onion";
 import CharacterEditPanel from "./CharacterEditPanel";
@@ -74,7 +74,7 @@ import RectanglePanel from "./RectanglePanel";
 import LibraryPanel, { SceneSymbolPreview, SymbolPreview, SymbolPropertiesDialog, type LibraryModel, type NativeLibrary } from "./LibraryPanel";
 import { REFERENCE_CHARACTER_TYPE, isProjectPose, useProjectCharacterPoses, useSceneCharacterLibrary } from "./useSceneCharacterLibrary";
 import { makeSymbol, newInstance, syncSymbols, usesOf } from "@/lib/symbols";
-import { breakApart, freshObjects, holdsSymbol, isSceneSymbol, isSymbolObject, makeSceneSymbol, objectLists, sceneSymbolOf, symbolFrames, symbolObject, symbolSeconds, symbolsUsed, viewOf, withView } from "@/lib/sceneSymbols";
+import { breakApart, freshObjects, holdsSymbol, isSceneSymbol, isSymbolObject, makeSceneSymbol, objectLists, sceneSymbolOf, symbolFrames, symbolObject, symbolSeconds, symbolsUsed, charactersInside, soundsInside, type SymbolStep, viewOf, withView } from "@/lib/sceneSymbols";
 import type { ShapeBox, ShapeDrag } from "./PenOverlay";
 import { capOf, joinOf, plainEnds, type StrokeCap, type StrokeJoin } from "@/lib/drawStroke";
 import { applyAppearance, applyColour, colourAppearance, DROPPER_DEFAULTS, normalizeDropperPrefs, readAppearance, readsAppearance, takesAppearance, type Appearance, type DropperPrefs } from "@/lib/eyedropper";
@@ -129,7 +129,7 @@ import { resolvePoseSource } from "@/lib/native/resolve";
 import type { RigScanRow } from "./RigOverlay";
 import type { PartFix } from "@/lib/native/fixes";
 import type { Html5CharacterLibraryAction, Html5CharacterLibraryCharacter, RigNames } from "@/lib/html5CharacterCatalog";
-import { DROP_STEP, LARGE_PICTURE_BYTES, filesOver, refusedMessage, sortPictures, watchFileDrags } from "@/lib/pictureFiles";
+import { DROP_STEP, LARGE_PICTURE_BYTES, filesOver, refusedMessage, sortPictures, watchFileDrags, asSound } from "@/lib/pictureFiles";
 import { renderStage, setStageRenderer } from "@/lib/stageSnapshot";
 import { DEFAULT_FONT, fontCss, BUILTIN_FAMILIES, ensureFontFace, type FontFaceInfo, type FontFamilyInfo } from "@/lib/fonts";
 import { teamFamilies, uploadSystemFont, type TeamFont } from "@/lib/localFonts";
@@ -275,13 +275,15 @@ const applyWholeGroupEdits = (data: EditorData, entries: Array<{ id: string; pat
 type FrameRange = { from: number; to: number };
 const inRange = (frame: number, range: FrameRange) => frame >= range.from && frame <= range.to;
 const startFrameOf = (item: EditorObject) => Math.round(Math.max(0, Number(item.startTime || 0)) * TIMELINE_FPS);
+/** When an object is being changed: at the playhead, or (picked on another frame, Edit multiple frames) on its own keyframe. */
+const timeShown = (item: EditorObject, playhead: number) => (inLayerSpan(item, playhead) ? playhead : Math.max(0, Number(item.startTime || 0)));
 /**
- * Moves `item` to (x, y) (its own position at `time`) and every keyframe of its layer in `range` by as much: a keyframed character's
- * keys in the range; else the objects that start the layer's other keyframes in the range (the ones being moved themselves aside).
+ * Moves `item` to (x, y) (its own position at `time`); a keyframed one by as much at each of its keys in `range`. Other objects move
+ * only when they are selected too (Animate): pick them on the stage, or Select All.
  */
-const moveAcrossFrames = (data: EditorData, item: EditorObject, x: number, y: number, time: number, range: FrameRange, moving: Map<string, unknown>) => {
+const moveAcrossFrames = (item: EditorObject, x: number, y: number, time: number, range: FrameRange) => {
   const keys = sortKeyframes(item.keyframes || []);
-  if (item.type === "character" && keys.length) {
+  if (keys.length) {
     const current = resolveCharacterTransformAtTime(item, time);
     const dx = x - current.x, dy = y - current.y;
     const reached = keys.filter((key) => inRange(Math.round(key.time * TIMELINE_FPS), range));
@@ -290,18 +292,7 @@ const moveAcrossFrames = (data: EditorData, item: EditorObject, x: number, y: nu
     item.keyframes = keys.map((key) => (ids.has(key.id) ? { ...key, x: key.x + dx, y: key.y + dy } : key));
     return;
   }
-  const dx = x - Number(item.x || 0), dy = y - Number(item.y || 0);
   item.x = x; item.y = y;
-  const layer = layerKeyOf(item), own = startFrameOf(item);
-  for (const other of data.objects) {
-    if (other === item || moving.has(other.id) || other.locked || layerKeyOf(other) !== layer) continue;
-    const start = startFrameOf(other);
-    if (start === own || !inRange(start, range)) continue;
-    const otherKeys = sortKeyframes(other.keyframes || []);
-    if (other.type === "character" && otherKeys.length) {
-      other.keyframes = otherKeys.map((key) => (inRange(Math.round(key.time * TIMELINE_FPS), range) ? { ...key, x: key.x + dx, y: key.y + dy } : key));
-    } else { other.x = Number(other.x || 0) + dx; other.y = Number(other.y || 0) + dy; }
-  }
 };
 /** Each ⌘G group's motion keyframes as they are (before a move). */
 const snapshotGroupMotions = (objects: EditorObject[]) => {
@@ -618,7 +609,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const [whole, setWhole] = useState<EditorData | null>(null);
   const [wholeSeconds, setWholeSeconds] = useState(5);
   /** The scene symbols gone into (double-click), outermost first, and where the playhead stood outside each (lib/sceneSymbols viewOf). */
-  const [symbolPath, setSymbolPath] = useState<Array<{ id: string; playhead: number; from: string | null }>>([]);
+  const [symbolPath, setSymbolPath] = useState<SymbolStep[]>([]);
   const insideSymbol = symbolPath.length ? symbolPath[symbolPath.length - 1].id : null;
   const insideSymbolRef = useRef(insideSymbol);
   insideSymbolRef.current = insideSymbol;
@@ -1041,6 +1032,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // frame after it.
   const lastFrameTime = Math.max(0, Math.round(duration * TIMELINE_FPS) - 1) / TIMELINE_FPS;
   const atLastFrame = playhead >= lastFrameTime - 1e-6;
+  // Loop playback's frames (set below, once the frame selection is known): playback reads them as it goes.
+  const loopRangeRef = useRef<{ from: number; to: number } | null>(null);
   useEffect(() => { playClock.setSpan({ last: Math.round(lastFrameTime * TIMELINE_FPS), loop: loopPlayback }); }, [lastFrameTime, loopPlayback, playClock]);
   useEffect(() => {
     if (!isPlaying) return;
@@ -1051,9 +1044,12 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     playClockRef.current = performance.now();
     const last = Math.round(lastFrameTime * fps);
     const advance = (current: number, frames: number) => {
-      const next = Math.floor(current * fps + 1e-6) + frames;
-      return (loopPlayback && last > 0 ? next % (last + 1) : Math.min(last, next)) / fps; // Loop: on from frame 0 after the last one
+      const at = Math.floor(current * fps + 1e-6), range = loopRangeRef.current;
+      return (range && last > 0 ? loopNext(at, frames, range) : Math.min(last, at + frames)) / fps; // Loop: round its frames
     };
+    // Looping and standing outside the loop: it starts on the loop's first frame.
+    const range = loopRangeRef.current, standing = Math.floor(playheadRef.current * fps + 1e-6);
+    if (range && (standing < range.from || standing > range.to)) { playheadRef.current = range.from / fps; setPlayhead(range.from / fps); }
     // On the clock when the stage engine draws everything there is (else the playhead itself moves, as before).
     const onClock = Boolean(engineCoversRef.current?.());
     playClock.set(playheadRef.current);
@@ -1205,13 +1201,16 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     }
   }, [selected]);
   const audioLayers = useMemo(() => (draft?.objects || []).filter((item) => item.type === "audio" && item.assetUrl), [draft]);
+  /** Inside a scene symbol: the main scene's sounds that are heard while it shows, in the symbol's time. To see, hear and lip sync to. */
+  const sceneSounds = useMemo(() => (whole && symbolPath.length ? soundsInside(whole, symbolPath, wholeSeconds) : []), [whole, symbolPath, wholeSeconds]);
+  const heardSounds = useMemo(() => (sceneSounds.length ? [...audioLayers, ...sceneSounds] : audioLayers), [audioLayers, sceneSounds]);
 
   // Sound (lib/audio): while playing, the scene's pieces run on a Web Audio clock from the playhead; while not, moving
   // the playhead sounds the Stream sounds under it (scrubbing).
   const soundRef = useRef<{ context: AudioContext | null; sources: AudioBufferSourceNode[]; from: number | null; since: number }>({ context: null, sources: [], from: null, since: 0 });
   const [soundsLoaded, setSoundsLoaded] = useState(0);
   useEffect(() => onSoundLoaded(() => setSoundsLoaded((count) => count + 1)), []);
-  useEffect(() => { audioLayers.forEach((layer) => void loadSound(layer.assetUrl!)); }, [audioLayers]);
+  useEffect(() => { heardSounds.forEach((layer) => void loadSound(layer.assetUrl!)); }, [heardSounds]);
   const stopSounds = useCallback(() => {
     const sound = soundRef.current;
     sound.sources.forEach((source) => { try { source.stop(); } catch { /* already over */ } });
@@ -1226,22 +1225,34 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   }, []);
   useEffect(() => () => { stopSounds(); void soundRef.current.context?.close(); soundRef.current.context = null; }, [stopSounds]);
 
+  /** The scene's sounds under the ruler while a symbol is open, as in a pose. */
+  const sceneSoundRows = useMemo<SoundRow[]>(() => {
+    const plan = soundPlanInside(sceneSounds, soundLength);
+    return sceneSounds.filter((sound) => syncOf(sound) !== "stop").map((sound) => ({
+      id: sound.id, name: sound.name, fps: TIMELINE_FPS, open: () => setSoundFor(sound.id),
+      parts: plan.filter((piece) => piece.id === sound.id).flatMap((piece) => {
+        const from = Math.max(0, piece.at), to = Math.min(duration, piece.at + piece.length);
+        return to - from > 0.001 ? [{ url: piece.url, at: from, offset: piece.offset + from - piece.at, length: to - from }] : [];
+      }),
+    })).filter((row) => row.parts.length);
+  }, [sceneSounds, duration, soundsLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // The sound follows the playhead, or the clock while playing on it.
   const syncAudioRef = useRef<(at: number) => void>(() => undefined);
   syncAudioRef.current = (at: number) => {
     const sound = soundRef.current;
-    if (!isPlaying || !audioLayers.length || at >= duration) { if (sound.from !== null) stopSounds(); return; }
+    if (!isPlaying || !heardSounds.length || at >= duration) { if (sound.from !== null) stopSounds(); return; }
     // Started already and still in step (a jump — a loop, a seek — starts it again from there).
     if (sound.from !== null && Math.abs(sound.from + (performance.now() - sound.since) / 1000 - at) < 0.25) return;
     stopSounds();
     const context = soundContext();
-    sound.sources = playPieces(context, soundPlan(audioLayers, duration, soundLength), at, context.currentTime + 0.02);
+    sound.sources = playPieces(context, [...soundPlan(audioLayers, duration, soundLength), ...soundPlanInside(sceneSounds, soundLength)], at, context.currentTime + 0.02);
     sound.from = at;
     sound.since = performance.now();
   };
   // A changed sound (or one just read) is heard at once.
-  useEffect(() => { stopSounds(); }, [audioLayers, duration, soundsLoaded, stopSounds]);
-  useEffect(() => { syncAudioRef.current(playClock.live() ? playClock.get() : playhead); }, [audioLayers, duration, soundsLoaded, isPlaying, playhead, playClock]);
+  useEffect(() => { stopSounds(); }, [heardSounds, duration, soundsLoaded, stopSounds]);
+  useEffect(() => { syncAudioRef.current(playClock.live() ? playClock.get() : playhead); }, [heardSounds, duration, soundsLoaded, isPlaying, playhead, playClock]);
   useEffect(() => playClock.subscribe((at) => { if (playClock.live()) syncAudioRef.current(at); }), [playClock]);
   const scrubbedRef = useRef({ at: playhead, playing: false });
   useEffect(() => {
@@ -1249,11 +1260,11 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     scrubbedRef.current = { at: playhead, playing: isPlaying };
     if (isPlaying || before.playing || before.at === playhead) return;
     stopSounds();
-    const streams = audioLayers.filter((layer) => ["stream", "stop"].includes(syncOf(layer)));
-    if (!streams.length) return;
+    const streams = audioLayers.filter((layer) => ["stream", "stop"].includes(syncOf(layer))), outside = sceneSounds.filter((layer) => ["stream", "stop"].includes(syncOf(layer)));
+    if (!streams.length && !outside.length) return;
     const context = soundContext();
-    soundRef.current.sources = playPieces(context, soundPlan(streams, duration, soundLength), playhead, context.currentTime, 2 / TIMELINE_FPS);
-  }, [playhead, isPlaying, audioLayers, duration, soundContext, stopSounds]);
+    soundRef.current.sources = playPieces(context, [...soundPlan(streams, duration, soundLength), ...soundPlanInside(outside, soundLength)], playhead, context.currentTime, 2 / TIMELINE_FPS);
+  }, [playhead, isPlaying, audioLayers, sceneSounds, duration, soundContext, stopSounds]);
 
   // A drag on a number box (lib/scrub) changes the draft many times; only its first change is
   // recorded, so one Cmd+Z undoes the whole drag.
@@ -1265,7 +1276,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     window.addEventListener(SCRUB_END, end);
     return () => { window.removeEventListener(SCRUB_START, start); window.removeEventListener(SCRUB_END, end); };
   }, []);
-  const mutate = useCallback((fn: (data: EditorData) => void) => {
+  /** `scene`: the whole scene, also while a symbol of it is open (`data`: what the editor works on). */
+  const mutate = useCallback((fn: (data: EditorData, scene: EditorData) => void) => {
     setDirty(true);
     // React may run an updater twice (development); the history is changed on the first run only.
     let recorded = false;
@@ -1282,7 +1294,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         historyFutureRef.current = [];
       }
       const copy = cloneScene(current), view = viewOf(copy, inside, group);
-      fn(view);
+      fn(view, copy);
       const next = withView(copy, view, inside, group);
       // Library: instances follow their symbol (lib/symbols).
       if (next.library?.symbols?.length || next.objects.some((item) => item.symbolId)) syncSymbols(next);
@@ -3066,6 +3078,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // The frames between the ruler's markers (components/TimelineHead headSpan): round the playhead, as dragged, every frame or the
   // frames selected on the timeline.
   const headFrame = Math.floor(playhead * TIMELINE_FPS + 1e-4);
+  loopRangeRef.current = loopPlayback ? loopSpan(timelineHead.loopMarks, multiFrames, Math.round(lastFrameTime * TIMELINE_FPS)) : null;
   const multiRange = isPlaying ? null : headSpan(timelineHead, "multi", headFrame, Infinity, multiFrames);
   const onionRange = isPlaying ? null : headSpan(timelineHead, "onion", headFrame, Infinity, multiFrames);
   const multiEditRef = useRef(multiRange);
@@ -3418,6 +3431,19 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const symbolContextClipRef = useRef<((action: string) => void) | null>(null);
   const symbolFlipRef = useRef<((axis: "h" | "v") => boolean) | null>(null);
   const symbolGroupRef = useRef<((ungroup: boolean) => boolean) | null>(null);
+  // Illustrator's Object › Lock / Unlock All / Hide / Show All, on layers: ⌘2, ⌥⌘2, ⌘3, ⌥⌘3 (lockHideRef is set further down).
+  const lockHideRef = useRef<(flag: "locked" | "hidden", all: boolean) => void>(() => {});
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.shiftKey || (event.code !== "Digit2" && event.code !== "Digit3")) return;
+      // Inside a character's native editor the keys are its own (components/NativePoseEditor).
+      if (isTypingTarget(event.target) || document.querySelector(MODAL_DIALOG) || nativePoseOpenRef.current || document.querySelector(".cb-pose-editor")) return;
+      event.preventDefault();
+      if (!event.repeat) lockHideRef.current(event.code === "Digit2" ? "locked" : "hidden", event.altKey);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const symbolPivotResetRef = useRef<(() => boolean) | null>(null);
   frameActionRef.current = frameAction;
 
@@ -3550,6 +3576,17 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       return step ?? current;
     });
   }, []);
+
+  // What an Undo / Redo unlocks or shows again comes back selected, as ⌥⌘2 / ⌥⌘3 bring it back.
+  const historyObjectsRef = useRef({ turn: historyTurn, objects: draft?.objects });
+  useEffect(() => {
+    const before = historyObjectsRef.current;
+    historyObjectsRef.current = { turn: historyTurn, objects: draft?.objects };
+    if (before.turn === historyTurn) return;
+    const barred = new Set((before.objects || []).filter((item) => item.locked || item.hidden).map((item) => item.id));
+    const back = (draft?.objects || []).filter((item) => barred.has(item.id) && !item.locked && !item.hidden && item.type !== "audio" && inLayerSpan(item, playheadRef.current));
+    if (back.length) changeSelection(back.map((item) => item.id));
+  }, [historyTurn, draft, changeSelection]);
 
   useEffect(() => {
     const isEditableTarget = isTypingTarget;
@@ -3889,7 +3926,10 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       if (key === "a" && !event.shiftKey && !event.altKey) {
         // Select All (Animate: Cmd/Ctrl+A) — every visual layer in the scene.
         event.preventDefault();
-        changeSelection((draftRef.current?.objects || []).filter((item) => (item.type !== "background" || (item.placed && !item.locked)) && item.type !== "audio").map((item) => item.id));
+        // With Edit multiple frames on: what is on this frame and on the keyframes between its markers.
+        const range = multiEditRef.current;
+        changeSelection((draftRef.current?.objects || []).filter((item) => (item.type !== "background" || (item.placed && !item.locked)) && item.type !== "audio"
+          && (!range || (item.type !== "empty" && !item.locked && !item.hidden && (inLayerSpan(item, playheadRef.current) || inRange(startFrameOf(item), range))))).map((item) => item.id));
         return;
       }
       // A Pen path being drawn: ⌘Z / ⇧⌘Z take back / put back its points (components/PenOverlay), not the last change.
@@ -4329,13 +4369,14 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   };
   /**
    * What F8 takes: the picked objects (not sound), or the layers `rows`; a layer whose other objects come before or after the picked
-   * ones comes whole, with its blank keyframes.
+   * ones comes whole, with its blank keyframes. Frames picked on the timeline itself: only what is on them (Animate).
    */
   const convertIds = (rows?: string[]): string[] => {
     const objects = draftRef.current?.objects || [];
     const picked = new Set(rows ? rows.flatMap((key) => rowMembersOf(objects, key).map((item) => item.id)) : selectedIdsRef.current);
     const wanted = new Set(objects.filter((item) => picked.has(item.id) && item.type !== "audio" && item.type !== "empty").map((item) => item.id));
-    for (const key of new Set(objects.filter((item) => wanted.has(item.id)).map(layerKeyOf))) {
+    const framesPicked = !rows && frameSelectionRef.current && !frameSelectionFromCanvasRef.current;
+    if (!framesPicked) for (const key of new Set(objects.filter((item) => wanted.has(item.id)).map(layerKeyOf))) {
       const members = layerMembers(objects, key), mine = members.filter((item) => wanted.has(item.id));
       if (members.every((item) => wanted.has(item.id) || item.type === "empty" || !mine.some((one) => framesOverlap(one, item)))) members.forEach((item) => wanted.add(item.id));
     }
@@ -4391,7 +4432,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const group = enteredObjectGroupRef.current;
     mutate((data) => { makeSceneSymbol(data, wanted, name, box, duration, group, stamp, playhead); });
     window.setTimeout(() => selectFromCanvas(`symbol-${stamp}`), 0);
-    showNotice(`“${name}” is one row now: move, zoom and tween it with F6; double-click it to work inside. It is in the Library (⌘L) too.`);
+    showNotice(`“${name}” is one symbol now: move, zoom and tween it with F6; double-click it on the canvas to work inside. It is in the Library (⌘L) too.`);
   };
   /** A new instance of a symbol at a stage point (the middle of the view by default), on the current layer. */
   const placeSymbol = (id: string, at?: { x: number; y: number }) => {
@@ -4771,8 +4812,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     for (const item of data.objects) {
       const target = byId.get(item.id);
       if (!target || handled.has(item.id)) continue;
-      const own = toOwnPatch(item, { x: target.x, y: target.y }, playhead);
-      if (multi) { moveAcrossFrames(data, item, own.x!, own.y!, playhead, multi, byId); continue; }
+      const time = timeShown(item, playhead);
+      const own = toOwnPatch(item, { x: target.x, y: target.y }, time);
+      if (multi) { moveAcrossFrames(item, own.x!, own.y!, time, multi); continue; }
       if ((item.keyframes || []).length > 0) moveKeyframedPosition(item, playhead, own.x!, own.y!);
       else { item.x = own.x!; item.y = own.y!; }
     }
@@ -5280,12 +5322,13 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       entries.forEach(({ id, patch: drawnPatch }) => {
       const item = data.objects.find((object) => object.id === id);
       if (!item || handled.has(id)) return;
-      const patch = toOwnPatch(item, drawnPatch, playhead);
+      const time = timeShown(item, playhead);
+      const patch = toOwnPatch(item, drawnPatch, time);
       // Character keyframes hold the position (and size, turn and stretch: below); see resolveCharacterTransformAtTime.
       const hasPositionPatch = patch.x != null || patch.y != null;
       if ((item.keyframes || []).length > 0 && hasPositionPatch) {
-        const current = resolveCharacterTransformAtTime(item, playhead);
-        moveKeyframedPosition(item, playhead, patch.x ?? current.x, patch.y ?? current.y);
+        const current = resolveCharacterTransformAtTime(item, time);
+        moveKeyframedPosition(item, time, patch.x ?? current.x, patch.y ?? current.y);
       } else {
         if (patch.x != null) item.x = patch.x;
         if (patch.y != null) item.y = patch.y;
@@ -5294,7 +5337,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       const stretchY = patch.stretchY != null ? Math.max(0.02, Math.min(50, patch.stretchY)) : undefined;
       // A keyframed character's size, turn and stretch belong to its keyframes, so a classic tween zooms and turns it (Animate).
       if ((item.keyframes || []).length > 0 && (patch.scale != null || patch.rotation != null || stretchX != null || stretchY != null)) {
-        setKeyframedLook(item, playhead, { ...(patch.scale != null ? { scale: patch.scale } : {}), ...(patch.rotation != null ? { rotation: patch.rotation } : {}), ...(stretchX != null ? { stretchX } : {}), ...(stretchY != null ? { stretchY } : {}) });
+        setKeyframedLook(item, time, { ...(patch.scale != null ? { scale: patch.scale } : {}), ...(patch.rotation != null ? { rotation: patch.rotation } : {}), ...(stretchX != null ? { stretchX } : {}), ...(stretchY != null ? { stretchY } : {}) });
       } else {
         if (patch.scale != null) item.scale = patch.scale;
         if (patch.rotation != null) item.rotation = patch.rotation;
@@ -8064,18 +8107,18 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       if (document.querySelector(".cb-symbol-sel") && !stagePressedLast()) return;
       const frames = frameSelectionFromCanvasRef.current || stagePressedLast() ? null : frameSelectionRef.current;
       if (frames) {
-        // Frames are selected on the timeline: Delete clears the keyframe there (Animate).
+        // Frames are selected on the timeline: Delete empties the keyframes there, which stay as blank keyframes (Animate).
         event.preventDefault();
         event.stopImmediatePropagation();
-        // On a layer whose objects follow one another, one that is picked whole (or a sound, from any of its frames) goes itself; its frames stay, blank.
+        // A sound goes itself, from any of its frames.
         const objects = draftRef.current?.objects || [], gone = new Set<string>();
         for (const key of selectionLayerIds(frames)) for (const piece of (isGroupRow(key) ? null : rowPiecesOf(rowMembersOf(objects, key))) || []) {
           const last = Number.isFinite(piece.frames) ? piece.frame + piece.frames - 1 : Math.max(piece.frame, Math.round(duration * TIMELINE_FPS) - 1), one = piece.source;
           if (piece.blank || one.locked || piece.frame > frames.to || last < frames.from) continue;
-          if (one.type === "audio" || ((one.type === "character" || isSymbolObject(one)) && frames.from <= piece.frame && frames.to >= last)) gone.add(piece.id);
+          if (one.type === "audio") gone.add(piece.id);
         }
         if (gone.size) { mutate((data) => { data.objects = removeObjects(data.objects, gone); }); selectObject(null); return; }
-        frameActionRef.current("clear-keyframe", selectionLayerIds(frames), frames.from, frames.to);
+        frameActionRef.current("empty-keyframe", selectionLayerIds(frames), frames.from, frames.to);
         return;
       }
       if (symbolDeleteRef.current?.()) { event.preventDefault(); event.stopImmediatePropagation(); return; }
@@ -8409,7 +8452,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       else setSymbolView((state) => (state ? { ...state, playing: !state.playing } : state));
       return;
     }
-    setFrameSelection(null); // playback moves the playhead: the frame selection ends
+    if (!loopPlayback) setFrameSelection(null); // playback moves the playhead: the frame selection ends (Loop plays those frames)
     if (!isPlaying && atLastFrame) setPlayhead(0);
     setPlaying(!isPlaying);
   };
@@ -8578,18 +8621,19 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     selectObject(layer.id);
   };
 
-  const uploadVoice = async (file: File) => {
+  /** `at`: the second the sound starts on (the playhead by default). */
+  const uploadVoice = async (file: File, at?: number) => {
     if (!project) return;
     try {
       const [asset, audioDuration] = await Promise.all([api.uploadAsset(project.id, "audio", file), readAudioDuration(file)]);
       const clipDuration = audioDuration > 0 ? audioDuration : duration;
-      const audioStart = Math.max(0, playhead);
+      const audioStart = Math.max(0, at ?? playhead);
       const layer: EditorObject = {
         id: `audio-${Date.now()}`, type: "audio", name: file.name, x: 0, y: 0, scale: 1,
         assetKind: "audio", assetUrl: asset.url, startTime: audioStart, actionDurationMs: clipDuration * 1000,
         volume: 1, mimeType: String(asset.metadata?.mimeType || file.type),
       };
-      mutate((data) => placeInLayer(data, layer, selectedIdsRef.current[0], playheadRef.current));
+      mutate((data) => placeInLayer(data, layer, selectedIdsRef.current[0], at ?? playheadRef.current));
       setDuration((current) => Math.max(current, audioStart + clipDuration));
       selectObject(layer.id);
     } catch (error) { showNotice(error instanceof Error ? error.message : "Audio upload failed", "error"); }
@@ -9075,6 +9119,31 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     changeSelection(added.map((object) => object.id));
     setActiveTool("select");
   };
+  /** Sound files dropped from the computer: each on the scene from `seconds`. Returns the files that are not sounds. */
+  const dropSounds = (files: File[], seconds: number) => {
+    const sounds = files.map(asSound).filter((file): file is File => Boolean(file));
+    if (sounds.length) {
+      if (symbolView) showNotice("Sounds go on the scene: step out of the pose first (Esc).");
+      else void (async () => { for (const file of sounds) await uploadVoice(file, seconds); })();
+    }
+    return files.filter((file) => !asSound(file));
+  };
+  // Fit to canvas (the Control bar): the one picture picked fills the canvas, centred. Off for a picture that is locked, grouped or
+  // moves by keyframes, which would put it back.
+  const fitPicture = (() => {
+    if (!project || symbolView || selectedObjectIds.length !== 1) return undefined;
+    const item = draft?.objects.find((object) => object.id === selectedObjectIds[0]);
+    if (!item || item.type !== "prop" || item.assetKind !== "image" || !item.sourceWidth) return undefined;
+    const width = item.sourceWidth, height = Number((item as { sourceHeight?: number }).sourceHeight || width);
+    const why = item.locked ? "the picture is locked" : item.group ? "the picture is in a group" : item.keyframes?.length ? "the picture moves by keyframes" : "";
+    return {
+      why,
+      run: () => mutate((data) => {
+        const target = data.objects.find((object) => object.id === item.id);
+        if (target) Object.assign(target, { x: project.width / 2, y: project.height / 2, scale: Math.max(project.width / width, project.height / height), rotation: 0, stretchX: 1, stretchY: 1 });
+      }),
+    };
+  })();
   const comingSoon = (name: string) => showNotice(`${name} is coming soon`);
 
   const fileActions = { save, open: openProjectFile, importFile: () => importInputRef.current?.click(), externalLibrary: () => comingSoon("Open External Library"), exportVideo, newFile, close: () => { if (project) void closeProjectTab(project.id); } };
@@ -9218,6 +9287,29 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const alone = objects.every((item) => member(item) ? !item.hidden : item.hidden);
     mutate((data) => data.objects.forEach((item) => { item.hidden = alone ? false : !member(item); }));
   };
+  // ⌘2 / ⌘3 on the selected objects. One alone on its layer shows the padlock / eye there; drawings sharing a layer are flagged one by
+  // one, so the rest of the layer stays. What is locked or hidden is let go. ⌥: everything on this level back, and selected.
+  lockHideRef.current = (flag, all) => {
+    if (symbolView) {
+      const ids = all ? [] : pickedLayerIds();
+      if (!all && !ids.length) { showNotice("Click a part first"); return; }
+      setLayerEdit((current) => ({ ...current, [flag]: all ? [] : [...new Set([...(current[flag] || []), ...ids])] }));
+      return;
+    }
+    const picked = new Set(selectedIdsRef.current);
+    if (all) {
+      const freed = (draft?.objects || []).filter((item) => item[flag]);
+      if (!freed.length) return;
+      mutate((data) => data.objects.forEach((item) => { item[flag] = false; }));
+      // They come back selected (Illustrator), those on screen: not one still hidden or locked, nor one not playing at this frame.
+      const other = flag === "locked" ? "hidden" : "locked";
+      changeSelection(freed.filter((item) => !item[other] && item.type !== "audio" && inLayerSpan(item, playheadRef.current)).map((item) => item.id));
+      return;
+    }
+    if (!picked.size) { showNotice("Select a character or object first"); return; }
+    mutate((data) => data.objects.forEach((item) => { if (picked.has(item.id)) item[flag] = true; }));
+    changeSelection([]);
+  };
   // Renaming on the timeline: a group's name, a merged layer's own name ("" = its objects' names
   // again), or the name of a layer's one object (an older layer name on it goes).
   const renameRow = (key: string, name: string) => {
@@ -9267,16 +9359,30 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // The floating Sound and Lip Sync windows: the sound / character each is open for. An open window follows the selection.
   const [lipSyncFor, setLipSyncFor] = useState<string | null>(null);
   const [soundFor, setSoundFor] = useState<string | null>(null);
+  /** Lip Sync inside a pose: the scene time its playhead is at, and what moves that playhead. */
+  const [poseTime, setPoseTime] = useState<number | null>(null);
+  const poseSeekRef = useRef<((seconds: number) => void) | null>(null);
+  /** The header's Lip Sync on a symbol with several characters: who speaks. */
+  const [lipPick, setLipPick] = useState<ReturnType<typeof charactersInside> | null>(null);
+  useEffect(() => { setLipPick(null); }, [selectedObjectIds, symbolPath, scene?.id]);
+  useEffect(() => {
+    if (!lipPick) return;
+    const away = (event: PointerEvent) => { if (!(event.target as Element).closest?.(".cb-lip-pick, .cb-lip-open")) setLipPick(null); };
+    window.addEventListener("pointerdown", away, true);
+    return () => window.removeEventListener("pointerdown", away, true);
+  }, [lipPick]);
+  useEscClose(Boolean(lipPick), () => setLipPick(null));
   useEffect(() => {
     if (selected?.type === "audio") setSoundFor((open) => open && selected.id);
     if (selected?.type === "character") setLipSyncFor((open) => open && selected.id);
   }, [selected?.id, selected?.type]);
-  const patchObject = (id: string, patch: Partial<EditorObject>) => mutate((data) => {
-    const item = data.objects.find((object) => object.id === id);
+  // (Inside a symbol the scene's sounds are at hand too: they are changed on the scene.)
+  const patchObject = (id: string, patch: Partial<EditorObject>) => mutate((data, scene) => {
+    const item = data.objects.find((object) => object.id === id) || scene.objects.find((object) => object.id === id && object.type === "audio");
     if (item) Object.assign(item, patch);
   });
-  const patchObjects = (patches: Record<string, Partial<EditorObject>>) => mutate((data) => {
-    for (const item of data.objects) if (patches[item.id]) Object.assign(item, patches[item.id]);
+  const patchObjects = (patches: Record<string, Partial<EditorObject>>) => mutate((data, scene) => {
+    for (const item of data.objects === scene.objects ? data.objects : [...data.objects, ...scene.objects.filter((object) => object.type === "audio")]) if (patches[item.id]) Object.assign(item, patches[item.id]);
   });
   const moveMouthKey = (rowId: string, fromMs: number, toMs: number) => {
     mutate((data) => {
@@ -9434,7 +9540,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       }
       if (clears.length) mutate((data) => { for (const item of data.objects) if (clears.includes(item.id)) delete item.shapeTween; });
     }
-    const onLayers = action === "insert-frame" || action === "remove-frames" || action === "keyframe" || action === "blank" || action === "clear-keyframe";
+    const onLayers = action === "insert-frame" || action === "remove-frames" || action === "keyframe" || action === "blank" || action === "clear-keyframe" || action === "empty-keyframe";
     const layerKeys = new Set<string>(), leftover: string[] = [];
     if (onLayers && draft) {
       const scene = toScene(draft, duration);
@@ -9470,6 +9576,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             : action === "remove-frames" ? removeOnLayer(layer, from, to)
               : action === "keyframe" ? keyframeOn(layer, from, newId)
                 : action === "blank" ? blankOnLayer(layer, from, newId)
+                : action === "empty-keyframe" ? emptyOnLayer(layer, from, to, newId)
                   : clearOnLayer(layer, from, to));
         }
         return { scene, results };
@@ -9494,12 +9601,12 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         }
         if (action === "keyframe" || action === "insert-frame") { setPlaying(false); setPlayhead(from / fps); }
         // The new blank keyframe is picked: a character or object from the library goes in it, a drawing too (Animate).
-        const blanks = action === "blank" ? ids.filter((id) => id.startsWith("blank-") && after.has(id)) : [];
+        const blanks = action === "blank" || action === "empty-keyframe" ? ids.filter((id) => id.startsWith("blank-") && after.has(id)) : [];
         if (blanks.length) {
           const layerIds = [...layerKeys];
           setPlaying(false);
           setPlayhead(from / fps);
-          window.setTimeout(() => { changeSelection(blanks); frameSelectionFromCanvasRef.current = false; setFrameSelection({ layerId: layerIds[0], ...(layerIds.length > 1 ? { layerIds } : {}), from, to: from }); }, 0);
+          window.setTimeout(() => { changeSelection(blanks); frameSelectionFromCanvasRef.current = false; setFrameSelection({ layerId: layerIds[0], ...(layerIds.length > 1 ? { layerIds } : {}), from, to: action === "blank" ? from : to }); }, 0);
         }
       } else if (!leftover.length) {
         const why = trial.results.find((result): result is { done: false; why: string } => !result.done)?.why;
@@ -9525,21 +9632,56 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     return <div className="cb-loading"><div className="cb-logo-mark">CB</div><strong>Loading CB Studio</strong><span>{loadError}</span></div>;
   }
 
-  const soundWindow = soundFor ? draft.objects.find((item) => item.id === soundFor && item.type === "audio") : null;
+  const ownSound = soundFor ? draft.objects.find((item) => item.id === soundFor && item.type === "audio") : null;
+  // (Inside a symbol: a sound of the main scene, by its row under the ruler.)
+  const soundWindow = ownSound || (soundFor && sceneSounds.some((item) => item.id === soundFor) && whole?.objects.find((item) => item.id === soundFor)) || null;
   // Lip sync shows on the scene, not inside a pose: its window waits until the pose is left.
-  const lipWindow = lipSyncFor && !symbolView ? draft.objects.find((item) => item.id === lipSyncFor && item.type === "character") : null;
+  // (The native pose editor is the exception: there it is for the character whose pose is open, and its playhead is the pose's.)
+  const lipInPose = symbolView && nativePoseOpen && !rigShowing ? symbolView.objectId : null;
+  const lipWindow = lipSyncFor && (!symbolView || lipInPose === lipSyncFor) ? draft.objects.find((item) => item.id === lipSyncFor && item.type === "character") : null;
   const lipCharacters = draft.objects.filter((item) => item.type === "character" && !item.hidden);
+  /** Characters inside the symbols that show here. */
+  const lipInside = charactersInside(whole?.library, draft.objects);
+  /** Opens the symbol a character is in, and Lip Sync for it: its mouths go on the symbol's own timeline. */
+  const openLipInside = ({ character, way }: (typeof lipInside)[number]) => {
+    setLipPick(null);
+    const locked = way.map((item) => sceneSymbolOf(whole?.library, item.sceneSymbol)).find((def) => def?.locked);
+    if (locked) { showNotice(`“${locked.name}” is locked — Unlock it in the Library menu (⌘⌥2) to edit it.`); return; }
+    const inside = way.reduce<{ steps: SymbolStep[]; at: number }>(({ steps, at }, item) => {
+      const def = sceneSymbolOf(whole?.library, item.sceneSymbol)!;
+      return { steps: [...steps, { id: def.id, playhead: at, from: item.id }], at: symbolSeconds(item, def, at) };
+    }, { steps: [], at: playhead });
+    const start = Math.max(0, Number(character.startTime || 0)), shows = inside.at >= start - 1e-3 && (!character.actionDurationMs || inside.at < start + character.actionDurationMs / 1000 - 1e-3);
+    setPlaying(false);
+    selectEditorObject(null);
+    enteredObjectGroupRef.current = null;
+    setEnteredObjectGroup(null);
+    frameSelectionFromCanvasRef.current = false;
+    setFrameSelection(null);
+    setSymbolPath((path) => [...path, ...inside.steps]);
+    setPlayhead(shows ? inside.at : start);
+    window.setTimeout(() => { selectFromCanvas(character.id); setLipSyncFor(character.id); }, 0);
+    showNotice(`Inside “${sceneSymbolOf(whole?.library, inside.steps[inside.steps.length - 1].id)!.name}”, with the scene's sound. Esc or double-click the empty canvas to leave it.`);
+  };
   /** The header's Lip Sync button: for the picked character, else the scene's only one. */
   const openLipSync = () => {
+    if (lipInPose) { setLipSyncFor(lipInPose); return; }
     const picked = lipCharacters.filter((item) => selectedObjectIds.includes(item.id));
-    const one = picked.length === 1 ? picked[0] : lipCharacters.length === 1 ? lipCharacters[0] : null;
+    // A symbol picked, or only symbols here: who is inside.
+    const symbols = draft.objects.filter((item) => selectedObjectIds.includes(item.id) && isSymbolObject(item)), there = symbols.length ? lipInside.filter(({ way }) => symbols.includes(way[0])) : lipInside;
+    if (!picked.length && there.length && (symbols.length || !lipCharacters.length)) {
+      if (there.length === 1) openLipInside(there[0]); else setLipPick((open) => (open ? null : there));
+      return;
+    }
+    const one = picked.length === 1 ? picked[0] : lipCharacters.length === 1 && !symbols.length ? lipCharacters[0] : null;
     if (!one) { showNotice("Click the character you want to lip sync, then click Lip Sync."); return; }
     if (selectedObjectId !== one.id) selectObject(one.id);
     setLipSyncFor(one.id);
   };
   // The sounds a character's open pose shows and plays (components/PoseSound).
   const poseCharacter = symbolView ? draft.objects.find((item) => item.id === symbolView.objectId) : null;
-  const poseSound = poseCharacter ? { sounds: audioLayers, duration, character: poseCharacter, playhead, open: setSoundFor } : null;
+  const poseSound = poseCharacter ? { sounds: heardSounds, duration, character: poseCharacter, playhead, open: setSoundFor,
+    ...(lipInPose ? { lip: { open: () => setLipSyncFor(lipInPose), move: (from: number, to: number) => moveMouthKey(lipInPose, from, to), seek: poseSeekRef, onTime: lipWindow ? setPoseTime : undefined } } : {}) } : null;
 
   return (
     <PoseSoundContext.Provider value={poseSound}>
@@ -9558,9 +9700,13 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         <button type="button" className="cb-global-home cb-editor-home-button" onClick={() => router.push("/dashboard")} aria-label="Home" title="Home">
           <img src="/opening-screen/home-button.svg" alt="" />
         </button>
-        {!symbolView && !rigShowing && lipCharacters.length > 0 && (
+        {(!symbolView || lipInPose) && !rigShowing && lipCharacters.length + lipInside.length > 0 && (
           <button type="button" className="cb-lip-open" onClick={openLipSync} title="Match the mouth drawings to sounds and place them on the timeline">Lip Sync</button>
         )}
+        {lipPick && <div className="cb-lip-pick" role="menu" aria-label="Who speaks?">
+          <small>Who speaks?</small>
+          {lipPick.map((one) => <button type="button" role="menuitem" key={[...one.way, one.character].map((item) => item.id).join("/")} onClick={() => openLipInside(one)}>{one.character.name}<em>{one.way.map((item) => item.name).join(" › ")}</em></button>)}
+        </div>}
         <div className="cb-opening-logo"><img src="/opening-screen/cb-studio-logo.svg" alt="Character Bazaar Studio" /></div>
         <div className="cb-top-actions">
           <HeaderUserIcon />
@@ -9884,7 +10030,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                 weight={activeTool === "brush" ? brushWeight : drawStyle.strokeWidth} onWeight={(value) => (activeTool === "brush" ? applyBrushWeight(value) : applyDrawStroke({ strokeWidth: value }))}
                 profile={drawProfile} onProfile={(profile) => applyDrawStroke({ profile })}
                 brushes={brushPrefs.list} brush={brushPrefs.selected} brushTip={brushPrefs.tip} onBrush={(id) => applyBrush({ select: id })} />}
-              {!drawToolActive && controlBar && <ControlBar {...controlBar} />}
+              {!drawToolActive && controlBar && <ControlBar {...controlBar} fit={fitPicture} />}
             </div>
             {/* New / Open / Save / Export live in the tool rail's File group; only the export status stays here. */}
             <div className="cb-editor-project-actions">
@@ -9932,7 +10078,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               // Pictures from the computer. (A pose open in its own editor takes them itself.)
               if (filesOver(event)) {
                 event.preventDefault();
-                const files = Array.from(event.dataTransfer.files);
+                const files = dropSounds(Array.from(event.dataTransfer.files), playheadRef.current);
                 const at = stageViewRef.current?.toWorld?.(event.clientX, event.clientY) || { x: project.width / 2, y: project.height / 2 };
                 if (!files.length) return;
                 if (!symbolView) void dropPictures(files, at);
@@ -10017,6 +10163,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               </div>
             )}
             <StageCanvas
+              multiRange={symbolView ? null : multiRange}
               data={erasing || stageData || draft}
               width={project.width}
               height={project.height}
@@ -10297,6 +10444,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             scenes={project.scenes}
             activeId={scene.id}
             layers={insideCharacterKey ? rows.filter((row) => row.id === insideCharacterKey) : rows}
+            soundRows={sceneSoundRows}
             selectedObjectId={selected ? rowKeyOf(selected, enteredObjectGroup) : null}
             onEnterGroup={enterGroupRow}
             onSelectLayers={selectRows}
@@ -10329,6 +10477,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             onSelectFrames={selectFrames}
             onFrameAction={rowFrameAction}
             onMoveKeyframe={moveRowKeyframe}
+            onDropFiles={(files, frame) => { if (dropSounds(files, frame / TIMELINE_FPS).length) showNotice("Drop pictures on the canvas; the timeline takes sounds."); }}
             onOpenSound={setSoundFor}
             onSetTweenEase={setRowTweenEase}
             onAddLayer={addLayer}
@@ -10423,28 +10572,30 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         key={soundWindow.id}
         sound={soundWindow}
         fps={TIMELINE_FPS}
-        duration={duration}
-        playhead={symbolView ? -1 : playhead} // inside a pose the playhead is the pose's: nothing to split at
+        duration={ownSound ? duration : wholeSeconds}
+        playhead={symbolView || !ownSound ? -1 : playhead} // inside a pose the playhead is the pose's: nothing to split at
         onPatch={(patch) => patchObject(soundWindow.id, patch)}
         onSplit={() => splitAudioAt(soundWindow.id, Math.round(playhead * TIMELINE_FPS))}
-        onDelete={() => deleteLayer(soundWindow.id)}
+        onDelete={() => { if (ownSound) deleteLayer(soundWindow.id); else mutate((_, all) => { all.objects = all.objects.filter((item) => item.id !== soundWindow.id); }); }}
         onClose={() => setSoundFor(null)}
       />
     )}
     {lipWindow && (
       <LipSyncPanel
         key={lipWindow.id}
+        onApplied={() => showNotice("Auto lip sync Applied successfully")}
         character={lipWindow}
         fps={TIMELINE_FPS}
-        playhead={playhead}
+        playhead={lipInPose ? poseTime ?? playhead : playhead}
+        inPose={Boolean(lipInPose)}
         duration={duration}
-        sounds={audioLayers}
+        sounds={heardSounds}
         characters={lipCharacters.filter((item, i) => lipCharacters.findIndex((other) => layerKeyOf(other) === layerKeyOf(item) && (other.characterId || other.id) === (item.characterId || item.id)) === i)}
         rowOf={(id) => { const item = draft.objects.find((one) => one.id === id); return item ? layerMembers(draft.objects, layerKeyOf(item)).filter((one) => one.type === "character" && (one.id === id || one.characterId === item.characterId)) : []; }}
         onScript={(id, audioScript) => patchObject(id, { audioScript })}
         onPatchMany={patchObjects}
         onPatch={(patch) => patchObject(lipWindow.id, patch)}
-        onSeek={(seconds) => { setPlaying(false); setPlayhead(Math.max(0, Math.min(duration, seconds))); }}
+        onSeek={(seconds) => { if (lipInPose) { poseSeekRef.current?.(seconds); return; } setPlaying(false); setPlayhead(Math.max(0, Math.min(duration, seconds))); }}
         onClose={() => setLipSyncFor(null)}
       />
     )}

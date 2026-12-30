@@ -10,8 +10,10 @@
 import type { CharacterKeyframe, EditorData, EditorObject, LibrarySymbol, ProjectLibrary } from "@/types";
 import { sceneFps } from "./frameRate";
 import { resolveGroupPose, sortGroupKeyframes } from "./groupMotion";
+import { framesOverlap, layerKeyOf } from "./layerRows";
 import { keyLook, keysOpacity, objectLook, resolveCharacterTransformAtTime, sortKeyframes, type CharacterTransform } from "./keyframes";
 import { shiftObjectTimes } from "./layerSplit";
+import type { SceneSound } from "./audio/sound";
 import type { MouthKey } from "./lipsync/mouth";
 
 export const isSceneSymbol = (def: LibrarySymbol | null | undefined): def is LibrarySymbol & { objects: EditorObject[] } => Array.isArray(def?.objects);
@@ -59,6 +61,65 @@ export function symbolSeconds(o: EditorObject, def: LibrarySymbol, seconds: numb
   const frames = symbolFrames(def);
   const gone = Math.max(0, Math.floor((seconds - Math.max(0, Number(o.startTime || 0)) + Math.max(0, Number(o.sourceOffsetMs || 0)) / 1000) * sceneFps + 1e-3));
   return (o.loopMode === "once" ? Math.min(gone, frames - 1) : gone % frames) / sceneFps;
+}
+
+/** One symbol entered: `from` the instance it was opened on (null: from the Library), `playhead` the time outside it then. */
+export type SymbolStep = { id: string; playhead: number; from: string | null };
+/** The instances that lead from `objects` down to symbol `id`: the first way there is. */
+function wayToSymbol(library: ProjectLibrary | undefined, objects: EditorObject[], id: string, depth = 0): EditorObject[] | null {
+  if (depth > 12) return null;
+  for (const o of objects) {
+    const def = sceneSymbolOf(library, o.sceneSymbol);
+    const way = def && (def.id === id ? [] : wayToSymbol(library, def.objects, id, depth + 1));
+    if (way) return [o, ...way];
+  }
+  return null;
+}
+/**
+ * The scene time (seconds) at which the first frame of the symbol that is open stands: the instance's start, less what it skips, and the
+ * turn of a loop it was opened in. Null: the symbol is not on the scene.
+ */
+export function symbolShift(data: EditorData, path: SymbolStep[]): number | null {
+  let objects = data.objects, shift = 0;
+  const add = (o: EditorObject, def: LibrarySymbol & { objects: EditorObject[] }, outside: number | null) => {
+    const start = Math.max(0, Number(o.startTime || 0)) - Math.max(0, Number(o.sourceOffsetMs || 0)) / 1000, frames = symbolFrames(def);
+    const turns = outside === null || o.loopMode === "once" ? 0 : Math.max(0, Math.floor(Math.floor((outside - start) * sceneFps + 1e-3) / frames));
+    shift += start + turns * frames / sceneFps;
+    objects = def.objects;
+  };
+  for (const step of path) {
+    const def = sceneSymbolOf(data.library, step.id), from = step.from && objects.find((o) => o.id === step.from);
+    if (!def) return null;
+    if (from) { add(from, def, step.playhead); continue; }
+    const way = wayToSymbol(data.library, data.objects, step.id);
+    if (!way) return null;
+    shift = 0;
+    for (const o of way) add(o, sceneSymbolOf(data.library, o.sceneSymbol)!, null);
+  }
+  return shift;
+}
+/** The scene's sounds heard while the open symbol shows, `startTime` counted from its first frame (below 0: it began before). */
+export function soundsInside(data: EditorData, path: SymbolStep[], sceneSeconds: number): SceneSound[] {
+  const shift = path.length ? symbolShift(data, path) : null, def = path.length ? sceneSymbolOf(data.library, path[path.length - 1].id) : null;
+  if (shift === null || !def) return [];
+  const until = Math.min(sceneSeconds - shift, symbolFrames(def) / sceneFps), tiny = 0.5 / sceneFps;
+  return data.objects.filter((o) => o.type === "audio" && o.assetUrl).flatMap((o) => {
+    const startTime = Math.max(0, Number(o.startTime || 0)) - shift, end = o.actionDurationMs ? startTime + o.actionDurationMs / 1000 : until;
+    return startTime < until - tiny && end > tiny ? [{ ...o, startTime, outer: { shift, seconds: sceneSeconds, until } }] : [];
+  });
+}
+/** The characters inside the scene symbols among `objects`, each with the instances that lead to it. */
+export function charactersInside(library: ProjectLibrary | undefined, objects: EditorObject[], way: EditorObject[] = []): Array<{ character: EditorObject; way: EditorObject[] }> {
+  if (way.length > 12) return [];
+  return objects.flatMap((o) => {
+    const def = o.hidden ? null : sceneSymbolOf(library, o.sceneSymbol);
+    if (!def) return [];
+    const there = [...way, o];
+    // (The poses that follow one another on a layer are one character.)
+    const own = def.objects.filter((one) => one.type === "character" && !one.hidden);
+    const first = own.filter((one, i) => own.findIndex((other) => layerKeyOf(other) === layerKeyOf(one) && (other.characterId || other.id) === (one.characterId || one.id)) === i);
+    return [...first.map((character) => ({ character, way: there })), ...charactersInside(library, def.objects, there)];
+  });
 }
 
 /** Whether symbol `id` is, or somewhere inside it holds, symbol `other` (a symbol cannot go inside itself). */
@@ -135,6 +196,24 @@ function stillBox(box: { left: number; top: number; width: number; height: numbe
 }
 
 /**
+ * Convert to Symbol of the later keyframes of a layer: the layer whose earlier (or later) content stays, where the instance takes the
+ * frames of what went into it, so the timeline keeps one row, split at the keyframe (Animate). The lowest such layer; none when the
+ * instance's frames are taken there, or when putting it that low would change what covers what.
+ */
+function homeLayer(objects: EditorObject[], members: EditorObject[], ids: ReadonlySet<string>, instance: EditorObject, group: string | undefined) {
+  const top = objects.indexOf(members[members.length - 1]);
+  for (const key of new Set(members.map(layerKeyOf))) {
+    const all = objects.filter((o) => layerKeyOf(o) === key && !ids.has(o.id));
+    const rest = all.filter((o) => o.type !== "empty");
+    if (!rest.length || rest.some((o) => o.type === "audio" || o.locked || o.group !== group || framesOverlap(o, instance))) continue;
+    const from = objects.indexOf(rest[rest.length - 1]);
+    if (objects.slice(from + 1, top).some((o) => !ids.has(o.id) && layerKeyOf(o) !== key && o.type !== "empty" && o.type !== "audio" && framesOverlap(o, instance))) continue;
+    return { key, rest, blanks: all.filter((o) => o.type === "empty" && framesOverlap(o, instance)) };
+  }
+  return null;
+}
+
+/**
  * Convert to Symbol: the objects `ids` go into a new symbol and one instance stands in their place (at the place of the top one, on a
  * layer of its own). `box`: what they cover on the stage, its middle is the registration point; `stamp` makes the ids. Changes `data`;
  * nothing looks different. The movement a single row already had stays on the instance (rowMotion); `seconds`: when `box` was measured.
@@ -167,10 +246,20 @@ export function makeSceneSymbol(data: EditorData, ids: ReadonlySet<string>, name
     ...(outer ? { keyframes: outer.keyframes } : {}),
     ...(within ? { group: within.group, groupName: within.groupName, ...(within.groupMotion ? { groupMotion: within.groupMotion } : {}) } : {}),
   };
-  const top = data.objects.indexOf(members[members.length - 1]);
+  const home = homeLayer(data.objects, members, ids, instance, within?.group);
+  const top = data.objects.indexOf(home ? home.rest[home.rest.length - 1] : members[members.length - 1]);
   const at = data.objects.slice(0, top + 1).filter((o) => !ids.has(o.id)).length;
+  if (home) {
+    const name = home.rest.find((o) => o.layerName)?.layerName;
+    for (const o of home.rest) o.layer = home.key;
+    instance.layer = home.key;
+    if (name) instance.layerName = name;
+  }
+  // (A blank keyframe the instance now covers on that layer goes.)
+  const covered = new Set(home?.blanks);
   data.objects = data.objects.filter((o) => !ids.has(o.id));
   data.objects.splice(at, 0, instance);
+  data.objects = data.objects.filter((o) => !covered.has(o));
   data.library = { ...(data.library || { symbols: [] }), symbols: [...(data.library?.symbols || []), def] };
   return { def, instance };
 }

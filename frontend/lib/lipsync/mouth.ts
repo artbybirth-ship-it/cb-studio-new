@@ -45,7 +45,13 @@ export type MouthChart = Record<string, number>;
  *  `feel`: how much (0 … 100) loudness opens the mouth, and the pitch moves the head and the eyebrows. */
 export type MouthKey = [number, Viseme, number?];
 export type Feel = { mouth: number; head: number; brows: number };
-export type LipSync = { charts: Record<string, MouthChart>; keys: MouthKey[]; own?: OwnSound[]; pitch?: Array<[number, number]>; feel?: Partial<Feel> };
+/** A talking mouth lent by another pose of the same character (lib/native/lend.ts), for a pose whose own lips have too few drawings: shown in
+ *  place of a piece of the head (LipSync `lent`, by that piece's symbol). `item`: what is drawn there, it holds the mouth symbol `mouth`;
+ *  "" when the piece is only left out (lips on top of the one replaced); `m`: where, in that piece's space. */
+export type LentMouth = { item: string; mouth: string; m: [number, number, number, number, number, number] };
+/** A lent mouth's drawing for silence: none, the pose's own lips show. */
+export const OWN_LIPS = -1;
+export type LipSync = { lent?: Record<string, LentMouth>; charts: Record<string, MouthChart>; keys: MouthKey[]; own?: OwnSound[]; pitch?: Array<[number, number]>; feel?: Partial<Feel> };
 export const FEEL: Feel = { mouth: 50, head: 50, brows: 50 };
 
 export const isBuiltIn = (sound: Viseme): sound is BuiltIn => (VISEMES as readonly string[]).includes(sound);
