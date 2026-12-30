@@ -15,7 +15,7 @@ function load(id) {
   const js = ts.transpileModule(fs.readFileSync(file, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }, fileName: file }).outputText;
   const mod = { exports: {} };
   cache.set(id, mod);
-  new Function("module", "exports", "require", js)(mod, mod.exports, (req) => (req.startsWith(".") ? load(path.posix.normalize(path.posix.join(path.posix.dirname(id), req))) : require(req)));
+  new Function("module", "exports", "require", js)(mod, mod.exports, (req) => (req.startsWith(".") ? load(path.posix.normalize(path.posix.join(path.posix.dirname(id), req))) : req.startsWith("@/") ? load(req.slice(2)) : require(req)));
   return mod.exports;
 }
 const doc = load("lib/scene/document");
@@ -136,6 +136,56 @@ function run(data, key, act, duration = 30 / FPS) {
   const { data: out } = run(data, "D", (layer, id) => edit.keyframe(layer, 10, id));
   check("other layer untouched", JSON.stringify(out.objects[0]) === JSON.stringify(other), out.objects[0]);
   check("copy above its original", out.objects.map((o) => o.id).join(",").startsWith("X,D,"), out.objects.map((o) => o.id));
+}
+
+// 13. F7 past a layer's last frame, and in a gap between two objects: a blank keyframe there (Animate), what is before it held up to it.
+{
+  const character = { id: "C", type: "character", name: "C", x: 0, y: 0, startTime: 0, actionDurationMs: 1000 * 10 / FPS, keyframes: [] };
+  const { result, data: out } = run({ background: "#fff", objects: [character] }, "C", (layer, id) => edit.blankKeyframe(layer, 20, id), 60 / FPS);
+  const s = spans(out), blank = out.objects.find((o) => o.type === "empty");
+  check("F7 past the end", result.done && s.C[1] === 19 && blank && s[blank.id][0] === 20 && blank.layer === "C", { result, s });
+  const sound = { id: "S", type: "audio", name: "S", x: 0, y: 0, startTime: 0, actionDurationMs: 1000 * 10 / FPS };
+  const { data: heard } = run({ background: "#fff", objects: [sound] }, "S", (layer, id) => edit.blankKeyframe(layer, 20, id), 60 / FPS);
+  check("F7 after a sound: the sound is not made longer", spans(heard).S[1] === 9, spans(heard));
+}
+// 14. Objects that follow one another on a layer: their pieces, how far each can go, what fits, and Delete leaving a blank keyframe.
+{
+  const rows = load("lib/layerRows");
+  const person = (id, from, to, extra = {}) => ({ id, type: "character", name: id, x: 0, y: 0, startTime: from / FPS, actionDurationMs: (to - from + 1) / FPS * 1000, layer: "L", keyframes: [], ...extra });
+  const blank = { id: "e", type: "empty", name: "", x: 0, y: 0, startTime: 10 / FPS, actionDurationMs: 5 / FPS * 1000, layer: "L" };
+  const list = [person("A", 0, 9), blank, person("B", 15, 24)];
+  const pieces = rows.rowPiecesOf(list);
+  check("three pieces", pieces && pieces.map((p) => `${p.id}${p.frame}+${p.frames}`).join(" ") === "A0+10 e10+5 B15+10", pieces);
+  check("two at once are no pieces", rows.rowPiecesOf([person("A", 0, 9), person("B", 9, 20)]) === null);
+  check("room of the first: the blank keeps a frame", JSON.stringify(rows.pieceRoom(pieces, "A")) === JSON.stringify({ from: 0, end: 14 }), rows.pieceRoom(pieces, "A"));
+  check("a character fits the free frames only", rows.fitsLayer(list, [person("N", 10, 14)]) && !rows.fitsLayer(list, [person("N", 10, 15)]));
+  check("no character on a sound's layer", !rows.fitsLayer([{ ...person("S", 0, 9), type: "audio" }], [person("N", 20, 25)]));
+  const gone = rows.removeObjects(list, new Set(["A"]));
+  check("Delete leaves its frames blank", gone.length === 3 && gone.filter((o) => o.type === "empty").length === 2 && gone.some((o) => o.id === "B" && Math.round(o.startTime * FPS) === 15), gone);
+  check("Delete all takes the layer away", rows.removeObjects(list, new Set(["A", "B"])).length === 0);
+}
+// 15. Convert to Symbol and Break Apart: what was where and when comes back, a turned and sized instance carries everything with it.
+{
+  const sym = load("lib/sceneSymbols");
+  const near = (a, b) => Math.abs(a - b) < 1e-6;
+  const data = { background: "#fff", objects: [drawing("back", 0, 59), drawing("A", 10, 29, { x: 100, y: 200, scale: 2, rotation: 15 }),
+    { id: "C", type: "character", name: "C", x: 300, y: 200, scale: 0.5, rotation: 0, startTime: 20 / FPS, actionDurationMs: 1000, keyframes: [{ id: "k", time: 20 / FPS, x: 300, y: 200, scale: 1, rotation: 0 }], lipSync: { keys: [[700, "Ah"]] } }, drawing("top", 0, 59)] };
+  const before = JSON.parse(JSON.stringify(data.objects));
+  const made = sym.makeSceneSymbol(data, new Set(["A", "C"]), "Group", { left: 100, top: 100, width: 200, height: 200 }, 2, null, "t1");
+  check("one instance in their place", data.objects.map((o) => o.id).join() === "back,symbol-t1,top" && Math.round(made.instance.startTime * FPS) === 10 && Math.round(made.instance.actionDurationMs * FPS / 1000) === 40, data.objects.map((o) => o.id));
+  check("inside, time starts at 0", made.def.objects[0].startTime === 0 && Math.round(made.def.objects[1].startTime * FPS) === 10 && Math.round(made.def.objects[1].keyframes[0].time * FPS) === 10 && Math.round(made.def.objects[1].lipSync.keys[0][0]) === 367, made.def.objects);
+  check("the frame shown inside: loops, or holds its last once", Math.round(sym.symbolSeconds(made.instance, made.def, 55 / FPS) * FPS) === 5 && Math.round(sym.symbolSeconds({ ...made.instance, loopMode: "once" }, made.def, 55 / FPS) * FPS) === 39);
+  check("the scene document carries it unchanged", JSON.stringify(doc.fromScene(doc.toScene(data, 2)).objects) === JSON.stringify(data.objects));
+  const same = JSON.parse(JSON.stringify(data)), inst = same.objects[1];
+  sym.breakApart(same, inst, { x: inst.x, y: inst.y, scale: 1, rotation: 0 }, "b1");
+  const back = same.objects.slice(1, 3);
+  check("broken apart: as it was", back.every((o, i) => ["x", "y", "scale", "rotation", "startTime", "actionDurationMs"].every((k) => near(o[k] || 0, before[i + 1][k] || 0))) && near(back[1].lipSync.keys[0][0], 700), back);
+  const turned = JSON.parse(JSON.stringify(data));
+  sym.breakApart(turned, turned.objects[1], { x: 500, y: 500, scale: 2, rotation: 90 }, "b2");
+  const a = turned.objects[1];
+  check("broken apart after a turn and a zoom", near(a.x, 500) && near(a.y, 300) && near(a.scale, 4) && near(a.rotation, 105), a);
+  const two = { background: "#fff", library: { symbols: [{ id: "x", name: "x", children: [], objects: [{ id: "q", type: "prop", sceneSymbol: "y" }] }, { id: "y", name: "y", children: [], objects: [] }] }, objects: [] };
+  check("a symbol never goes inside itself", sym.holdsSymbol(two.library, "x", "y") && !sym.holdsSymbol(two.library, "y", "x"));
 }
 
 console.log(`${passed} passed, ${failed} failed`);

@@ -1,5 +1,6 @@
 "use client";
 
+import { objectLists } from "@/lib/sceneSymbols";
 import type { ColorReplacement, EditorData, EditorObject } from "@/types";
 import type { Html5CharacterLibraryCharacter } from "@/lib/html5CharacterCatalog";
 import { exportSourceOf } from "@/lib/partVariants";
@@ -63,7 +64,8 @@ export const visibleAt = (object: EditorObject, seconds: number) => {
  */
 export function applyToEditorData(data: EditorData, request: FindRequest, options: { onlyIds?: Set<string>; usesColour?: (object: EditorObject) => boolean; includeBackground?: boolean; charactersOnly?: boolean } = {}): ReplaceCounts {
   const counts = emptyCounts();
-  const objects = (data.objects || []).filter((object) => !options.onlyIds || options.onlyIds.has(object.id));
+  // (What is inside the scene's symbols too, unless only what is on this frame is asked for.)
+  const objects = options.onlyIds ? (data.objects || []).filter((object) => options.onlyIds!.has(object.id)) : objectLists(data).flatMap((list) => list.objects || []);
   if (request.kind === "colour") {
     const find = normalizeHex(request.find), replace = normalizeHex(request.replace);
     if (!find || !replace) return counts;

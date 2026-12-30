@@ -25,7 +25,7 @@
  */
 import type { EditorObject } from "@/types";
 import { keysOf, matrixOf, SCENE_FPS, type SceneDocument, type SceneElement, type SceneLayer, type SceneSpan } from "./document";
-import { resolveCharacterTransformAtTime, sortKeyframes, upsertCharacterKeyframe } from "../keyframes";
+import { resolveCharacterTransformAtTime, sortKeyframes, upsertCharacterKeyframe, withKeyedLook } from "../keyframes";
 
 export type FrameEdit = { done: true } | { done: false; why: string };
 const ok: FrameEdit = { done: true };
@@ -43,9 +43,11 @@ export function spanAt(layer: SceneLayer, f: number): SceneSpan | undefined {
 const shiftKeys = (span: SceneSpan, after: number, by: number) => {
   for (const element of span.elements) if (element.keys.length) element.keys = element.keys.map((key) => (key.f > after ? { ...key, f: Math.max(0, key.f + by) } : key));
 };
-const holdsCharacter = (span: SceneSpan | undefined) => Boolean(span?.elements.some((element) => element.k === "character"));
+/** Characters, and scene symbols (lib/sceneSymbols): they have a timeline of their own that plays on, and move by motion keys. */
+const playsOn = (element: SceneElement) => element.k === "character" || element.k === "symbol";
+const holdsCharacter = (span: SceneSpan | undefined) => Boolean(span?.elements.some(playsOn));
 /** An element that moves by motion keys: a character, or a picture / drawing / text joined by a classic tween (its keys are its keyframes). */
-const movesByKeys = (element: SceneElement) => element.k === "character" || element.keys.length > 0;
+const movesByKeys = (element: SceneElement) => playsOn(element) || element.keys.length > 0;
 const holdsMover = (span: SceneSpan | undefined) => Boolean(span?.elements.some(movesByKeys));
 /** Whether a layer's keyframe actions are this module's (no character on it) or the editor's motion keys. */
 export const isContentLayer = (layer: SceneLayer) => !layer.spans.some(holdsCharacter);
@@ -58,7 +60,7 @@ function copyOf(element: SceneElement, id: string): SceneElement {
 }
 // ---------------------------------------------------------------- characters (C4a)
 
-const isCharacter = (element: SceneElement) => element.k === "character";
+const isCharacter = playsOn;
 /** An element given a new saved object: what the timeline holds of it follows (fromScene then writes nothing over it). */
 function withSource(element: SceneElement, source: EditorObject): SceneElement {
   return { ...element, id: source.id, name: source.name, source, m: matrixOf(source), keys: keysOf(source), alpha: Number(source.opacity ?? 1),
@@ -85,6 +87,8 @@ function addMotionKey(element: SceneElement, f: number): SceneElement {
   const next = keyframes.find((key) => key.time > time + 1e-6);
   const tween = previous && next && previous.tween !== false ? (previous.tween ? { ...previous.tween } : { easeIn: 0, easeOut: 0 }) : false;
   source.keyframes = upsertCharacterKeyframe({ ...source, keyframes }, time, resolveCharacterTransformAtTime(source, time), "manual", tween);
+  // A symbol's keyframes hold its size and turn too (Animate): a zoom set on one stays there.
+  if (element.k === "symbol") source.keyframes = withKeyedLook(source);
   return withSource(element, source);
 }
 /** The part of a character before frame `f`: its motion keys before it. */
@@ -251,10 +255,18 @@ export function keyframe(layer: SceneLayer, from: number, newId: IdMaker): Frame
   return no("This layer has no frames.");
 }
 
-/** F7 on a layer without characters: a blank keyframe from `from` to the end of the keyframe there. */
+/** F7: a blank keyframe from `from` to the end of the keyframe there. Past the layer's end (Animate): the last keyframe is held up to
+ *  it (a sound just ends where it ends) and the blank keyframe is one frame long; in a gap it runs to the next keyframe. */
 export function blankKeyframe(layer: SceneLayer, from: number, newId: IdMaker): FrameEdit {
   const at = spanAt(layer, from);
-  if (!at) return no("These frames are already empty.");
+  if (!at) {
+    const spans = sorted(layer), last = spans.filter((span) => end(span) <= from).pop(), next = spans.find((span) => span.i > from);
+    if (!last) return no("These frames are already empty.");
+    if (last.elements.every((element) => element.k === "empty")) return no("These frames are already empty.");
+    if (!next && !last.elements.some((element) => element.k === "audio")) { last.d = from - last.i; last.open = false; }
+    layer.spans.push({ i: from, d: next ? next.i - from : 1, open: false, elements: [blankElement(newId(), last.elements[0])] });
+    return ok;
+  }
   if (at.elements.every((element) => element.k === "empty")) return no("These frames are already empty.");
   if (at.i === from) return no(at.i === sorted(layer)[0]?.i ? "A blank keyframe here would empty the whole layer — remove the layer instead." : "There is already a keyframe on this frame — pick a frame after it.");
   if (isKeyAt(at, from)) return no("There is already a keyframe on this frame — pick a frame after it.");

@@ -12,7 +12,8 @@
  * only its Animate player can draw, a picture still loading).
  */
 import type { EditorData, EditorObject } from "@/types";
-import { toScene } from "./document";
+import { allElements, symbolDocument, toScene } from "./document";
+import { isSceneSymbol } from "../sceneSymbols";
 import { loadCharacter, type PreparedScene } from "./render";
 import { fontCss } from "../fonts";
 import { partKeysUsed, type CoverageSource } from "../native/character";
@@ -65,7 +66,9 @@ export class LiveScene {
     };
     picture(doc.backgroundImage);
     const present = new Set<string>();
-    for (const layer of doc.layers) for (const span of layer.spans) for (const element of span.elements) {
+    // The Library's scene symbols too, on the scene or not: its pictures of them, and leaving one, find them ready.
+    const inLibrary = (data.library?.symbols || []).filter(isSceneSymbol).flatMap((def) => symbolDocument(data.library, def.id)?.layers.flatMap((layer) => layer.spans.flatMap((span) => span.elements)) || []);
+    for (const element of [...allElements(doc), ...inLibrary]) {
       const o = element.source;
       present.add(element.id);
       if (element.k === "bitmap") picture(o.assetUrl);
@@ -128,7 +131,7 @@ export class LiveScene {
 
   private recount() {
     const prepared = this.prepared, drawn = new Set<string>();
-    for (const layer of prepared.doc.layers) for (const span of layer.spans) for (const element of span.elements) {
+    for (const element of allElements(prepared.doc)) {
       if (element.k === "character") { if (prepared.characters.has(element.id)) drawn.add(element.id); }
       else if (element.k === "bitmap") { const url = element.source.assetUrl; if (url && prepared.images.get(url)) drawn.add(element.id); }
       else if (element.k !== "audio" && element.k !== "empty") drawn.add(element.id);

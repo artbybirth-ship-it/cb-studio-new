@@ -14,10 +14,13 @@
  * Not drawn (reported by prepareScene as notDrawn, never silently wrong): characters with no Animate file the engine can read (no
  * .fla, or a removed package) and old pose-view edits that do not convert.
  */
-import type { EditorObject } from "@/types";
-import { elementsAt, composeMatrix, transformOf, type SceneDocument, type SceneElement, type SceneSpan, type Transform } from "./document";
+import type { EditorObject, ProjectLibrary } from "@/types";
+import { allElements, elementsAt, composeMatrix, symbolDocument, transformOf, type SceneDocument, type SceneElement, type SceneSpan, type Transform } from "./document";
 import { resolveObjectTransformAtTime } from "../groupMotion";
+import { inLayerSpan } from "../layerRows";
+import { sceneSymbolOf, symbolSeconds } from "../sceneSymbols";
 import { easeProgress } from "../keyframes";
+import { sceneFps } from "../frameRate";
 import { resolvePartOverridesAtTime, resolveSourceSeekMs } from "../partKeyframes";
 import { drawingShapes, MITER_LIMIT } from "../drawStroke";
 import { pathsBounds } from "../drawing";
@@ -65,7 +68,7 @@ const loadImage = (url: string) => new Promise<HTMLImageElement | null>((done) =
 /** Loads what the scene's elements need: pictures, fonts and the native drawing of each character. */
 export async function prepareScene(doc: SceneDocument): Promise<PreparedScene> {
   const prepared: PreparedScene = { doc, images: new Map(), characters: new Map(), notDrawn: new Map(), textBoxes: new Map() };
-  const all = doc.layers.flatMap((layer) => layer.spans.flatMap((span) => span.elements));
+  const all = allElements(doc);
   const jobs: Promise<unknown>[] = [];
   const picture = (url: string | null | undefined) => {
     if (!url || prepared.images.has(url)) return;
@@ -410,10 +413,11 @@ function shownElements(prepared: PreparedScene, options: Pick<DrawOptions, "seco
   return shown;
 }
 
-let veil: HTMLCanvasElement | null = null;
-/** A clear canvas of the same size, for one see-through object at a time (restore it when done). */
+const veils: HTMLCanvasElement[] = [];
+/** A clear canvas of the same size, for one see-through object at a time (restore it when done); inside a see-through symbol its own. */
 function veilFor(ctx: Ctx) {
-  veil ??= document.createElement("canvas");
+  const free = veils.indexOf(ctx.canvas) + 1;
+  const veil = (veils[free] ??= document.createElement("canvas"));
   if (veil.width !== ctx.canvas.width || veil.height !== ctx.canvas.height) { veil.width = ctx.canvas.width; veil.height = ctx.canvas.height; }
   const layer = veil.getContext("2d")!;
   layer.setTransform(1, 0, 0, 1, 0, 0);
@@ -422,7 +426,18 @@ function veilFor(ctx: Ctx) {
   return layer;
 }
 
-function drawElement(ctx: Ctx, prepared: PreparedScene, element: SceneElement, base: DOMMatrix, seconds: number, stage: { width: number; height: number }, away: boolean, patch?: LivePatch, sprites?: GestureSprites) {
+/** A scene symbol's objects (lib/sceneSymbols), at the symbol's own frame, in the instance's place: its registration point on the instance's. */
+function drawSymbol(ctx: Ctx, prepared: PreparedScene, element: SceneElement, base: DOMMatrix, seconds: number, stage: { width: number; height: number }, away: boolean, patch: LivePatch | undefined, sprites: GestureSprites | undefined, hideHidden: boolean, within: readonly string[]) {
+  const id = element.source.sceneSymbol!, { library } = prepared.doc;
+  const def = sceneSymbolOf(library, id), doc = symbolDocument(library, id);
+  if (!def || !doc || within.includes(id)) return;
+  const at = symbolSeconds(element.source, def, seconds), inside = { ...prepared, doc };
+  const place = base.multiply(new DOMMatrix(matrixAt(element.source, seconds, patch))).translate(-Number(def.x || 0), -Number(def.y || 0));
+  for (const one of shownElements(inside, { seconds: at, shows: (item) => inLayerSpan(item.source, at), hideHidden }))
+    drawElement(ctx, inside, one, place, at, stage, away, undefined, sprites, hideHidden, [...within, id]);
+}
+
+function drawElement(ctx: Ctx, prepared: PreparedScene, element: SceneElement, base: DOMMatrix, seconds: number, stage: { width: number; height: number }, away: boolean, patch?: LivePatch, sprites?: GestureSprites, hideHidden = false, within: readonly string[] = []) {
   ctx.save();
   if (element.k === "character") {
     const entry = prepared.characters.get(element.id);
@@ -437,15 +452,65 @@ function drawElement(ctx: Ctx, prepared: PreparedScene, element: SceneElement, b
       else if (element.k === "drawing") drawDrawing(to, prepared, element, base, seconds, patch);
       else if (element.k === "text") drawText(to, element, base, seconds, patch);
       else if (element.k === "prop") drawProp(to, element, base, seconds, patch);
+      else if (element.k === "symbol") drawSymbol(to, prepared, element, base, seconds, stage, away && to === ctx, patch, sprites, hideHidden, within);
     };
     // See-through: drawn whole first, then laid on at once, so a fill does not show through its own line (Illustrator).
     const whole = alpha < 1 && element.k !== "bitmap" ? veilFor(ctx) : null;
     if (whole) paint(whole);
     ctx.globalAlpha = alpha;
-    if (away) { ctx.globalAlpha *= FADE_ALPHA; ctx.filter = FADE_FILTER; }
+    // (A symbol's objects are faded one by one, unless it was drawn whole.)
+    if (away && (whole || element.k !== "symbol")) { ctx.globalAlpha *= FADE_ALPHA; ctx.filter = FADE_FILTER; }
     if (whole) { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(whole.canvas, 0, 0); whole.restore(); } else paint(ctx);
   }
   ctx.restore();
+}
+
+/** Draws one element of the scene in its place (a small picture of a layer: project thumbnails, lib/stageSnapshot). */
+export function drawOne(ctx: Ctx, prepared: PreparedScene, id: string, stage: { width: number; height: number }, seconds: number, base: DOMMatrix) {
+  const element = prepared.doc.layers.flatMap((layer) => layer.spans.flatMap((span) => span.elements)).find((item) => item.id === id);
+  if (element) drawElement(ctx, prepared, element, base, seconds, stage, false);
+}
+
+/** What these elements paint at `seconds`, as a box in stage px (null: nothing), measured on a small picture that reaches a stage beyond every side. */
+export function paintedBox(prepared: PreparedScene, stage: { width: number; height: number }, ids: ReadonlySet<string>, seconds: number): { left: number; top: number; width: number; height: number } | null {
+  const k = Math.min(1, 1500 / (3 * Math.max(stage.width, stage.height)));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(stage.width * 3 * k); canvas.height = Math.ceil(stage.height * 3 * k);
+  const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+  const base = new DOMMatrix([k, 0, 0, k, stage.width * k, stage.height * k]);
+  for (const element of shownElements(prepared, { seconds, shows: (item) => ids.has(item.id) && inLayerSpan(item.source, seconds) })) drawElement(ctx, prepared, element, base, seconds, stage, false);
+  const { data, width, height } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  let x0 = width, y0 = height, x1 = -1, y1 = -1;
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) if (data[(y * width + x) * 4 + 3] > 8) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  return x1 < 0 ? null : { left: x0 / k - stage.width, top: y0 / k - stage.height, width: (x1 - x0 + 1) / k, height: (y1 - y0 + 1) / k };
+}
+
+/** Where a symbol's first painted frame is (worked out once for each change of the symbol). */
+const symbolBoxes = new WeakMap<EditorObject[], { seconds: number; box: NonNullable<ReturnType<typeof paintedBox>> }>();
+/**
+ * A scene symbol's picture for the Library: the first of its frames that paints anything, fitted into the canvas; `frame`: that frame of it
+ * in the same place (the Library's Play). False: nothing to show (yet).
+ */
+export function drawSymbolPicture(canvas: HTMLCanvasElement, prepared: PreparedScene, library: ProjectLibrary, id: string, stage: { width: number; height: number }, frame?: number): boolean {
+  const def = sceneSymbolOf(library, id), doc = symbolDocument(library, id);
+  const ctx = canvas.getContext("2d");
+  if (!def || !doc || !ctx) return false;
+  const inside = { ...prepared, doc }, ids = new Set(def.objects.map((o) => o.id));
+  const known = symbolBoxes.get(def.objects);
+  const starts = known ? [known.seconds] : [...new Set(def.objects.filter((o) => o.type !== "empty").map((o) => Math.max(0, Number(o.startTime || 0))))].sort((a, b) => a - b);
+  for (const first of starts) {
+    const box = known?.box ?? paintedBox(inside, stage, ids, first);
+    if (!box) continue;
+    if (!known) symbolBoxes.set(def.objects, { seconds: first, box });
+    const seconds = frame == null ? first : frame / sceneFps;
+    const k = Math.min(canvas.width / box.width, canvas.height / box.height);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const base = new DOMMatrix([k, 0, 0, k, canvas.width / 2 - (box.left + box.width / 2) * k, canvas.height / 2 - (box.top + box.height / 2) * k]);
+    for (const element of shownElements(inside, { seconds, shows: (item) => inLayerSpan(item.source, seconds) })) drawElement(ctx, inside, element, base, seconds, stage, false);
+    return true;
+  }
+  return false;
 }
 
 /** The box an element is picked by, in its own units about its centre: text, pictures and props (Animate picks these by their box). */
@@ -516,7 +581,7 @@ export function pickAt(prepared: PreparedScene, stage: { width: number; height: 
     ctx.clearRect(0, 0, size, size);
     // Picked by its shape, not by how see-through it is.
     const opaque = { ...element, source: { ...element.source, opacity: 1, characterHue: 0, characterSaturation: 100, characterBrightness: 100 } } as SceneElement;
-    drawElement(ctx, prepared, options.ink ? element : opaque, shifted, seconds, stage, false, patch);
+    drawElement(ctx, prepared, options.ink ? element : opaque, shifted, seconds, stage, false, patch, undefined, options.hideHidden);
     const data = ctx.getImageData(0, 0, size, size).data;
     for (let py = 0; py < size; py++) for (let px = 0; px < size; px++) {
       if ((px - reach) ** 2 + (py - reach) ** 2 > reach * reach) continue;
@@ -541,7 +606,7 @@ export function paintsWithin(prepared: PreparedScene, stage: { width: number; he
   canvas.width = w; canvas.height = h;
   const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
   const shifted = new DOMMatrix().scale(k).translate(-x0, -y0).multiply(base);
-  drawElement(ctx, prepared, { ...element, source: { ...element.source, opacity: 1 } } as SceneElement, shifted, seconds, stage, false, live?.get(id));
+  drawElement(ctx, prepared, { ...element, source: { ...element.source, opacity: 1 } } as SceneElement, shifted, seconds, stage, false, live?.get(id), undefined, options.hideHidden);
   const data = ctx.getImageData(0, 0, w, h).data;
   // Any ink at all: a thin line looked at small is faint.
   for (let i = 3; i < data.length; i += 4) if (data[i] > 0) return true;
@@ -560,7 +625,7 @@ const STILL_WORTH_MS = 1;
 let fontsEpoch = 0;
 const fontSet = (globalThis as unknown as { document?: { fonts?: FontFaceSet } }).document?.fonts ?? (globalThis as unknown as { fonts?: FontFaceSet }).fonts;
 fontSet?.addEventListener?.("loadingdone", () => { fontsEpoch += 1; });
-const isStill = (element: SceneElement) => element.k !== "character" && !element.keys.length && !(element.source.group && element.source.groupMotion) && !element.source.shapeTween;
+const isStill = (element: SceneElement) => element.k !== "character" && element.k !== "symbol" && !element.keys.length && !(element.source.group && element.source.groupMotion) && !element.source.shapeTween;
 const sameKey = (a: unknown[], b: unknown[]) => a.length === b.length && a.every((value, i) => value === b[i]);
 
 export function drawSceneWith(ctx: Ctx, prepared: PreparedScene, stage: { width: number; height: number }, options: DrawOptions) {
@@ -634,8 +699,8 @@ export function drawSceneWith(ctx: Ctx, prepared: PreparedScene, stage: { width:
     }
     const patch = live?.get(element.id);
     // Option/Alt + drag: the original stays drawn where it was, and the copy being dragged goes on just above it.
-    if (patch?.keepOriginal) drawElement(ctx, prepared, element, base, seconds, stage, Boolean(faded?.(element)), patch.partEdits ? { partEdits: patch.partEdits } : undefined, options.sprites);
-    drawElement(ctx, prepared, element, base, seconds, stage, Boolean(faded?.(element)), patch, options.sprites);
+    if (patch?.keepOriginal) drawElement(ctx, prepared, element, base, seconds, stage, Boolean(faded?.(element)), patch.partEdits ? { partEdits: patch.partEdits } : undefined, options.sprites, options.hideHidden);
+    drawElement(ctx, prepared, element, base, seconds, stage, Boolean(faded?.(element)), patch, options.sprites, options.hideHidden);
   }
   if (!underDrawn) drawUnder();
   if (options.over) {

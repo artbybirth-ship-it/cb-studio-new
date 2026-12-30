@@ -13,16 +13,20 @@ export default function MouthTrack({ layer, cell, fps, end, onMove, onPick }: {
   onPick: (ms: number) => void;
 }) {
   const keys = layer.lipSync?.keys || [];
+  const start = Math.round(Math.max(0, Number(layer.startTime || 0)) * fps);
   const [drag, setDrag] = useState<{ ms: number; x: number; frames: number } | null>(null);
   return (
     <>
       {keys.map(([ms, viseme], index) => {
         const frame = Math.round((ms / 1000) * fps), name = soundName(viseme, layer.lipSync?.own);
-        const next = index + 1 < keys.length ? Math.round((keys[index + 1][0] / 1000) * fps) : Math.max(end, frame + 1);
+        const next = index + 1 < keys.length ? Math.min(end, Math.round((keys[index + 1][0] / 1000) * fps)) : end;
+        // Only where the character is: marks outside its frames stay saved (it may be made longer again), and are not shown.
+        const from = Math.max(frame, start);
+        if (next <= from) return null;
         const shift = drag?.ms === ms ? drag.frames : 0;
         return (
           <b key={ms} className={`cb-mouth-key ${viseme === "Neutral" ? "rest" : ""}`} title={`${name} · frame ${frame + 1} (drag to move)`}
-            style={{ left: `${(frame + shift) * cell}px`, width: `${Math.max(1, next - frame) * cell}px` }}
+            style={{ left: `${(from + shift) * cell}px`, width: `${(next - from) * cell}px` }}
             onPointerDown={(event) => {
               if (event.button !== 0) return;
               event.stopPropagation(); event.preventDefault();

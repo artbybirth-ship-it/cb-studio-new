@@ -8,7 +8,8 @@
  * already read (a worker cannot read the .fla's XML), so both draw from the same data.
  */
 import type { EditorData } from "@/types";
-import { toScene } from "./document";
+import { allElements, toScene } from "./document";
+import { objectLists } from "../sceneSymbols";
 import { drawSceneWith, goneFromLibrary, prepareScene, type PreparedScene } from "./render";
 import { inLayerSpan } from "../layerRows";
 import { setSceneFps } from "../frameRate";
@@ -68,7 +69,7 @@ const warm = new WeakMap<PreparedScene, string>();
 let fontRules: Promise<Array<{ family: string; src: string; descriptors: FontFaceDescriptors }>> | null = null;
 const loadedFaces = new Set<string>();
 async function fontsFor(data: EditorData) {
-  const texts = (data.objects || []).filter((o) => o.type === "text");
+  const texts = objectLists(data).flatMap((list) => list.objects || []).filter((o) => o.type === "text");
   if (!texts.length) return;
   fontRules ??= fetch(GOOGLE_FONTS_HREF).then((r) => (r.ok ? r.text() : "")).catch(() => "").then((css) => [...css.matchAll(/@font-face\s*{([^}]*)}/g)].flatMap((m) => {
     const block = m[1], get = (name: string) => block.match(new RegExp(`${name}\\s*:\\s*([^;]+);`))?.[1]?.trim();
@@ -125,7 +126,7 @@ async function setScene(message: Extract<ToWorker, { type: "scene" }>) {
   const missing = [...made.notDrawn.entries()].filter(([, why]) => !goneFromLibrary(why)).map(([id, why]) => `${id}: ${why}`);
   // A picture the worker could not get would be left out silently: the page draws such a scene itself.
   const scene = made.doc;
-  const urls = [scene.backgroundImage, ...scene.layers.flatMap((layer) => layer.spans.flatMap((span) => span.elements))
+  const urls = [scene.backgroundImage, ...allElements(scene)
     .filter((element) => element.k === "bitmap").map((element) => element.source.assetUrl)].filter((url): url is string => Boolean(url));
   for (const url of urls) if (!made.images.get(url)) missing.push(`picture ${url}`);
   scope.postMessage({ type: "ready", version, ok: !missing.length, reason: missing.join("; ") } satisfies FromWorker);

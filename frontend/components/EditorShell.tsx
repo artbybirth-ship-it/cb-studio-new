@@ -16,7 +16,7 @@ import { composeGroupChange, groupPivotAtTime, isRestPose, movePivot, removeGrou
 import { extractFrames, newLayerId, shiftObjectTimes } from "@/lib/layerSplit";
 import { fromScene, toScene } from "@/lib/scene/document";
 import { blankKeyframe as blankOnLayer, clearKeyframe as clearOnLayer, insertFrames as insertOnLayer, keyframe as keyframeOn, layerOf, removeFrames as removeOnLayer, type FrameEdit } from "@/lib/scene/edit";
-import { canShareLayer, mixesSound, groupOfRow, inLayerSpan, isGroupRow, layerKeyOf, layerMembers, orderByLayers, retagCopies, rowKeyOf, rowMembersOf, timelineRows } from "@/lib/layerRows";
+import { fitsLayer, framesOverlap, mixesSound, groupOfRow, inLayerSpan, isGroupRow, layerKeyOf, layerMembers, orderByLayers, retagCopies, removeObjects, rowKeyOf, rowMembersOf, rowPiecesOf, timelineRows } from "@/lib/layerRows";
 import { groupForPart, isMultiPartKey, joinPartKeys, parentPartKey, partMembers, partTitle, togglePartKey } from "@/lib/partSelection";
 import { exportSourceOfPlayer, symbolPlayerUrl } from "@/lib/partVariants";
 import { partEditMatrix, resolvePartTransformAtTime, resolveSourceSeekMs, upsertPartKeyframe } from "@/lib/partKeyframes";
@@ -33,7 +33,7 @@ import { affinePart, canTransform, flipPart, stageRectOf, isSound, localToParent
 import type { AnimationPlan, ArrowHead, CharacterKeyframe, BrushTip, DrawAnchor, DrawPath, GridOptions, OvalOptions, PolygonOptions, RectOptions, StarOptions, CharacterPartDescriptor, CharacterPartKey, ColorReplacement, EditorData, EditorObject, GroupKeyframe, GroupMotion, LibrarySymbol, PoseForeign, Project, RenderJob, Scene, StrokeProfile, SymbolEaseEdit, SymbolKeyEdit, SymbolLayerEdit, SymbolValueEdit, SymbolValueKey } from "@/types";
 import AssetPanel, { LibraryCompactStrip, showLibrariesHome } from "./AssetPanel";
 import { changePoseStroke } from "@/lib/poseNumbers";
-import StageCanvas, { type CharacterPartsAccess, type PosePainter, type StageViewApi, type TransformPatch } from "./StageCanvas";
+import StageCanvas, { type EngineTools, type CharacterPartsAccess, type PosePainter, type StageViewApi, type TransformPatch } from "./StageCanvas";
 import { readOpenProjects, recentProjectsOf, removeOpenProject, upsertOpenProject, type OpenProjectTab } from "@/lib/openProjects";
 import { buildProjectFile, formatEditedAgo, openProjectFileAsNew, saveMissingNotice, saveProjectFile, takeOpenNotice } from "@/lib/projectFile";
 import { setBeforeLeave } from "@/lib/desktopFiles";
@@ -71,9 +71,10 @@ import ShapesDialog, { type ShapeTool } from "./ShapesDialog";
 import { GridPanel, PolygonPanel, ShapeNumbersDialog, StarPanel, type NumberSpec } from "./ShapePanels";
 import CirclePanel, { CircleSizeDialog } from "./CirclePanel";
 import RectanglePanel from "./RectanglePanel";
-import LibraryPanel, { SymbolPreview, SymbolPropertiesDialog, type LibraryModel, type NativeLibrary } from "./LibraryPanel";
+import LibraryPanel, { SceneSymbolPreview, SymbolPreview, SymbolPropertiesDialog, type LibraryModel, type NativeLibrary } from "./LibraryPanel";
 import { REFERENCE_CHARACTER_TYPE, isProjectPose, useProjectCharacterPoses, useSceneCharacterLibrary } from "./useSceneCharacterLibrary";
 import { makeSymbol, newInstance, syncSymbols, usesOf } from "@/lib/symbols";
+import { breakApart, freshObjects, holdsSymbol, isSceneSymbol, isSymbolObject, makeSceneSymbol, objectLists, sceneSymbolOf, symbolFrames, symbolObject, symbolSeconds, symbolsUsed, viewOf, withView } from "@/lib/sceneSymbols";
 import type { ShapeBox, ShapeDrag } from "./PenOverlay";
 import { capOf, joinOf, plainEnds, type StrokeCap, type StrokeJoin } from "@/lib/drawStroke";
 import { applyAppearance, applyColour, colourAppearance, DROPPER_DEFAULTS, normalizeDropperPrefs, readAppearance, readsAppearance, takesAppearance, type Appearance, type DropperPrefs } from "@/lib/eyedropper";
@@ -157,10 +158,12 @@ const openingLibraryModel: LibraryModel = {
  * copies only the scene itself, and 100 undo steps don't hold 100 copies of every character's pose edits.
  */
 const cloneScene = (data: EditorData): EditorData => {
-  const poses = data.objects.map((item) => item.nativePose);
-  if (!poses.some(Boolean)) return clone(data);
-  const copy = clone({ ...data, objects: data.objects.map((item) => (item.nativePose ? { ...item, nativePose: undefined } : item)) });
-  copy.objects.forEach((item, index) => { if (poses[index]) item.nativePose = poses[index]; });
+  const poses = objectLists(data).map(({ objects }) => objects.map((item) => item.nativePose));
+  if (!poses.some((list) => list.some(Boolean))) return clone(data);
+  const bare = (objects: EditorObject[]) => objects.map((item) => (item.nativePose ? { ...item, nativePose: undefined } : item));
+  const copy = clone({ ...data, objects: bare(data.objects),
+    ...(data.library ? { library: { ...data.library, symbols: data.library.symbols.map((def) => (def.objects ? { ...def, objects: bare(def.objects) } : def)) } } : {}) });
+  objectLists(copy).forEach(({ objects }, list) => objects.forEach((item, index) => { if (poses[list][index]) item.nativePose = poses[list][index]; }));
   return copy;
 };
 
@@ -387,6 +390,8 @@ const writePartTransform = (item: EditorObject, partKey: CharacterPartKey, patch
 type LayerClipboard = {
   objects: EditorObject[];
   centre: { x: number; y: number };
+  /** The Library symbols the copied layers show (and those inside them): a scene that hasn't got them takes them along. */
+  symbols?: LibrarySymbol[];
   /** Copied body parts (⌘C with parts selected): the part layer in `objects`, and which parts of
    *  which character, so ⌘V onto a selected part of another character can replace that part. */
   parts?: { keys: CharacterPartKey[]; assetUrl?: string; characterName: string; symbol?: string };
@@ -406,20 +411,45 @@ const readLayerClipboard = (): LayerClipboard | null => {
   return layerClipboard;
 };
 
-const CHARACTER_LAYER_NOTICE = "A character's layer holds just its character — drop these frames on an empty layer or between layers.";
+const CHARACTER_LAYER_NOTICE = "A character can't share frames with anything else on its layer — drop these frames where that layer is empty, or between layers.";
 const AUDIO_LAYER_NOTICE = "The Audio layer holds only sound — drawings, objects and characters go on other layers.";
 const GROUP_DROP_NOTICE = "A group's layers stay in the group — drop it between layers, or double-click it to work inside.";
 /** Text, images and shapes (drawn ones too) can share a layer; characters, backgrounds and sound each have their own. */
-const sharesLayers = (item: EditorObject) => item.type === "text" || item.type === "prop" || item.type === "drawing";
+const sharesLayers = (item: EditorObject) => item.type === "text" || (item.type === "prop" && !isSymbolObject(item)) || item.type === "drawing";
 /**
  * Where a new object goes (Animate: into the selected layer). It fills a selected empty layer's
  * blank keyframe; text, images and shapes join a selected layer of text / images / shapes, on its
  * frames; anything else, or onto a character's layer (it holds just its character), is a new layer.
  */
-const placeInLayer = (data: EditorData, object: EditorObject, targetId: string | null | undefined) => {
+const placeInLayer = (data: EditorData, object: EditorObject, targetId: string | null | undefined, at?: number) => {
   const target = targetId ? data.objects.find((item) => item.id === targetId) : undefined;
-  if (target?.type === "empty") { data.objects.splice(data.objects.indexOf(target), 1, object); return; }
+  // A blank keyframe of a layer with content (F7), picked or under the playhead: the object goes on that layer, from there (Animate).
+  if (target) {
+    const members = layerMembers(data.objects, layerKeyOf(target));
+    const blank = members.length < 2 ? undefined : target.type === "empty" ? target : at == null ? undefined : members.find((item) => item.type === "empty" && inLayerSpan(item, at));
+    if (blank && fillBlank(data, blank, object)) return;
+  }
+  if (target?.type === "empty" && layerMembers(data.objects, layerKeyOf(target)).length < 2) { data.objects.splice(data.objects.indexOf(target), 1, object); return; }
   if (!target || !joinLayer(data, [object], layerKeyOf(target))) data.objects.push(object);
+};
+/** Puts an object in a blank keyframe of a layer that holds more: it starts there, up to the next keyframe, or for as long as it is (at least
+ *  the blank frames) when it is the last. False (nothing changed): the layer is locked, or it is sound and the object is not. */
+const fillBlank = (data: EditorData, blank: EditorObject, object: EditorObject): boolean => {
+  const others = layerMembers(data.objects, layerKeyOf(blank)).filter((item) => item !== blank);
+  if (others.some((item) => item.locked) || mixesSound([...others, object])) return false;
+  const start = Math.max(0, Number(blank.startTime || 0));
+  const next = Math.min(...others.map((item) => Math.max(0, Number(item.startTime || 0))).filter((time) => time > start + 1e-6));
+  const own = Number(object.actionDurationMs || 0) / 1000, room = blank.actionDurationMs ? blank.actionDurationMs / 1000 : 0;
+  const sound = object.type === "audio";
+  const length = Number.isFinite(next) ? (sound ? Math.min(own || next - start, next - start) : next - start) : sound ? own : Math.max(room, own);
+  object.startTime = start;
+  if (length > 0) object.actionDurationMs = length * 1000; else delete object.actionDurationMs;
+  object.layer = layerKeyOf(blank);
+  const name = others.find((item) => item.layerName)?.layerName || blank.layerName;
+  if (name) object.layerName = name; else delete object.layerName;
+  if (blank.group) { object.group = blank.group; if (blank.groupName) object.groupName = blank.groupName; if (blank.groupMotion) object.groupMotion = blank.groupMotion; }
+  data.objects.splice(data.objects.indexOf(blank), 1, object);
+  return true;
 };
 /** Puts objects on a layer of text / images / shapes, sharing its frames, just above its top object.
  *  False (nothing changed) when they or the layer can't share. */
@@ -584,8 +614,38 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const router = useAppRouter();
   const { project, scene, selectedObjectId, selectedObjectIds, isPlaying, setProject, setScene, selectObject, setSelection, setPlaying, refreshScene } = useEditorStore();
   const { findCharacter, actions: characterLibraryActions, characters: characterLibraryCharacters, refresh: refreshCharacterLibrary } = useCharacterLibrary();
-  const [draft, setDraft] = useState<EditorData | null>(null);
-  const [duration, setDuration] = useState(5);
+  /** The scene as it is saved, and its length. The editor works on `draft` / `duration`: the scene, or the scene symbol it is inside. */
+  const [whole, setWhole] = useState<EditorData | null>(null);
+  const [wholeSeconds, setWholeSeconds] = useState(5);
+  /** The scene symbols gone into (double-click), outermost first, and where the playhead stood outside each (lib/sceneSymbols viewOf). */
+  const [symbolPath, setSymbolPath] = useState<Array<{ id: string; playhead: number; from: string | null }>>([]);
+  const insideSymbol = symbolPath.length ? symbolPath[symbolPath.length - 1].id : null;
+  const insideSymbolRef = useRef(insideSymbol);
+  insideSymbolRef.current = insideSymbol;
+  const symbolPathRef = useRef(symbolPath);
+  symbolPathRef.current = symbolPath;
+  const draft = useMemo(() => (whole ? viewOf(whole, insideSymbol) : null), [whole, insideSymbol]);
+  const setDraft = useCallback((next: EditorData | null | ((current: EditorData | null) => EditorData | null)) => {
+    const inside = insideSymbolRef.current;
+    setWhole((current) => {
+      const view = current ? viewOf(current, inside) : null;
+      const changed = typeof next === "function" ? next(view) : next;
+      if (changed === view) return current;
+      return current && changed ? withView(current, changed, inside) : changed;
+    });
+  }, []);
+  const insideDef = sceneSymbolOf(whole?.library, insideSymbol);
+  const duration = insideDef ? Math.max(1 / TIMELINE_FPS, Number(insideDef.duration || 0)) : wholeSeconds;
+  const setDuration = useCallback((next: number | ((current: number) => number)) => {
+    const inside = insideSymbolRef.current;
+    if (!inside) { setWholeSeconds(next); return; }
+    setWhole((current) => {
+      const def = sceneSymbolOf(current?.library, inside);
+      if (!current?.library || !def) return current;
+      const was = Number(def.duration || 0), seconds = typeof next === "function" ? next(was) : next;
+      return seconds === was ? current : { ...current, library: { ...current.library, symbols: current.library.symbols.map((item) => (item.id === inside ? { ...item, duration: seconds } : item)) } };
+    });
+  }, []);
   const [busy, setBusy] = useState(true);
   // Short pop-up at the bottom of the canvas for errors and hints only (fades after 4s);
   // routine confirmations are not shown. Load errors stay on the loading screen.
@@ -931,8 +991,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const backup = readSceneBackup(target.id);
     const useBackup = Boolean(backup && backup.savedAt > (Date.parse(target.updated_at) || 0));
     if (backup && !useBackup) clearSceneBackup(target.id);
-    setDraft(placeBackgrounds(clone(normalizeEditorData(useBackup ? backup!.editor_data : target.editor_data))));
-    setDuration(useBackup ? backup!.duration : target.duration_seconds);
+    setSymbolPath([]);
+    setWhole(placeBackgrounds(clone(normalizeEditorData(useBackup ? backup!.editor_data : target.editor_data))));
+    setWholeSeconds(useBackup ? backup!.duration : target.duration_seconds);
     historyPastRef.current = [];
     historyFutureRef.current = [];
     setDirty(useBackup);
@@ -1033,6 +1094,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   useEffect(() => {
     if (!draft || clipDraggingRef.current) return;
     const end = timedContentEnd(draft.objects);
+    if (!end && insideSymbolRef.current) return; // (an emptied symbol keeps its length)
     const next = end > 0 ? Math.max(0.1, Math.round(end * 1e6) / 1e6) : DEFAULT_SCENE_SECONDS;
     if (Math.abs(duration - next) < 0.0005) return;
     setDuration(next);
@@ -1205,7 +1267,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     setDirty(true);
     // React may run an updater twice (development); the history is changed on the first run only.
     let recorded = false;
-    setDraft((current) => {
+    const inside = insideSymbolRef.current;
+    setWhole((current) => {
       if (!current) return current;
       if (!recorded) {
         recorded = true;
@@ -1216,8 +1279,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         }
         historyFutureRef.current = [];
       }
-      const next = cloneScene(current);
-      fn(next);
+      const copy = cloneScene(current), view = viewOf(copy, inside);
+      fn(view);
+      const next = withView(copy, view, inside);
       // Library: instances follow their symbol (lib/symbols).
       if (next.library?.symbols?.length || next.objects.some((item) => item.symbolId)) syncSymbols(next);
       return next;
@@ -2807,6 +2871,10 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   sceneRef.current = scene;
   const durationRef = useRef(duration);
   durationRef.current = duration;
+  const wholeRef = useRef(whole);
+  wholeRef.current = whole;
+  const wholeSecondsRef = useRef(wholeSeconds);
+  wholeSecondsRef.current = wholeSeconds;
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
 
@@ -2818,13 +2886,13 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const flushAutosave = useCallback(async () => {
     while (savingRef.current) await savingRef.current;
     const target = sceneRef.current;
-    const data = draftRef.current;
+    const data = wholeRef.current;
     if (!dirtyRef.current || !target || !data) return;
     const revision = draftRevisionRef.current;
     setSaveState("saving");
     const run = (async () => {
       try {
-        const saved = await api.updateScene(target.id, { editor_data: data, duration_seconds: durationRef.current });
+        const saved = await api.updateScene(target.id, { editor_data: data, duration_seconds: wholeSecondsRef.current });
         refreshScene(saved);
         if (draftRevisionRef.current === revision && sceneRef.current?.id === target.id) {
           dirtyRef.current = false;
@@ -2851,13 +2919,13 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   }, [flushAutosave]);
 
   useEffect(() => {
-    if (!dirty || !scene || !draft) return;
+    if (!dirty || !scene || !whole) return;
     draftRevisionRef.current += 1;
-    writeSceneBackup(scene.id, { savedAt: Date.now(), duration, editor_data: draft });
+    writeSceneBackup(scene.id, { savedAt: Date.now(), duration: wholeSeconds, editor_data: whole });
     setSaveState("unsaved");
     const timer = window.setTimeout(() => { void flushAutosave(); }, 1000);
     return () => window.clearTimeout(timer);
-  }, [dirty, draft, duration, flushAutosave, scene]);
+  }, [dirty, whole, wholeSeconds, flushAutosave, scene]);
   const selectedIdsRef = useRef(selectedObjectIds);
   selectedIdsRef.current = selectedObjectIds;
   const noticeTimerRef = useRef<number | null>(null);
@@ -3024,8 +3092,10 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     setPlaying(false);
     // The selected layers are selected on the canvas too (every object of a layer that holds several).
     const ids = Array.from(new Set(selectionLayerIds(selection).flatMap((key) => {
-      const members = rowMembersOf(draft?.objects || [], key).map((item) => item.id);
-      return members.length ? members : [key];
+      const all = rowMembersOf(draft?.objects || [], key), pieces = isGroupRow(key) ? null : rowPiecesOf(all);
+      // Objects that follow one another on the layer: only what is on the picked frames (Animate).
+      const members = (pieces ? pieces.filter((piece) => piece.frame <= selection.to && piece.frame + piece.frames > selection.from).map((piece) => piece.id) : []);
+      return members.length ? members : all.length ? all.map((item) => item.id) : [key];
     })));
     if (ids.length > 1) {
       const current = selectedIdsRef.current;
@@ -3122,15 +3192,68 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       writeGroupMotion(data.objects, group, movePivot(motion, own.x, own.y));
     });
   }, [mutate, playhead]);
-  /** The group row on the timeline (its ⤵ button, or a double-click on its frames): go inside it. */
+  /** Into a scene symbol (double-click, ⤵, the Library's Edit): the stage and the timeline are the symbol's own (Animate's Edit). `from`: the
+   *  instance it was entered by, which says at which of its frames; none from the Library. */
+  const openSceneSymbol = useCallback((id: string, from: EditorObject | null) => {
+    const def = sceneSymbolOf(draftRef.current?.library, id);
+    if (!def || id === insideSymbolRef.current) return;
+    if (def.locked) { showNotice(`“${def.name}” is locked — Unlock it in the Library menu (⌘⌥2) to edit it.`); return; }
+    const at = playheadRef.current;
+    setPlaying(false);
+    selectEditorObject(null);
+    enteredObjectGroupRef.current = null;
+    setEnteredObjectGroup(null);
+    frameSelectionFromCanvasRef.current = false;
+    setFrameSelection(null);
+    setSymbolPath((path) => [...path, { id, playhead: at, from: from?.id ?? null }]);
+    setPlayhead(from ? symbolSeconds(from, def, at) : 0);
+  }, [selectEditorObject, setPlaying, showNotice]);
+  /** Out of the scene symbol, to the level `to` (0: the scene): the playhead where it stood there, the instance picked. Its box is measured again. */
+  const leaveSceneSymbol = useCallback((to?: number) => {
+    const path = symbolPathRef.current, level = Math.max(0, to ?? path.length - 1), back = path[level];
+    if (!back) return;
+    const id = path[path.length - 1].id, def = sceneSymbolOf(wholeRef.current?.library, id);
+    const ids = new Set((def?.objects || []).map((item) => item.id)), box = ids.size ? engineToolsRef.current?.boxOf(ids) : null;
+    if (def && box) {
+      // The instance's box is about the registration point, which stays.
+      const width = Math.round(2 * Math.max(Number(def.x || 0) - box.left, box.left + box.width - Number(def.x || 0))), height = Math.round(2 * Math.max(Number(def.y || 0) - box.top, box.top + box.height - Number(def.y || 0)));
+      if (Math.abs(width - Number(def.width || 0)) > 4 || Math.abs(height - Number(def.height || 0)) > 4) {
+        setWhole((current) => (current?.library ? { ...current, library: { ...current.library, symbols: current.library.symbols.map((item) => (item.id === id ? { ...item, width, height } : item)) } } : current));
+        setDirty(true);
+      }
+    }
+    setPlaying(false);
+    selectEditorObject(null);
+    enteredObjectGroupRef.current = null;
+    setEnteredObjectGroup(null);
+    frameSelectionFromCanvasRef.current = false;
+    setFrameSelection(null);
+    setSymbolPath(path.slice(0, level));
+    setPlayhead(back.playhead);
+    if (back.from) window.setTimeout(() => { if (draftRef.current?.objects.some((item) => item.id === back.from)) selectFromCanvas(back.from); }, 0);
+  }, [selectEditorObject, selectFromCanvas, setPlaying]);
+  // The symbol went away under it (Undo of the F8 that made it): out to the last level that is still there.
+  useEffect(() => {
+    const gone = whole ? symbolPath.findIndex((step) => !sceneSymbolOf(whole.library, step.id)) : -1;
+    if (gone < 0) return;
+    setPlayhead(symbolPath[gone].playhead);
+    setSymbolPath(symbolPath.slice(0, gone));
+    selectEditorObject(null);
+  }, [whole, symbolPath, selectEditorObject]);
+  /** The group row on the timeline (its ⤵ button, or a double-click on its frames), or a symbol's: go inside it. */
   const enterGroupRow = useCallback((key: string) => {
-    if (!isGroupRow(key)) return;
+    if (!isGroupRow(key)) {
+      const objects = draftRef.current?.objects || [], members = layerMembers(objects, key).filter(isSymbolObject);
+      const symbol = objects.find((item) => item.id === key && isSymbolObject(item) && (members.length < 2 || inLayerSpan(item, playheadRef.current))) || members.find((item) => inLayerSpan(item, playheadRef.current)) || members[0] || objects.find((item) => item.id === key && isSymbolObject(item));
+      if (symbol) openSceneSymbol(symbol.sceneSymbol!, symbol);
+      return;
+    }
     enteredObjectGroupRef.current = groupOfRow(key);
     setEnteredObjectGroup(groupOfRow(key));
     selectEditorObject(null);
     frameSelectionFromCanvasRef.current = false;
     setFrameSelection(null);
-  }, [selectEditorObject]);
+  }, [openSceneSymbol, selectEditorObject]);
   // The entered group ends when its objects are gone or something outside it gets selected.
   useEffect(() => {
     if (!enteredObjectGroup) return;
@@ -3389,7 +3512,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const undo = useCallback(() => {
     setHistoryTurn((n) => n + 1);
     let step: EditorData | null | undefined;
-    setDraft((current) => {
+    setWhole((current) => {
       if (!current) return current;
       if (step === undefined) {
         if (historyPastRef.current.length === 0) step = null;
@@ -3406,7 +3529,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const redo = useCallback(() => {
     setHistoryTurn((n) => n + 1);
     let step: EditorData | null | undefined;
-    setDraft((current) => {
+    setWhole((current) => {
       if (!current) return current;
       if (step === undefined) {
         if (historyFutureRef.current.length === 0) step = null;
@@ -3967,6 +4090,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       const members = layerMembers(data.objects, key);
       if (!members.length || members.some((item) => item.locked || item.hidden)) continue;
       if (members.every((item) => item.type === "empty" || sharesLayers(item))) return key;
+      // A blank keyframe under the playhead takes a drawing whatever else is on the layer (not on a sound's).
+      if (members.some((item) => item.type === "empty" && inLayerSpan(item, playhead)) && !members.some((item) => item.type === "audio")) return key;
     }
     return null;
   };
@@ -4182,7 +4307,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     return () => { watcher.disconnect(); window.removeEventListener("resize", place); };
   }, [strokeOpen, activeTool, pencilOptions]);
   /** The name dialog of Convert to Symbol (F8) or New Symbol… (an empty symbol). */
-  const [convertNaming, setConvertNaming] = useState<{ name: string; empty: boolean } | null>(null);
+  const [convertNaming, setConvertNaming] = useState<{ name: string; empty: boolean; ids?: string[] } | null>(null);
+  /** What the scene engine tells (StageCanvas): the box objects paint, a Library symbol's picture. */
+  const engineToolsRef = useRef<EngineTools | null>(null);
   /** Inside a character: its own library (the open pose editor tells it). */
   const [nativeLibrary, setNativeLibrary] = useState<NativeLibrary | null>(null);
   const symbolDrawingIds = () => selectedIdsRef.current.filter((id) => draftRef.current?.objects.find((item) => item.id === id)?.type === "drawing");
@@ -4192,9 +4319,24 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     while (names.has(`Symbol ${number}`)) number += 1;
     return `Symbol ${number}`;
   };
-  const startConvert = () => {
-    if (!symbolDrawingIds().length) { showNotice("Select drawings to convert them to a symbol (F8)."); return; }
-    setConvertNaming({ name: nextSymbolName(), empty: false });
+  /**
+   * What F8 takes: the picked objects (not sound), or the layers `rows`; a layer whose other objects come before or after the picked
+   * ones comes whole, with its blank keyframes.
+   */
+  const convertIds = (rows?: string[]): string[] => {
+    const objects = draftRef.current?.objects || [];
+    const picked = new Set(rows ? rows.flatMap((key) => rowMembersOf(objects, key).map((item) => item.id)) : selectedIdsRef.current);
+    const wanted = new Set(objects.filter((item) => picked.has(item.id) && item.type !== "audio" && item.type !== "empty").map((item) => item.id));
+    for (const key of new Set(objects.filter((item) => wanted.has(item.id)).map(layerKeyOf))) {
+      const members = layerMembers(objects, key), mine = members.filter((item) => wanted.has(item.id));
+      if (members.every((item) => wanted.has(item.id) || item.type === "empty" || !mine.some((one) => framesOverlap(one, item)))) members.forEach((item) => wanted.add(item.id));
+    }
+    return objects.filter((item) => wanted.has(item.id)).map((item) => item.id);
+  };
+  const startConvert = (rows?: string[]) => {
+    const ids = convertIds(rows);
+    if (!ids.length) { showNotice("Select what should become a symbol (characters, drawings, text, pictures, the background), then press F8. Sound stays on its own layer."); return; }
+    setConvertNaming({ name: nextSymbolName(), empty: false, ids });
   };
   /** New Symbol… (⌥N, + in the Library): the selected drawings become a symbol, or with none an empty symbol to draw into. */
   const startNewSymbol = () => {
@@ -4235,8 +4377,19 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       openEmptySymbol(def);
       return;
     }
-    const ids = symbolDrawingIds();
-    if (!ids.length) return;
+    const ids = convertNaming?.ids || symbolDrawingIds();
+    if (!ids.length || !draftRef.current) return;
+    const members = draftRef.current.objects.filter((item) => ids.includes(item.id));
+    // Anything but plain drawings on their own keyframes: a symbol with a timeline of its own (lib/sceneSymbols).
+    if (!members.every((item) => item.type === "drawing" && (!item.group || item.group === enteredObjectGroupRef.current) && !item.keyframes?.length) || !members.every((item) => members.every((other) => framesOverlap(item, other)))) {
+      const wanted = new Set(ids), stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      const box = engineToolsRef.current?.boxOf(wanted) || { left: 0, top: 0, width: project?.width || 1280, height: project?.height || 720 };
+      const group = enteredObjectGroupRef.current;
+      mutate((data) => { makeSceneSymbol(data, wanted, name, box, duration, group, stamp); });
+      window.setTimeout(() => selectFromCanvas(`symbol-${stamp}`), 0);
+      showNotice(`“${name}” is one row now: move, zoom and tween it with F6; double-click it to work inside. It is in the Library (⌘L) too.`);
+      return;
+    }
     mutate((data) => { makeSymbol(data, ids, name); });
     setEnteredObjectGroup(null);
     showNotice(`“${name}” is in the Library (⌘L) — drag it onto the canvas for more instances; double-click one to edit them all.`);
@@ -4245,8 +4398,18 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const placeSymbol = (id: string, at?: { x: number; y: number }) => {
     const def = draftRef.current?.library?.symbols.find((item) => item.id === id);
     if (!def) return;
-    if (!def.children.length) { showNotice(`“${def.name}” is empty — Edit it (⌥D) to draw into it.`); return; }
     const point = at || viewCenterRef.current?.() || { x: (project?.width || 1280) / 2, y: (project?.height || 720) / 2 };
+    if (isSceneSymbol(def)) {
+      const inside = insideSymbolRef.current;
+      if (inside && holdsSymbol(draftRef.current?.library, def.id, inside)) { showNotice("A symbol can't be put inside itself."); return; }
+      const object = symbolObject(def, point.x, point.y);
+      // On the scene from its start to its end, going round (Animate's Loop); in a picked blank keyframe, the frames of that.
+      object.actionDurationMs = Math.max(duration * 1000, Number(object.actionDurationMs || 0));
+      mutate((data) => placeInLayer(data, object, selectedIdsRef.current[0], playheadRef.current));
+      window.setTimeout(() => selectFromCanvas(object.id), 0);
+      return;
+    }
+    if (!def.children.length) { showNotice(`“${def.name}” is empty — Edit it (⌥D) to draw into it.`); return; }
     const members = newInstance(def, point);
     const group = members[0].group;
     mutate((data) => {
@@ -4268,6 +4431,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const def = draftRef.current?.library?.symbols.find((item) => item.id === id);
     if (!def) return;
     if (def.locked) { showNotice(`“${def.name}” is locked — Unlock it in the Library menu (⌘⌥2) to edit it.`); return; }
+    if (isSceneSymbol(def)) { openSceneSymbol(def.id, null); return; }
     const member = draftRef.current?.objects.find((item) => item.symbolId === id && item.group);
     if (member?.group) { enterObjectGroup(member.group, member.id); return; }
     if (!def.children.length) { openEmptySymbol(def); return; }
@@ -4277,10 +4441,14 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const renameSymbol = (id: string, name: string) => mutate((data) => {
     const def = data.library?.symbols.find((item) => item.id === id);
     if (!def || def.locked || def.name === name) return;
+    const was = def.name;
     def.name = name;
-    for (const item of data.objects) if (item.symbolId === id) item.groupName = name;
+    for (const { objects } of objectLists(data)) for (const item of objects) {
+      if (item.symbolId === id) item.groupName = name;
+      if (item.sceneSymbol === id && item.name === was) item.name = name;
+    }
   });
-  const duplicateSymbols = (ids: string[]) => mutate((data) => {
+  const duplicateSymbols = (ids: string[]) => { const stamp = Date.now().toString(36); mutate((data) => {
     if (!data.library) return;
     const names = new Set(data.library.symbols.map((item) => item.name));
     for (const id of ids) {
@@ -4289,13 +4457,15 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       let name = `${def.name} copy`;
       for (let n = 2; names.has(name); n += 1) name = `${def.name} copy ${n}`;
       names.add(name);
-      const copy: LibrarySymbol = { ...clone(def), id: `sym-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name };
+      const copy: LibrarySymbol = { ...clone(def), id: `sym-${stamp}${data.library.symbols.length.toString(36)}`, name };
       delete copy.locked;
+      if (def.objects) copy.objects = freshObjects(def.objects, `${stamp}${data.library.symbols.length.toString(36)}`);
       data.library.symbols.push(copy);
     }
-  });
+  }); };
   const deleteSymbols = (ids: string[]) => {
-    const all = usesOf(draftRef.current || { background: "", objects: [] });
+    if (ids.includes(insideSymbolRef.current || "")) { showNotice("You are inside this symbol — step out of it first (Esc)."); return; }
+    const all = usesOf(wholeRef.current || { background: "", objects: [] });
     const defs = (draftRef.current?.library?.symbols || []).filter((item) => ids.includes(item.id) && !item.locked);
     if (!defs.length) return;
     const uses = defs.reduce((sum, def) => sum + (all.get(def.id) || 0), 0);
@@ -4304,7 +4474,10 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const gone = new Set(defs.map((def) => def.id));
     mutate((data) => {
       if (data.library) data.library.symbols = data.library.symbols.filter((item) => !gone.has(item.id));
-      data.objects = data.objects.filter((item) => !item.symbolId || !gone.has(item.symbolId));
+      for (const list of objectLists(data)) {
+        const out = new Set(list.objects.filter((item) => gone.has(item.symbolId || "") || gone.has(item.sceneSymbol || "")).map((item) => item.id));
+        if (out.size) list.objects = removeObjects(list.objects, out);
+      }
     });
   };
   const lockSymbols = (ids: string[], locked: boolean) => mutate((data) => {
@@ -4363,14 +4536,15 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       folders: [...(data.library?.folders || []), ...poses.folders],
       isReadOnlyFolder: poses.isFolder,
       usesOf: () => {
-        const uses = usesOf(draftRef.current || data);
+        const uses = usesOf(wholeRef.current || data);
         for (const pose of poses.poses) uses.set(pose.id, pose.objectIds.length);
         return uses;
       },
-      player: poses.player,
+      player: libraryPlayer,
       preview: (id, size = 33) => {
         if (isProjectPose(id)) return poses.preview(id, size);
         const def = data.library?.symbols.find((item) => item.id === id);
+        if (isSceneSymbol(def)) return <SceneSymbolPreview key={def.id} def={def} size={size} draw={(canvas) => engineToolsRef.current?.drawSymbol(canvas, def.id) ?? false} />;
         return def?.children.length ? <SymbolPreview children={def.children} size={size} /> : null;
       },
       dragType: "application/x-cb-symbol",
@@ -4399,8 +4573,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       onDeleteFolder: (path) => (poses.isFolder(path) ? readOnly() : deleteLibraryFolder(path)),
     };
   };
-  const libraryActionsRef = useRef({ toggle: () => setLibraryOpen((open) => !open), convert: startConvert });
-  libraryActionsRef.current = { toggle: () => { if (libraryOpen) setLibraryOpen(false); else if (!blockedByDontShow("library", "⌘L")) setLibraryOpen(true); }, convert: startConvert };
+  const libraryActionsRef = useRef({ toggle: () => setLibraryOpen((open) => !open), convert: () => startConvert() });
+  libraryActionsRef.current = { toggle: () => { if (libraryOpen) setLibraryOpen(false); else if (!blockedByDontShow("library", "⌘L")) setLibraryOpen(true); }, convert: () => startConvert() };
   /** Rectangle panel: the corners set the next rectangle and reshape every selected Rectangle-tool rectangle (one undo step). */
   const applyRect = (patch: Partial<RectOptions>) => {
     const next = { ...rectOptions, ...patch };
@@ -4473,7 +4647,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       id: `prop-${Date.now()}`, type: "prop", name,
       x: project.width / 2, y: project.height / 2, scale: 0.75, rotation: 0, opacity: 1, startTime: 0,
     };
-    mutate((data) => placeInLayer(data, object, selectedIdsRef.current[0]));
+    mutate((data) => placeInLayer(data, object, selectedIdsRef.current[0], playheadRef.current));
     selectObject(object.id);
   };
 
@@ -4536,7 +4710,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       sourceParts: [],
       autoDetectedParts: false,
     };
-    mutate((data) => placeInLayer(data, object, selectedIdsRef.current[0]));
+    mutate((data) => placeInLayer(data, object, selectedIdsRef.current[0], playheadRef.current));
     setDuration((current) => Math.max(current, action.durationMs / 1000));
     selectObject(object.id);
     setActiveCharacterPart(null);
@@ -4600,7 +4774,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       if (!target || handled.has(item.id)) continue;
       const own = toOwnPatch(item, { x: target.x, y: target.y }, playhead);
       if (multi) { moveAcrossFrames(data, item, own.x!, own.y!, playhead, multi, byId); continue; }
-      if (item.type === "character" && (item.keyframes || []).length > 0) moveKeyframedPosition(item, playhead, own.x!, own.y!);
+      if ((item.keyframes || []).length > 0) moveKeyframedPosition(item, playhead, own.x!, own.y!);
       else { item.x = own.x!; item.y = own.y!; }
     }
     if (multi && motionsBefore) spreadGroupMoves(data.objects, motionsBefore, multi);
@@ -4794,7 +4968,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       x: (Math.min(...points.map((point) => point.x)) + Math.max(...points.map((point) => point.x))) / 2,
       y: (Math.min(...points.map((point) => point.y)) + Math.max(...points.map((point) => point.y))) / 2,
     };
-    writeLayerClipboard({ objects: clone(objects), centre });
+    const symbols = symbolsUsed(draft.library, objects);
+    writeLayerClipboard({ objects: clone(objects), centre, ...(symbols.length ? { symbols: clone(symbols) } : {}) });
     return true;
   };
   const cutLayers = () => {
@@ -4814,7 +4989,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     }
     if (!copyLayers()) return;
     const ids = new Set(selectedObjectIds);
-    mutate((data) => { data.objects = data.objects.filter((item) => !ids.has(item.id)); });
+    mutate((data) => { data.objects = removeObjects(data.objects, ids); });
     selectObject(null);
   };
   /** Paste: in the middle of the view, or in place. Front / back (Illustrator): in place, directly
@@ -4836,6 +5011,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       });
       return;
     }
+    const inside = insideSymbolRef.current;
+    if (inside && clip.objects.some((item) => item.sceneSymbol && holdsSymbol({ symbols: [...(draft.library?.symbols || []), ...(clip.symbols || [])] }, item.sceneSymbol, inside))) { showNotice("A symbol can't be put inside itself."); return; }
     const target = inPlace || where !== "top" ? clip.centre : (viewCenterRef.current?.() || clip.centre);
     const dx = target.x - clip.centre.x, dy = target.y - clip.centre.y;
     const stamp = Date.now();
@@ -4852,6 +5029,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     }), stamp);
     const selectedIds = new Set(selectedIdsRef.current);
     mutate((data) => {
+      const missing = (clip.symbols || []).filter((def) => !data.library?.symbols.some((item) => item.id === def.id));
+      if (missing.length) data.library = { ...(data.library || { symbols: [] }), symbols: [...(data.library?.symbols || []), ...clone(missing).map((def) => ({ ...def, folder: undefined }))] };
       const sharing = pasted.filter(sharesLayers);
       // Paste in front / in back (Illustrator) of shapes on one layer: on that layer, right above / below them.
       const pickedHere = data.objects.filter((item) => selectedIds.has(item.id));
@@ -4983,8 +5162,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (keys.some(isGroupRow)) { showNotice("A group can't be merged — double-click it to go inside and merge its layers there."); return; }
     if (keys.length < 2) { showNotice("Select two or more layers to merge (Shift+click them on the canvas, or drag across their frames)."); return; }
     if (mixesSound(draft.objects.filter((item) => keys.includes(layerKeyOf(item))))) { showNotice(AUDIO_LAYER_NOTICE); return; }
-    if (!canShareLayer(draft.objects.filter((item) => keys.includes(layerKeyOf(item))))) {
-      showNotice("A character's layer holds just its character — merge layers of text, images and shapes, or body-part layers of one character.");
+    // (Layer by layer: a character may follow another on one layer, not share its frames.)
+    if (keys.some((key, index) => !fitsLayer(layerMembers(draft.objects, key), draft.objects.filter((item) => keys.slice(index + 1).includes(layerKeyOf(item)))))) {
+      showNotice("A character can't share frames with anything else on its layer — merge layers that follow one another, or layers of text, images and shapes.");
       return;
     }
     const tops = keys.map((key) => ({ key, at: draft.objects.reduce((top, item, index) => (layerKeyOf(item) === key ? index : top), -1) })).filter((entry) => entry.at >= 0).sort((a, b) => b.at - a.at);
@@ -5009,7 +5189,12 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const splitLayers = (keys: string[]) => {
     const split = new Set(keys);
     // Each object's layer is named after the object again.
-    mutate((data) => data.objects.forEach((item) => { if (split.has(layerKeyOf(item))) { delete item.layer; delete item.layerName; } }));
+    mutate((data) => {
+      // (Blank keyframes between them are no layers.)
+      const filled = new Set(data.objects.filter((item) => item.type !== "empty").map(layerKeyOf));
+      data.objects = data.objects.filter((item) => item.type !== "empty" || !split.has(layerKeyOf(item)) || !filled.has(layerKeyOf(item)));
+      data.objects.forEach((item) => { if (split.has(layerKeyOf(item))) { delete item.layer; delete item.layerName; } });
+    });
     showNotice("Each object is on a layer of its own again.");
   };
   const layerCommandsRef = useRef({ mergeLayers, splitLayers });
@@ -5477,17 +5662,23 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     // A layer with several objects moves as a whole: all of them, onto (into) the other layer.
     if (target.kind === "layer" && isGroupRow(target.id)) { showNotice(GROUP_DROP_NOTICE); return; }
     const sourceMembers = rowMembersOf(draft.objects, sourceId);
-    if (sourceMembers.length > 1 || (sourceMembers[0] && sourceMembers[0].id !== sourceId)) { moveWholeLayer(sourceId, shift, target); return; }
+    // Objects that follow one another on the layer: the one on the dragged frames goes, by itself.
+    const pieces = isGroupRow(sourceId) ? null : rowPiecesOf(sourceMembers)?.filter((piece) => !piece.blank && piece.frame <= to && piece.frame + piece.frames > from);
+    const layerKey = sourceId, shared = pieces?.length === 1;
+    if (shared) sourceId = pieces![0].id;
+    else if (sourceMembers.length > 1 || (sourceMembers[0] && sourceMembers[0].id !== sourceId)) { moveWholeLayer(sourceId, shift, target); return; }
     const source = draft.objects.find((item) => item.id === sourceId);
     if (!source || source.type === "empty") return;
     // Dropped onto a layer that holds something: the frames join that layer (several objects per layer).
     let joinKey: string | null = null;
     if (target.kind === "layer") {
       const destination = layerMembers(draft.objects, target.id);
-      if (!destination.length || target.id === sourceId) return;
+      if (!destination.length || target.id === layerKey) return;
       if (destination.some((item) => item.locked)) { showNotice("That layer is locked."); return; }
       if (!(destination.length === 1 && destination[0].type === "empty")) {
-        if (!canShareLayer([source, ...destination])) { showNotice(mixesSound([source, ...destination]) ? AUDIO_LAYER_NOTICE : CHARACTER_LAYER_NOTICE); return; }
+        const dt = Math.max(-from, shift) / fps, at = Math.max(from / fps, Number(source.startTime || 0));
+        const landing = source.type === "audio" ? { ...source, startTime: Math.max(0, Number(source.startTime || 0) + dt) } : { ...source, startTime: at + dt, actionDurationMs: ((to + 1) / fps - at) * 1000 };
+        if (!fitsLayer(destination, [landing])) { showNotice(mixesSound([source, ...destination]) ? AUDIO_LAYER_NOTICE : CHARACTER_LAYER_NOTICE); return; }
         joinKey = target.id;
       }
     }
@@ -5511,16 +5702,22 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       if (whole) {
         moved = item;
         shiftObjectTimes(moved, moveBy / fps);
-        data.objects.splice(index, 1, { id: newLayerId(), type: "empty", name: "Empty layer", x: item.x, y: item.y, startTime: 0, ...(item.layerName ? { layerName: item.layerName } : {}) });
+        // (On a layer that holds more, a blank keyframe is left in its frames.)
+        data.objects.splice(index, 1, { id: newLayerId(), type: "empty", name: "Empty layer", x: item.x, y: item.y, startTime: shared ? startFrame / fps : 0, ...(item.layerName ? { layerName: item.layerName } : {}),
+          ...(shared ? { layer: layerKey, actionDurationMs: ((endFrame - startFrame + 1) / fps) * 1000 } : {}) });
         delete moved.layerName;
+        if (shared) moved.layer = newLayerId();
       } else {
         moved = extractFrames(item, a, b, moveBy, fps, movedId);
         delete moved.layerName;
+        delete moved.layer;
         const before = a > startFrame ? extractFrames(item, startFrame, a - 1, 0, fps, item.id) : null;
         const after = b < endFrame ? extractFrames(item, b + 1, endFrame, 0, fps, before ? newLayerId() : item.id) : null;
-        if (after && before) delete after.layerName;
-        // What stays keeps the layer's place: the earlier piece on top, the later one just below.
-        data.objects.splice(index, 1, ...[after, before].filter((piece): piece is EditorObject => Boolean(piece)));
+        // What stays, before and after the gap, stays on its layer; the gap is a blank keyframe (Animate).
+        const gap: EditorObject = { id: newLayerId(), type: "empty", name: "Empty layer", x: item.x, y: item.y, startTime: a / fps, actionDurationMs: ((b - a + 1) / fps) * 1000 };
+        const stay = [after, ...(before || shared ? [gap] : []), before].filter((piece): piece is EditorObject => Boolean(piece));
+        if (stay.length > 1 || shared) for (const piece of stay) { piece.layer = layerKeyOf(item); if (item.layerName) piece.layerName = item.layerName; if (item.group && piece === gap) { piece.group = item.group; if (item.groupName) piece.groupName = item.groupName; } }
+        data.objects.splice(index, 1, ...stay);
       }
       if (joinKey) {
         // Join the layer: tagged with it, just above its top object.
@@ -5559,7 +5756,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       const intoEmpty = destination.length === 1 && destination[0].type === "empty";
       // A group moves only as a whole, between layers (its objects keep their own layers).
       if (isGroupRow(key) && !intoEmpty) { showNotice(GROUP_DROP_NOTICE); return; }
-      if (!intoEmpty && !canShareLayer([...destination, ...members])) { showNotice(mixesSound([...destination, ...members]) ? AUDIO_LAYER_NOTICE : CHARACTER_LAYER_NOTICE); return; }
+      const by = Math.max(-Math.min(...members.map((item) => Number(item.startTime || 0))), shift / fps);
+      if (!intoEmpty && !fitsLayer(destination, members.map((item) => ({ ...item, startTime: Number(item.startTime || 0) + by })))) { showNotice(mixesSound([...destination, ...members]) ? AUDIO_LAYER_NOTICE : CHARACTER_LAYER_NOTICE); return; }
     }
     const firstFrame = Math.min(...members.map((item) => Math.round(Math.max(0, Number(item.startTime || 0)) * fps)));
     const moveBy = Math.max(-firstFrame, shift) / fps;
@@ -5826,12 +6024,12 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // Characters whose folders were renamed (here, in another window, or since this scene was saved): the scene takes their new addresses.
   // No undo step of its own; the steps before it are brought along by the same rule when they come back.
   useEffect(() => {
-    if (!draft) return;
-    const next = withMovedPoses(draft, characterLibraryCharacters);
-    if (next === draft) return;
-    setDraft(next);
+    if (!whole) return;
+    const next = withMovedPoses(whole, characterLibraryCharacters);
+    if (next === whole) return;
+    setWhole(next);
     setDirty(true);
-  }, [draft, characterLibraryCharacters]);
+  }, [whole, characterLibraryCharacters]);
   useEffect(() => { if (rigOn && !symbolView && !rigWaiting) { const timer = window.setTimeout(() => setRigOn(null), 1500); return () => window.clearTimeout(timer); } }, [rigOn, symbolView, rigWaiting]);
   const rigSaves = useRef<Promise<void>>(Promise.resolve());
   const rigSaveCount = useRef(0);
@@ -6828,6 +7026,13 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // Stage C4c: "This project" lists each character on the scene as a folder of the poses the scene uses.
   const projectCharacterPoses = useProjectCharacterPoses(libraryOpen && !nativePoseOpen && libraryDocId === "project" ? draft?.objects || null : null,
     findCharacter, draft?.library?.folders || EMPTY_FOLDERS);
+  // The Library's Play: a character's pose, or a scene symbol (drawn by the stage's engine).
+  const librarySymbols = draft?.library?.symbols, posePlayer = projectCharacterPoses.player;
+  const libraryPlayer = useCallback((id: string): ReturnType<typeof posePlayer> => {
+    const def = isProjectPose(id) ? null : librarySymbols?.find((item) => item.id === id);
+    if (!isSceneSymbol(def)) return posePlayer(id);
+    return { frames: symbolFrames(def), fps: TIMELINE_FPS, kind: "self", draw: (canvas, frame) => { engineToolsRef.current?.drawSymbol(canvas, def.id, frame); } };
+  }, [librarySymbols, posePlayer]);
   const sceneCharacterLibrary = useSceneCharacterLibrary(libraryOpen && !nativePoseOpen ? libraryCharacterObject : null,
     libraryCharacterObject ? findCharacter(libraryDocId.slice("character:".length)) || null : null,
     { onOpen: (objectId) => { selectObject(objectId); void enterSymbol(objectId); }, onPutBack: (character) => void putBackSymbols(character),
@@ -7861,6 +8066,14 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         // Frames are selected on the timeline: Delete clears the keyframe there (Animate).
         event.preventDefault();
         event.stopImmediatePropagation();
+        // On a layer whose objects follow one another, one that is picked whole (or a sound, from any of its frames) goes itself; its frames stay, blank.
+        const objects = draftRef.current?.objects || [], gone = new Set<string>();
+        for (const key of selectionLayerIds(frames)) for (const piece of (isGroupRow(key) ? null : rowPiecesOf(rowMembersOf(objects, key))) || []) {
+          const last = Number.isFinite(piece.frames) ? piece.frame + piece.frames - 1 : Math.max(piece.frame, Math.round(duration * TIMELINE_FPS) - 1), one = piece.source;
+          if (piece.blank || one.locked || piece.frame > frames.to || last < frames.from) continue;
+          if (one.type === "audio" || ((one.type === "character" || isSymbolObject(one)) && frames.from <= piece.frame && frames.to >= last)) gone.add(piece.id);
+        }
+        if (gone.size) { mutate((data) => { data.objects = removeObjects(data.objects, gone); }); selectObject(null); return; }
         frameActionRef.current("clear-keyframe", selectionLayerIds(frames), frames.from, frames.to);
         return;
       }
@@ -7877,7 +8090,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       }
       // Removes the selected layers from this scene only; library characters are untouched.
       const ids = new Set(selectedObjectIds);
-      mutate((data) => { data.objects = data.objects.filter((item) => !ids.has(item.id)); });
+      mutate((data) => { data.objects = removeObjects(data.objects, ids); });
       selectObject(null);
       setActiveCharacterPart(null);
       setPartReplacementBrowserOpen(false);
@@ -7885,7 +8098,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
 
     window.addEventListener("keydown", deleteSelectedObject, { capture: true });
     return () => window.removeEventListener("keydown", deleteSelectedObject, { capture: true });
-  }, [activeCharacterPart, mutate, removeCharacterPart, selectObject, selectedObjectIds]);
+  }, [activeCharacterPart, duration, mutate, removeCharacterPart, selectObject, selectedObjectIds]);
 
   // Several selected parts: the change is relative (arrow keys move each part by the same amount);
   // the canvas sends per-part edits for turns and scales (transformCharacterParts).
@@ -7915,6 +8128,22 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       event.stopPropagation();
       const picked = draft.objects.filter((item) => selectedObjectIds.includes(item.id) && item.type !== "background" && item.type !== "audio" && item.type !== "empty");
       // Illustrator groups inside one layer: shapes (and text, pictures) sharing a layer group there; the timeline keeps the layer's row.
+      // Break Apart (Animate): a symbol of the scene gives its layers back, where it shows them; it stays in the Library.
+      const symbols = event.shiftKey ? draft.objects.filter((item) => selectedObjectIds.includes(item.id) && isSymbolObject(item) && !item.locked) : [];
+      if (symbols.length) {
+        const stamp = Date.now().toString(36), places = new Map(symbols.map((item) => [item.id, { ...resolveObjectTransformAtTime(item, playhead), flipX: item.flipX }]));
+        const trial = cloneScene(draft), made: string[] = [];
+        const apart = (data: EditorData, onto?: string[]) => symbols.forEach((symbol, index) => {
+          const item = data.objects.find((object) => object.id === symbol.id);
+          if (item) onto?.push(...breakApart(data, item, places.get(symbol.id)!, `${stamp}${index}`)); 
+        });
+        apart(trial, made);
+        if (!made.length) { showNotice("There is nothing in this symbol to break apart."); return; }
+        mutate((data) => apart(data, []));
+        window.setTimeout(() => changeSelection(made), 0);
+        showNotice(symbols.length === 1 ? `“${symbols[0].name}” is its own layers again. The symbol stays in the Library.` : `Broke ${symbols.length} symbols apart. They stay in the Library.`);
+        return;
+      }
       const shapeGroups = new Set(picked.map((item) => item.shapeGroup).filter((group): group is string => Boolean(group)));
       if (event.shiftKey && shapeGroups.size) {
         mutate((data) => { for (const item of data.objects) if (item.shapeGroup && shapeGroups.has(item.shapeGroup)) delete item.shapeGroup; });
@@ -7944,7 +8173,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               const drawn = resolveObjectTransformAtTime(item, playhead);
               const own = resolveObjectTransformAtTime({ ...item, groupMotion: undefined }, playhead);
               if (drawn.x !== own.x || drawn.y !== own.y) {
-                if (item.type === "character" && (item.keyframes || []).length > 0) item.keyframes = (item.keyframes || []).map((key) => ({ ...key, x: key.x + drawn.x - own.x, y: key.y + drawn.y - own.y }));
+                if ((item.keyframes || []).length > 0) item.keyframes = (item.keyframes || []).map((key) => ({ ...key, x: key.x + drawn.x - own.x, y: key.y + drawn.y - own.y }));
                 else { item.x = drawn.x; item.y = drawn.y; }
               }
               item.rotation = drawn.rotation;
@@ -8049,6 +8278,11 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       if (event.key === "Escape" && enteredObjectGroupRef.current) {
         event.preventDefault();
         stepOutObjectGroup();
+        return;
+      }
+      if (event.key === "Escape" && insideSymbolRef.current && !isShapeTool(activeToolRef.current)) {
+        event.preventDefault();
+        leaveSceneSymbol();
         return;
       }
       // Circle / Rectangle: Escape lets go of the shape just drawn, so the panel sets up the next one without changing it.
@@ -8266,7 +8500,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (!project || !draft) return;
     const next = cloneScene(draft);
     const compiled = compileAnimationPlan(next, plan, project.width, project.height);
-    historyPastRef.current.push(cloneScene(draft));
+    if (wholeRef.current) historyPastRef.current.push(cloneScene(wholeRef.current));
     if (historyPastRef.current.length > UNDO_LEVELS) historyPastRef.current.shift();
     historyFutureRef.current = [];
     setDraft(compiled.data);
@@ -8291,7 +8525,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         sourceWidth: dimensions.width, sourceHeight: dimensions.height,
         opacity: 1, startTime: 0, actionDurationMs: duration * 1000, mimeType: String(asset.metadata?.mimeType || file.type),
       };
-      mutate((data) => { data.backgroundImage = null; placeInLayer(data, layer, selectedIdsRef.current[0]); });
+      mutate((data) => { data.backgroundImage = null; placeInLayer(data, layer, selectedIdsRef.current[0], playheadRef.current); });
       selectObject(layer.id);
     } catch (error) { showNotice(error instanceof Error ? error.message : "Background upload failed", "error"); }
   };
@@ -8309,7 +8543,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         sourceWidth: dimensions.width || undefined, sourceHeight: dimensions.height || undefined,
         opacity: 1, startTime: 0, actionDurationMs: duration * 1000, mimeType: item.mimeType,
       };
-      mutate((data) => { data.backgroundImage = null; placeInLayer(data, layer, selectedIdsRef.current[0]); });
+      mutate((data) => { data.backgroundImage = null; placeInLayer(data, layer, selectedIdsRef.current[0], playheadRef.current); });
       selectObject(layer.id);
       return;
     }
@@ -8325,7 +8559,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         assetKind: "image", assetUrl: item.url, sourceWidth: width, sourceHeight: height,
         startTime: Math.max(0, playhead), mimeType: item.mimeType,
       };
-      mutate((data) => placeInLayer(data, layer, selectedIdsRef.current[0]));
+      mutate((data) => placeInLayer(data, layer, selectedIdsRef.current[0], playheadRef.current));
       selectObject(layer.id);
       return;
     }
@@ -8337,7 +8571,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       assetKind: "audio", assetUrl: item.url, startTime: audioStart, actionDurationMs: clipDuration * 1000,
       volume: 1, mimeType: item.mimeType,
     };
-    mutate((data) => placeInLayer(data, layer, selectedIdsRef.current[0]));
+    mutate((data) => placeInLayer(data, layer, selectedIdsRef.current[0], playheadRef.current));
     setDuration((current) => Math.max(current, audioStart + clipDuration));
     selectObject(layer.id);
   };
@@ -8353,7 +8587,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         assetKind: "audio", assetUrl: asset.url, startTime: audioStart, actionDurationMs: clipDuration * 1000,
         volume: 1, mimeType: String(asset.metadata?.mimeType || file.type),
       };
-      mutate((data) => placeInLayer(data, layer, selectedIdsRef.current[0]));
+      mutate((data) => placeInLayer(data, layer, selectedIdsRef.current[0], playheadRef.current));
       setDuration((current) => Math.max(current, audioStart + clipDuration));
       selectObject(layer.id);
     } catch (error) { showNotice(error instanceof Error ? error.message : "Audio upload failed", "error"); }
@@ -8493,14 +8727,20 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     for (const object of draft?.objects || []) {
       const ms = object.type === "character" && object.assetUrl ? byAsset.get(object.assetUrl) : undefined;
       if (ms && ms > 0) result[object.id] = ms / 1000;
+      const def = sceneSymbolOf(draft?.library, object.sceneSymbol);
+      if (def?.duration) result[object.id] = def.duration;
     }
     return result;
-  }, [characterLibraryActions, draft?.objects]);
+  }, [characterLibraryActions, draft?.objects, draft?.library]);
 
-  const updateLayerTiming = useCallback((id: string, patch: { startTime?: number; actionDurationMs?: number }) => {
+  const updateLayerTiming = useCallback((id: string, given: { startTime?: number; actionDurationMs?: number }, around?: (data: EditorData) => (() => void) | undefined) => {
+    let patch = given;
     const apply = (data: EditorData) => {
       const item = data.objects.find((object) => object.id === id);
       if (!item) return;
+      patch = given;
+      // What else has to follow (its neighbours on the layer), worked out before the change and done after it.
+      const follow = around?.(data);
       if (typeof patch.startTime === "number") {
         const nextStart = Math.max(0, patch.startTime);
         // Moving a whole clip carries its keyframes and motion range along with it.
@@ -8526,6 +8766,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         if (file && syncOf(item) === "stream" && (item.audioRepeat ?? 1) === 1) length = Math.min(length, file * 1000 - (Number(item.audioInMs) || 0));
         item.actionDurationMs = Math.max(1000 / TIMELINE_FPS, length);
       }
+      follow?.();
     };
     if (clipDraggingRef.current && dragHistoryRef.current) {
       setDirty(true);
@@ -8549,6 +8790,33 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     });
   }, [draft, mutate]);
 
+  /**
+   * One of the objects that follow one another on a layer (lib/layerRows rowPiecesOf) moved, trimmed or extended: it keeps to the room
+   * between its neighbours, and a blank keyframe right before or after it gives or takes the frames (Animate).
+   */
+  const updatePieceTiming = (id: string, patch: { startTime?: number; actionDurationMs?: number }) => {
+    const fps = TIMELINE_FPS;
+    const now = draftRef.current?.objects.find((item) => item.id === id);
+    if (!now) return;
+    const key = layerKeyOf(now);
+    updateLayerTiming(id, patch, (data) => {
+      const pieces = rowPiecesOf(layerMembers(data.objects, key)), at = pieces?.findIndex((piece) => piece.id === id) ?? -1;
+      if (!pieces || at < 0) return undefined;
+      const before = pieces[at - 1], after = pieces[at + 1], self = pieces[at];
+      const end = (piece: typeof self) => piece.frame + piece.frames;
+      const joinedBefore = before && end(before) === self.frame && (before.blank || self.blank) ? before : null;
+      const joinedAfter = after && end(self) === after.frame && (after.blank || self.blank) ? after : null;
+      return () => {
+        const start = Math.round(Math.max(0, Number(self.source.startTime || 0)) * fps);
+        if (joinedBefore) joinedBefore.source.actionDurationMs = Math.max(1, start - joinedBefore.frame) / fps * 1000;
+        if (joinedAfter && self.source.actionDurationMs) {
+          const from = Math.round((Math.max(0, Number(self.source.startTime || 0)) + self.source.actionDurationMs / 1000) * fps), until = end(joinedAfter);
+          if (joinedAfter.blank && from < until) { joinedAfter.source.startTime = from / fps; if (Number.isFinite(until)) joinedAfter.source.actionDurationMs = (until - from) / fps * 1000; }
+        }
+      };
+    });
+  };
+
   const generateBackground = async (prompt: string) => {
     if (!project) return;
     showNotice("Generating AI image background…");
@@ -8571,7 +8839,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         x: project.width / 2, y: project.height / 2, scale: 1, assetKind: "image", assetUrl,
         opacity: 1, startTime: 0, actionDurationMs: duration * 1000, prompt, mimeType,
       };
-      mutate((data) => { data.backgroundImage = null; placeInLayer(data, layer, selectedIdsRef.current[0]); });
+      mutate((data) => { data.backgroundImage = null; placeInLayer(data, layer, selectedIdsRef.current[0], playheadRef.current); });
       selectObject(layer.id);
       showNotice(`AI background generated via ${result.provider}`);
     } catch (error) {
@@ -8623,7 +8891,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const captureThumbnail = useCallback(async () => {
     const { project: currentProject, scene: currentScene } = useEditorStore.getState();
     const data = draftRef.current;
-    if (!currentProject || !currentScene || !data) return;
+    // (Inside a symbol the stage shows the symbol, not the scene.)
+    if (!currentProject || !currentScene || !data || insideSymbolRef.current) return;
     const firstScene = [...currentProject.scenes].sort((a, b) => a.order - b.order)[0];
     if (firstScene?.id !== currentScene.id) return;
     const image = await renderProjectThumbnail(data, currentProject.width, currentProject.height,
@@ -8715,7 +8984,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     setRender(job);
     let shown = 0;
     try {
-      const blob = await exportHere({ projectId, format, resolution, time: playhead, sceneId: scene?.id, onProgress: (percent) => {
+      const blob = await exportHere({ projectId, format, resolution, time: symbolPathRef.current[0]?.playhead ?? playhead, sceneId: scene?.id, onProgress: (percent) => {
         if (percent === shown) return;
         shown = percent;
         setRender((current) => (current?.id === job.id ? { ...current, progress: percent } : current));
@@ -8774,7 +9043,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (!file) return;
     try {
       const layer = await pictureObject(file, { x: project.width / 2, y: project.height / 2 });
-      mutate((data) => placeInLayer(data, layer, selectedIdsRef.current[0]));
+      mutate((data) => placeInLayer(data, layer, selectedIdsRef.current[0], playheadRef.current));
       selectObject(layer.id);
     } catch (error) { showNotice(error instanceof Error ? error.message : "Import failed", "error"); }
   };
@@ -8812,8 +9081,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
 
   const resetScene = () => {
     if (!scene) return;
-    setDraft(placeBackgrounds(clone(normalizeEditorData(scene.editor_data))));
-    setDuration(scene.duration_seconds);
+    setSymbolPath([]);
+    setWhole(placeBackgrounds(clone(normalizeEditorData(scene.editor_data))));
+    setWholeSeconds(scene.duration_seconds);
     setPlayhead(0);
     setPlaying(false);
     selectObject(null);
@@ -8961,13 +9231,15 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     mutate((data) => { const item = data.objects.find((object) => object.id === key); if (item) { item.name = name; delete item.layerName; } });
   };
   const toggleRowLoop = (key: string) => {
-    const characters = rowMembers(key).filter((item) => item.type === "character");
-    const next = characters.some((item) => item.loopMode === "loop") ? "once" : "loop";
+    // (A symbol of the scene loops unless it is set to play once.)
+    const loops = (item: EditorObject) => (isSymbolObject(item) ? item.loopMode !== "once" : item.loopMode === "loop");
+    const characters = rowMembers(key).filter((item) => item.type === "character" || isSymbolObject(item));
+    const next = characters.some(loops) ? "once" : "loop";
     const member = onRow(key);
-    mutate((data) => data.objects.forEach((item) => { if (member(item) && item.type === "character") item.loopMode = next; }));
+    mutate((data) => data.objects.forEach((item) => { if (member(item) && (item.type === "character" || isSymbolObject(item))) item.loopMode = next; }));
   };
   // Moving the row moves every object; trimming its start or end trims (or extends) the objects at that edge.
-  /** Split Audio at a frame: the sound under it becomes two, the second on a layer of its own just above. */
+  /** Split Audio at a frame: the sound under it becomes two on its own layer, the second from a keyframe at the cut (Animate). */
   const splitAudioAt = (rowId: string, frame: number) => {
     const time = frame / TIMELINE_FPS;
     const id = `audio-${Date.now()}`;
@@ -8976,8 +9248,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       const halves = splitSound(item, time, duration, soundLength(item.assetUrl || ""), id);
       if (!halves) continue;
       const [first, second] = halves;
-      delete second.layer;
-      delete second.layerName;
+      // One layer for both; it keeps the name it had.
+      const name = item.layerName || item.name;
+      for (const half of halves) { half.layer = layerKeyOf(item); half.layerName = name; }
       mutate((data) => {
         const index = data.objects.findIndex((object) => object.id === item.id);
         if (index >= 0) data.objects.splice(index, 1, first, second);
@@ -9218,6 +9491,14 @@ export default function EditorShell({ projectId }: { projectId: string }) {
           if (shown.length) window.setTimeout(() => changeSelection(shown), 0);
         }
         if (action === "keyframe" || action === "insert-frame") { setPlaying(false); setPlayhead(from / fps); }
+        // The new blank keyframe is picked: a character or object from the library goes in it, a drawing too (Animate).
+        const blanks = action === "blank" ? ids.filter((id) => id.startsWith("blank-") && after.has(id)) : [];
+        if (blanks.length) {
+          const layerIds = [...layerKeys];
+          setPlaying(false);
+          setPlayhead(from / fps);
+          window.setTimeout(() => { changeSelection(blanks); frameSelectionFromCanvasRef.current = false; setFrameSelection({ layerId: layerIds[0], ...(layerIds.length > 1 ? { layerIds } : {}), from, to: from }); }, 0);
+        }
       } else if (!leftover.length) {
         const why = trial.results.find((result): result is { done: false; why: string } => !result.done)?.why;
         if (why) showNotice(why);
@@ -9232,6 +9513,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // Inside a ⌘G group the timeline lists only the group's layers; inside a character (double-click),
   // only the layer that holds it.
   const rows = draft ? timelineRows(draft.objects, enteredObjectGroup) : [];
+  for (const row of rows) for (const piece of row.rowPieces || []) if (sourceDurations[piece.id]) piece.loopFrames = Math.round(sourceDurations[piece.id] * TIMELINE_FPS);
   const insideCharacterKey = selected?.type === "character" && (characterIsolated || activeCharacterPart) ? rowKeyOf(selected, enteredObjectGroup) : null;
   const rowSourceDurations: Record<string, number> = { ...sourceDurations };
   for (const row of rows) if (!(row.id in rowSourceDurations)) { const first = rowMembers(row.id).find((item) => sourceDurations[item.id]); if (first) rowSourceDurations[row.id] = sourceDurations[first.id]; }
@@ -9709,14 +9991,22 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                 </nav>
               );
             })()}
-            {enteredObjectGroup && !(selected?.type === "character" && (characterIsolated || activeCharacterPart)) && !symbolView && (
-              <nav className="cb-isolation-bar" aria-label="Inside the group">
-                <button type="button" className="cb-isolation-back" onClick={stepOutObjectGroup} title="Out of the group (Esc, or double-click empty canvas)" aria-label="Out of the group">
+            {(enteredObjectGroup || symbolPath.length > 0) && !(selected?.type === "character" && (characterIsolated || activeCharacterPart)) && !symbolView && (
+              <nav className="cb-isolation-bar" aria-label={enteredObjectGroup ? "Inside the group" : "Inside the symbol"}>
+                <button type="button" className="cb-isolation-back" onClick={() => (enteredObjectGroup ? stepOutObjectGroup() : leaveSceneSymbol())}
+                  title={`Out of the ${enteredObjectGroup ? "group" : "symbol"} (Esc, or double-click empty canvas)`} aria-label={`Out of the ${enteredObjectGroup ? "group" : "symbol"}`}>
                   <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M7 3 2 8l5 5M2.5 8H14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
                 </button>
                 <svg className="cb-isolation-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 5.5 8 3l5.5 2.5L8 8zM2.5 8.5 8 11l5.5-2.5M2.5 11.5 8 14l5.5-2.5" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" /></svg>
-                <button type="button" onClick={stepOutObjectGroup}>{scene.name || "Scene"}</button>
-                <span><i aria-hidden="true">›</i><button type="button" className="current">{draft.objects.find((item) => item.group === enteredObjectGroup)?.groupName || "Group"}</button></span>
+                <button type="button" onClick={() => (symbolPath.length ? leaveSceneSymbol(0) : stepOutObjectGroup())}>{scene.name || "Scene"}</button>
+                {symbolPath.map((step, index) => {
+                  const last = index === symbolPath.length - 1;
+                  return (
+                    <span key={`${step.id}-${index}`}><i aria-hidden="true">›</i><button type="button" className={last && !enteredObjectGroup ? "current" : ""}
+                      onClick={() => { if (!last) leaveSceneSymbol(index + 1); else if (enteredObjectGroup) stepOutObjectGroup(); }}>{sceneSymbolOf(whole?.library, step.id)?.name || "Symbol"}</button></span>
+                  );
+                })}
+                {enteredObjectGroup && <span><i aria-hidden="true">›</i><button type="button" className="current">{draft.objects.find((item) => item.group === enteredObjectGroup)?.groupName || "Group"}</button></span>}
               </nav>
             )}
             {notice && (
@@ -9770,6 +10060,11 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               enteredObjectGroup={enteredObjectGroup}
               onEnterObjectGroup={enterObjectGroup}
               onObjectGroupStepOut={stepOutObjectGroup}
+              onEnterSceneSymbol={(id) => enterGroupRow(id)}
+              insideSceneSymbol={symbolPath.length > 0}
+              onSceneSymbolStepOut={() => leaveSceneSymbol()}
+              onConvertToSymbol={() => startConvert()}
+              engineToolsRef={engineToolsRef}
               onSetGroupPivot={setGroupPivot}
               activeCharacterPart={selected?.type === "character" ? activeCharacterPart : null}
               onMoveCharacterPart={moveCharacterPart}
@@ -10024,6 +10319,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             onDuplicateLayers={duplicateRows}
             markSelection={multiFrames}
             onUpdateLayerTiming={updateRowTiming}
+            onUpdatePieceTiming={updatePieceTiming}
+            onConvertToSymbol={(keys) => startConvert(keys)}
             onToggleLayerLoop={toggleRowLoop}
             onClipDragChange={onClipDragChange}
             frameSelection={frameSelection}
@@ -10140,7 +10437,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         playhead={playhead}
         duration={duration}
         sounds={audioLayers}
-        characters={lipCharacters.filter((item, i) => lipCharacters.findIndex((other) => layerKeyOf(other) === layerKeyOf(item)) === i)}
+        characters={lipCharacters.filter((item, i) => lipCharacters.findIndex((other) => layerKeyOf(other) === layerKeyOf(item) && (other.characterId || other.id) === (item.characterId || item.id)) === i)}
         rowOf={(id) => { const item = draft.objects.find((one) => one.id === id); return item ? layerMembers(draft.objects, layerKeyOf(item)).filter((one) => one.type === "character" && (one.id === id || one.characterId === item.characterId)) : []; }}
         onScript={(id, audioScript) => patchObject(id, { audioScript })}
         onPatchMany={patchObjects}

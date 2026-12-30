@@ -14,13 +14,19 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.goneFromLibrary = exports.GONE_FROM_LIBRARY = void 0;
 exports.prepareScene = prepareScene;
 exports.loadCharacter = loadCharacter;
+exports.drawOne = drawOne;
+exports.paintedBox = paintedBox;
+exports.drawSymbolPicture = drawSymbolPicture;
 exports.pickAt = pickAt;
 exports.paintsWithin = paintsWithin;
 exports.drawSceneWith = drawSceneWith;
 exports.drawScene = drawScene;
 const document_1 = require("lib/scene/document");
 const groupMotion_1 = require("lib/groupMotion");
+const layerRows_1 = require("lib/layerRows");
+const sceneSymbols_1 = require("lib/sceneSymbols");
 const keyframes_1 = require("lib/keyframes");
+const frameRate_1 = require("lib/frameRate");
 const partKeyframes_1 = require("lib/partKeyframes");
 const drawStroke_1 = require("lib/drawStroke");
 const drawing_1 = require("lib/drawing");
@@ -54,7 +60,7 @@ const loadImage = (url) => new Promise((done) => {
 /** Loads what the scene's elements need: pictures, fonts and the native drawing of each character. */
 async function prepareScene(doc) {
     const prepared = { doc, images: new Map(), characters: new Map(), notDrawn: new Map(), textBoxes: new Map() };
-    const all = doc.layers.flatMap((layer) => layer.spans.flatMap((span) => span.elements));
+    const all = (0, document_1.allElements)(doc);
     const jobs = [];
     const picture = (url) => {
         if (!url || prepared.images.has(url))
@@ -403,10 +409,11 @@ function shownElements(prepared, options) {
     const shown = all.filter((element) => element.k !== "audio" && element.k !== "empty" && !(options.hideHidden && element.source.hidden) && !options.skip?.has(element.id));
     return shown;
 }
-let veil = null;
-/** A clear canvas of the same size, for one see-through object at a time (restore it when done). */
+const veils = [];
+/** A clear canvas of the same size, for one see-through object at a time (restore it when done); inside a see-through symbol its own. */
 function veilFor(ctx) {
-    veil ?? (veil = document.createElement("canvas"));
+    const free = veils.indexOf(ctx.canvas) + 1;
+    const veil = (veils[free] ?? (veils[free] = document.createElement("canvas")));
     if (veil.width !== ctx.canvas.width || veil.height !== ctx.canvas.height) {
         veil.width = ctx.canvas.width;
         veil.height = ctx.canvas.height;
@@ -417,7 +424,18 @@ function veilFor(ctx) {
     layer.save();
     return layer;
 }
-function drawElement(ctx, prepared, element, base, seconds, stage, away, patch, sprites) {
+/** A scene symbol's objects (lib/sceneSymbols), at the symbol's own frame, in the instance's place: its registration point on the instance's. */
+function drawSymbol(ctx, prepared, element, base, seconds, stage, away, patch, sprites, hideHidden, within) {
+    const id = element.source.sceneSymbol, { library } = prepared.doc;
+    const def = (0, sceneSymbols_1.sceneSymbolOf)(library, id), doc = (0, document_1.symbolDocument)(library, id);
+    if (!def || !doc || within.includes(id))
+        return;
+    const at = (0, sceneSymbols_1.symbolSeconds)(element.source, def, seconds), inside = { ...prepared, doc };
+    const place = base.multiply(new DOMMatrix(matrixAt(element.source, seconds, patch))).translate(-Number(def.x || 0), -Number(def.y || 0));
+    for (const one of shownElements(inside, { seconds: at, shows: (item) => (0, layerRows_1.inLayerSpan)(item.source, at), hideHidden }))
+        drawElement(ctx, inside, one, place, at, stage, away, undefined, sprites, hideHidden, [...within, id]);
+}
+function drawElement(ctx, prepared, element, base, seconds, stage, away, patch, sprites, hideHidden = false, within = []) {
     ctx.save();
     if (element.k === "character") {
         const entry = prepared.characters.get(element.id);
@@ -438,13 +456,16 @@ function drawElement(ctx, prepared, element, base, seconds, stage, away, patch, 
                 drawText(to, element, base, seconds, patch);
             else if (element.k === "prop")
                 drawProp(to, element, base, seconds, patch);
+            else if (element.k === "symbol")
+                drawSymbol(to, prepared, element, base, seconds, stage, away && to === ctx, patch, sprites, hideHidden, within);
         };
         // See-through: drawn whole first, then laid on at once, so a fill does not show through its own line (Illustrator).
         const whole = alpha < 1 && element.k !== "bitmap" ? veilFor(ctx) : null;
         if (whole)
             paint(whole);
         ctx.globalAlpha = alpha;
-        if (away) {
+        // (A symbol's objects are faded one by one, unless it was drawn whole.)
+        if (away && (whole || element.k !== "symbol")) {
             ctx.globalAlpha *= FADE_ALPHA;
             ctx.filter = FADE_FILTER;
         }
@@ -457,6 +478,69 @@ function drawElement(ctx, prepared, element, base, seconds, stage, away, patch, 
             paint(ctx);
     }
     ctx.restore();
+}
+/** Draws one element of the scene in its place (a small picture of a layer: project thumbnails, lib/stageSnapshot). */
+function drawOne(ctx, prepared, id, stage, seconds, base) {
+    const element = prepared.doc.layers.flatMap((layer) => layer.spans.flatMap((span) => span.elements)).find((item) => item.id === id);
+    if (element)
+        drawElement(ctx, prepared, element, base, seconds, stage, false);
+}
+/** What these elements paint at `seconds`, as a box in stage px (null: nothing), measured on a small picture that reaches a stage beyond every side. */
+function paintedBox(prepared, stage, ids, seconds) {
+    const k = Math.min(1, 1500 / (3 * Math.max(stage.width, stage.height)));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.ceil(stage.width * 3 * k);
+    canvas.height = Math.ceil(stage.height * 3 * k);
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const base = new DOMMatrix([k, 0, 0, k, stage.width * k, stage.height * k]);
+    for (const element of shownElements(prepared, { seconds, shows: (item) => ids.has(item.id) && (0, layerRows_1.inLayerSpan)(item.source, seconds) }))
+        drawElement(ctx, prepared, element, base, seconds, stage, false);
+    const { data, width, height } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    let x0 = width, y0 = height, x1 = -1, y1 = -1;
+    for (let y = 0; y < height; y++)
+        for (let x = 0; x < width; x++)
+            if (data[(y * width + x) * 4 + 3] > 8) {
+                if (x < x0)
+                    x0 = x;
+                if (x > x1)
+                    x1 = x;
+                if (y < y0)
+                    y0 = y;
+                if (y > y1)
+                    y1 = y;
+            }
+    return x1 < 0 ? null : { left: x0 / k - stage.width, top: y0 / k - stage.height, width: (x1 - x0 + 1) / k, height: (y1 - y0 + 1) / k };
+}
+/** Where a symbol's first painted frame is (worked out once for each change of the symbol). */
+const symbolBoxes = new WeakMap();
+/**
+ * A scene symbol's picture for the Library: the first of its frames that paints anything, fitted into the canvas; `frame`: that frame of it
+ * in the same place (the Library's Play). False: nothing to show (yet).
+ */
+function drawSymbolPicture(canvas, prepared, library, id, stage, frame) {
+    const def = (0, sceneSymbols_1.sceneSymbolOf)(library, id), doc = (0, document_1.symbolDocument)(library, id);
+    const ctx = canvas.getContext("2d");
+    if (!def || !doc || !ctx)
+        return false;
+    const inside = { ...prepared, doc }, ids = new Set(def.objects.map((o) => o.id));
+    const known = symbolBoxes.get(def.objects);
+    const starts = known ? [known.seconds] : [...new Set(def.objects.filter((o) => o.type !== "empty").map((o) => Math.max(0, Number(o.startTime || 0))))].sort((a, b) => a - b);
+    for (const first of starts) {
+        const box = known?.box ?? paintedBox(inside, stage, ids, first);
+        if (!box)
+            continue;
+        if (!known)
+            symbolBoxes.set(def.objects, { seconds: first, box });
+        const seconds = frame == null ? first : frame / frameRate_1.sceneFps;
+        const k = Math.min(canvas.width / box.width, canvas.height / box.height);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        const base = new DOMMatrix([k, 0, 0, k, canvas.width / 2 - (box.left + box.width / 2) * k, canvas.height / 2 - (box.top + box.height / 2) * k]);
+        for (const element of shownElements(inside, { seconds, shows: (item) => (0, layerRows_1.inLayerSpan)(item.source, seconds) }))
+            drawElement(ctx, inside, element, base, seconds, stage, false);
+        return true;
+    }
+    return false;
 }
 /** The box an element is picked by, in its own units about its centre: text, pictures and props (Animate picks these by their box). */
 function pickBox(ctx, prepared, element, stage) {
@@ -532,7 +616,7 @@ function pickAt(prepared, stage, options) {
         ctx.clearRect(0, 0, size, size);
         // Picked by its shape, not by how see-through it is.
         const opaque = { ...element, source: { ...element.source, opacity: 1, characterHue: 0, characterSaturation: 100, characterBrightness: 100 } };
-        drawElement(ctx, prepared, options.ink ? element : opaque, shifted, seconds, stage, false, patch);
+        drawElement(ctx, prepared, options.ink ? element : opaque, shifted, seconds, stage, false, patch, undefined, options.hideHidden);
         const data = ctx.getImageData(0, 0, size, size).data;
         for (let py = 0; py < size; py++)
             for (let px = 0; px < size; px++) {
@@ -561,7 +645,7 @@ function paintsWithin(prepared, stage, options, id) {
     canvas.height = h;
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     const shifted = new DOMMatrix().scale(k).translate(-x0, -y0).multiply(base);
-    drawElement(ctx, prepared, { ...element, source: { ...element.source, opacity: 1 } }, shifted, seconds, stage, false, live?.get(id));
+    drawElement(ctx, prepared, { ...element, source: { ...element.source, opacity: 1 } }, shifted, seconds, stage, false, live?.get(id), undefined, options.hideHidden);
     const data = ctx.getImageData(0, 0, w, h).data;
     // Any ink at all: a thin line looked at small is faint.
     for (let i = 3; i < data.length; i += 4)
@@ -575,7 +659,7 @@ const STILL_WORTH_MS = 1;
 let fontsEpoch = 0;
 const fontSet = globalThis.document?.fonts ?? globalThis.fonts;
 fontSet?.addEventListener?.("loadingdone", () => { fontsEpoch += 1; });
-const isStill = (element) => element.k !== "character" && !element.keys.length && !(element.source.group && element.source.groupMotion) && !element.source.shapeTween;
+const isStill = (element) => element.k !== "character" && element.k !== "symbol" && !element.keys.length && !(element.source.group && element.source.groupMotion) && !element.source.shapeTween;
 const sameKey = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
 function drawSceneWith(ctx, prepared, stage, options) {
     const { doc } = prepared;
@@ -660,8 +744,8 @@ function drawSceneWith(ctx, prepared, stage, options) {
         const patch = live?.get(element.id);
         // Option/Alt + drag: the original stays drawn where it was, and the copy being dragged goes on just above it.
         if (patch?.keepOriginal)
-            drawElement(ctx, prepared, element, base, seconds, stage, Boolean(faded?.(element)), patch.partEdits ? { partEdits: patch.partEdits } : undefined, options.sprites);
-        drawElement(ctx, prepared, element, base, seconds, stage, Boolean(faded?.(element)), patch, options.sprites);
+            drawElement(ctx, prepared, element, base, seconds, stage, Boolean(faded?.(element)), patch.partEdits ? { partEdits: patch.partEdits } : undefined, options.sprites, options.hideHidden);
+        drawElement(ctx, prepared, element, base, seconds, stage, Boolean(faded?.(element)), patch, options.sprites, options.hideHidden);
     }
     if (!underDrawn)
         drawUnder();
@@ -692,8 +776,11 @@ exports.decomposeMatrix = decomposeMatrix;
 exports.spanOf = spanOf;
 exports.toScene = toScene;
 exports.fromScene = fromScene;
+exports.symbolDocument = symbolDocument;
+exports.allElements = allElements;
 exports.elementsAt = elementsAt;
 const layerRows_1 = require("lib/layerRows");
+const sceneSymbols_1 = require("lib/sceneSymbols");
 // The timeline's frame grid: the project's frame rate (a live value, see lib/frameRate.ts).
 const frameRate_1 = require("lib/frameRate");
 Object.defineProperty(exports, "SCENE_FPS", { enumerable: true, get: function () { return frameRate_1.sceneFps; } });
@@ -766,7 +853,7 @@ const kindOf = (object) => {
         case "background": return "bitmap";
         case "audio": return "audio";
         case "empty": return "empty";
-        default: return object.assetKind === "image" ? "bitmap" : "prop";
+        default: return object.assetKind === "image" ? "bitmap" : object.assetKind === "symbol" ? "symbol" : "prop";
     }
 };
 const keysOf = (object) => (object.keyframes || []).map((key) => ({ ...key, f: Math.round(Number(key.time || 0) * frameRate_1.sceneFps) }));
@@ -888,6 +975,34 @@ function fromScene(doc) {
         data.library = doc.library;
     return data;
 }
+// ---------------------------------------------------------------- scene symbols (lib/sceneSymbols)
+const symbolDocs = new WeakMap();
+/** The timeline inside a scene symbol, as a scene of its own (made once per state of the library). */
+function symbolDocument(library, id) {
+    if (!library || !id)
+        return null;
+    let kept = symbolDocs.get(library);
+    if (!kept || kept.fps !== frameRate_1.sceneFps) {
+        kept = { fps: frameRate_1.sceneFps, docs: new Map() };
+        symbolDocs.set(library, kept);
+    }
+    if (!kept.docs.has(id)) {
+        const def = (0, sceneSymbols_1.sceneSymbolOf)(library, id);
+        kept.docs.set(id, def ? toScene({ background: "#ffffff", objects: def.objects, library }, def.duration) : null);
+    }
+    return kept.docs.get(id);
+}
+/** Every element of a scene, and of the symbols on it (however deep): what has to be loaded to draw it. */
+function allElements(doc, seen = new Set()) {
+    return doc.layers.flatMap((layer) => layer.spans.flatMap((span) => span.elements)).flatMap((element) => {
+        const id = element.k === "symbol" ? element.source.sceneSymbol : undefined;
+        if (!id || seen.has(id))
+            return [element];
+        seen.add(id);
+        const inside = symbolDocument(doc.library, id);
+        return [element, ...(inside ? allElements(inside, seen) : [])];
+    });
+}
 /** The elements shown at a frame, bottom to top (what C2 draws). */
 function elementsAt(doc, frame) {
     const out = [];
@@ -905,10 +1020,14 @@ function elementsAt(doc, frame) {
 defs["lib/layerRows"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.rowMembersOf = exports.rowKeyOf = exports.groupOfRow = exports.isGroupRow = exports.layerMembers = exports.layerKeyOf = void 0;
+exports.framesOverlap = exports.rowMembersOf = exports.rowKeyOf = exports.groupOfRow = exports.isGroupRow = exports.layerMembers = exports.layerKeyOf = void 0;
 exports.inLayerSpan = inLayerSpan;
 exports.mixesSound = mixesSound;
 exports.canShareLayer = canShareLayer;
+exports.fitsLayer = fitsLayer;
+exports.removeObjects = removeObjects;
+exports.rowPiecesOf = rowPiecesOf;
+exports.pieceRoom = pieceRoom;
 exports.shapeTweenSpans = shapeTweenSpans;
 exports.timelineRows = timelineRows;
 exports.retagCopies = retagCopies;
@@ -968,10 +1087,75 @@ function canShareLayer(objects) {
     const things = objects.filter((item) => item.type !== "empty");
     if (mixesSound(things))
         return false;
-    const characters = things.filter((item) => item.type === "character");
+    // (A symbol of the scene has its layer to itself as a character has: it moves by its own keyframes.)
+    const characters = things.filter((item) => item.type === "character" || item.assetKind === "symbol");
     if (!characters.length)
         return true;
     return characters.length === things.length && characters.every((item) => item.onlyParts?.length && item.assetUrl === characters[0].assetUrl);
+}
+/** An object's frames on the timeline: from its first up to (not with) `end`; Infinity: it runs on to the scene's end. */
+const framesOf = (item) => {
+    const start = Math.max(0, Number(item.startTime || 0)), from = Math.round(start * frameRate_1.sceneFps);
+    return { from, end: item.actionDurationMs ? Math.max(from + 1, Math.round((start + item.actionDurationMs / 1000) * frameRate_1.sceneFps)) : Infinity };
+};
+/** Whether two objects have a frame of the timeline in common. */
+const framesOverlap = (a, b) => { const x = framesOf(a), y = framesOf(b); return x.from < y.end && y.from < x.end; };
+exports.framesOverlap = framesOverlap;
+/**
+ * Whether `incoming` can go on a layer that holds `members` (each where its times say): a character, or a sound among sounds, may
+ * follow another on one layer (Animate), never share its frames; an audio layer holds only sound; the rest shares as canShareLayer says.
+ */
+function fitsLayer(members, incoming) {
+    if (mixesSound([...members, ...incoming]))
+        return false;
+    if (canShareLayer([...members, ...incoming]))
+        return true;
+    const solid = (list) => list.filter((item) => item.type !== "empty");
+    return !solid(members).some((item) => solid(incoming).some((other) => (0, exports.framesOverlap)(item, other)));
+}
+/** Takes objects off the scene (Delete, Cut). On a layer with other content their frames become a blank keyframe (Animate), so what follows stays in place. */
+function removeObjects(objects, ids) {
+    const left = objects.filter((item) => !ids.has(item.id));
+    const filled = new Set(left.filter((item) => item.type !== "empty").map(exports.layerKeyOf));
+    return objects.flatMap((item) => {
+        const key = (0, exports.layerKeyOf)(item);
+        // A layer left with only blank keyframes goes; so does a blank keyframe that was picked itself.
+        if (!ids.has(item.id))
+            return item.type === "empty" && !filled.has(key) && objects.some((other) => ids.has(other.id) && other.type !== "empty" && (0, exports.layerKeyOf)(other) === key) ? [] : [item];
+        if (item.type === "empty" || !filled.has(key) || left.some((other) => (0, exports.layerKeyOf)(other) === key && (0, exports.framesOverlap)(item, other)))
+            return [];
+        return [{ id: `blank-${item.id}`, type: "empty", name: "Empty layer", x: item.x, y: item.y, startTime: item.startTime, ...(item.actionDurationMs ? { actionDurationMs: item.actionDurationMs } : {}),
+                layer: key, ...(item.layerName ? { layerName: item.layerName } : {}), ...(item.group ? { group: item.group, groupName: item.groupName, ...(item.groupMotion ? { groupMotion: item.groupMotion } : {}) } : {}) }];
+    });
+}
+/** The objects of a layer in time order when they follow one another (no two on one frame); null when some are shown together. */
+function rowPiecesOf(members) {
+    if (members.length < 2)
+        return null;
+    const pieces = members.map((item) => { const { from, end } = framesOf(item); return { id: item.id, frame: from, frames: end - from, blank: item.type === "empty", source: item }; }).sort((a, b) => a.frame - b.frame);
+    return pieces.every((piece, index) => !index || pieces[index - 1].frame + pieces[index - 1].frames <= piece.frame) ? pieces : null;
+}
+/** Between which frames (`from` up to, not with, `end`) a piece can be moved or stretched: up to its neighbours, a blank keyframe next to it keeping one frame. */
+function pieceRoom(pieces, id) {
+    const at = pieces.findIndex((piece) => piece.id === id);
+    let from = 0, end = Infinity;
+    for (let i = at - 1, held = 0; i >= 0; i--) {
+        if (!pieces[i].blank) {
+            from = pieces[i].frame + pieces[i].frames + held;
+            break;
+        }
+        held += 1;
+        if (i === 0)
+            from = held;
+    }
+    for (let i = at + 1, held = 0; i < pieces.length; i++) {
+        if (!pieces[i].blank) {
+            end = pieces[i].frame - held;
+            break;
+        }
+        held += 1;
+    }
+    return { from, end };
 }
 /**
  * One timeline row per layer, bottom to top like the scene (the timeline lists them top first). A
@@ -1012,11 +1196,17 @@ function timelineRows(allObjects, enteredGroup) {
         const openEnded = members.some((item) => !item.actionDurationMs);
         const end = Math.max(...members.map((item, index) => starts[index] + Number(item.actionDurationMs || 0) / 1000));
         const characters = members.filter((item) => item.type === "character");
+        const pieces = (0, exports.isGroupRow)(key) ? null : rowPiecesOf(members);
+        const inOrder = pieces ? [...pieces].map((piece) => piece.source) : members;
         // Keyframe marks of every object (their tween arrows are left out: they belong to one object each).
         // A group's row shows the group's own motion (keyframes and tweens).
         const keyframes = (0, exports.isGroupRow)(key)
             ? (top.groupMotion?.keyframes || []).map((frame) => ({ id: frame.id, time: frame.time, x: frame.x, y: frame.y, rotation: frame.rotation, scale: frame.scale, tween: frame.tween }))
-            : members.filter((item) => item.type === "character" || (item.keyframes || []).length).flatMap((item) => (item.keyframes || []).map((frame) => ({ ...frame, tween: members.length > 1 ? false : frame.tween })));
+            : inOrder.filter((item) => item.type === "character" || (item.keyframes || []).length).flatMap((item) => {
+                const own = [...(item.keyframes || [])].sort((a, b) => a.time - b.time);
+                // Objects that follow one another keep their tweens (none runs from one into the next).
+                return own.map((frame, index) => ({ ...frame, tween: members.length > 1 && (!pieces || index === own.length - 1) ? false : frame.tween }));
+            });
         const sameType = (filled.length ? filled : members).every((item) => item.type === lead.type);
         // Each object starts a keyframe of the layer (Animate: content keyframes ◆, blank keyframes ◇).
         const rowKeys = (0, exports.isGroupRow)(key) ? undefined : Array.from(members.reduce((map, item) => {
@@ -1029,9 +1219,11 @@ function timelineRows(allObjects, enteredGroup) {
             id: key,
             type: sameType ? lead.type : characters.length ? "character" : "prop",
             rowKeys,
+            rowPieces: pieces ?? undefined,
             rowShapeTweens: (0, exports.isGroupRow)(key) ? undefined : shapeTweenSpans(members),
             // The row shows the group's name, the layer's own name (layerName, kept on every object), else its objects' names, top first.
-            name: groupName || top.layerName || [...(filled.length ? filled : members)].reverse().map((item) => item.name).filter((name, index, all) => all.indexOf(name) === index).join(", "),
+            // (Characters, sounds or symbols one after another: the first one's name stays the layer's, whoever follows; Animate's layer keeps its name too.)
+            name: groupName || top.layerName || (pieces && (characters.length || filled.some((item) => item.type === "audio" || item.assetKind === "symbol")) ? pieces.find((piece) => !piece.blank)?.source.name : "") || [...(filled.length ? filled : members)].reverse().map((item) => item.name).filter((name, index, all) => all.indexOf(name) === index).join(", "),
             layerName: groupName || top.layerName,
             startTime: start,
             actionDurationMs: openEnded ? undefined : (end - start) * 1000,
@@ -1042,8 +1234,8 @@ function timelineRows(allObjects, enteredGroup) {
             sourceAnimationClips: [],
             hidden: members.every((item) => item.hidden),
             locked: members.every((item) => item.locked),
-            loopMode: characters.some((item) => item.loopMode === "loop") ? "loop" : top.loopMode,
-            assetKind: characters.length && characters.every((item) => item.assetKind === "animate-createjs") ? "animate-createjs" : top.assetKind,
+            loopMode: characters.some((item) => item.loopMode === "loop") ? "loop" : lead.loopMode,
+            assetKind: characters.length && characters.every((item) => item.assetKind === "animate-createjs") ? "animate-createjs" : lead.assetKind,
         };
     });
 }
@@ -1113,115 +1305,343 @@ const setSceneFps = (value) => { exports.sceneFps = (0, exports.cleanFps)(value)
 exports.setSceneFps = setSceneFps;
 
 };
-defs["lib/groupMotion"] = function (exports, require) {
+defs["lib/sceneSymbols"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.isRestPose = exports.sortGroupKeyframes = void 0;
-exports.resolveGroupPose = resolveGroupPose;
-exports.applyGroupPose = applyGroupPose;
-exports.removeGroupPose = removeGroupPose;
-exports.resolveObjectTransformAtTime = resolveObjectTransformAtTime;
-exports.groupPivotAtTime = groupPivotAtTime;
-exports.composeGroupChange = composeGroupChange;
-exports.movePivot = movePivot;
-const keyframes_1 = require("lib/keyframes");
-const EPSILON = 1 / 120;
-const REST = { x: 0, y: 0, rotation: 0, scale: 1 };
-const sortGroupKeyframes = (frames = []) => [...frames].sort((a, b) => a.time - b.time);
-exports.sortGroupKeyframes = sortGroupKeyframes;
-const poseOf = (frame) => ({ x: Number(frame.x || 0), y: Number(frame.y || 0), rotation: Number(frame.rotation || 0), scale: Math.max(0.02, Number(frame.scale ?? 1)) });
-/** The group's move, turn and size at a time: held before the first and after the last keyframe,
- *  held between keyframes without a tween, eased along a tween. */
-function resolveGroupPose(motion, timeSeconds) {
-    const frames = (0, exports.sortGroupKeyframes)(motion?.keyframes || []);
-    if (!frames.length)
-        return REST;
-    const time = Math.max(0, Number(timeSeconds || 0));
-    if (time <= frames[0].time + EPSILON)
-        return poseOf(frames[0]);
-    const last = frames[frames.length - 1];
-    if (time >= last.time - EPSILON)
-        return poseOf(last);
-    for (let index = 0; index < frames.length - 1; index += 1) {
-        const left = frames[index];
-        const right = frames[index + 1];
-        if (time < left.time - EPSILON || time > right.time + EPSILON)
-            continue;
-        if (left.tween === false)
-            return poseOf(left);
-        const linear = Math.max(0, Math.min(1, (time - left.time) / Math.max(EPSILON, right.time - left.time)));
-        const t = left.tween ? (0, keyframes_1.easeProgress)(linear, left.tween.easeIn, left.tween.easeOut) : linear;
-        const a = poseOf(left);
-        const b = poseOf(right);
-        return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, rotation: a.rotation + (b.rotation - a.rotation) * t, scale: a.scale + (b.scale - a.scale) * t };
-    }
-    return REST;
-}
-const turn = (x, y, degrees) => {
-    const r = (degrees * Math.PI) / 180;
-    return { x: x * Math.cos(r) - y * Math.sin(r), y: x * Math.sin(r) + y * Math.cos(r) };
+exports.symbolObject = exports.symbolFrames = exports.objectLists = exports.sceneSymbolOf = exports.isSymbolObject = exports.isSceneSymbol = void 0;
+exports.viewOf = viewOf;
+exports.withView = withView;
+exports.symbolSeconds = symbolSeconds;
+exports.holdsSymbol = holdsSymbol;
+exports.shiftWhole = shiftWhole;
+exports.makeSceneSymbol = makeSceneSymbol;
+exports.breakApart = breakApart;
+exports.freshObjects = freshObjects;
+exports.symbolsUsed = symbolsUsed;
+const frameRate_1 = require("lib/frameRate");
+const layerSplit_1 = require("lib/layerSplit");
+const isSceneSymbol = (def) => Array.isArray(def?.objects);
+exports.isSceneSymbol = isSceneSymbol;
+/** An instance of a scene symbol on the stage. */
+const isSymbolObject = (o) => Boolean(o && o.assetKind === "symbol" && o.sceneSymbol);
+exports.isSymbolObject = isSymbolObject;
+const sceneSymbolOf = (library, id) => {
+    const def = id ? library?.symbols.find((item) => item.id === id) : undefined;
+    return (0, exports.isSceneSymbol)(def) ? def : null;
 };
-const pivotOf = (motion) => ({ x: Number(motion?.pivotX || 0), y: Number(motion?.pivotY || 0) });
-const isRestPose = (pose) => !pose.x && !pose.y && !pose.rotation && pose.scale === 1;
-exports.isRestPose = isRestPose;
-/** A member's own transform, with the group's pose on top (where it is drawn). */
-function applyGroupPose(own, motion, pose) {
-    if ((0, exports.isRestPose)(pose))
-        return own;
-    const pivot = pivotOf(motion);
-    const v = turn(own.x - pivot.x, own.y - pivot.y, pose.rotation);
-    return { ...own, x: pivot.x + pose.x + pose.scale * v.x, y: pivot.y + pose.y + pose.scale * v.y, rotation: own.rotation + pose.rotation, scale: own.scale * pose.scale };
+exports.sceneSymbolOf = sceneSymbolOf;
+/** The scene's own list of objects and each scene symbol's. */
+const objectLists = (data) => [data, ...(data.library?.symbols || []).filter(exports.isSceneSymbol)];
+exports.objectLists = objectLists;
+/**
+ * Editing inside a scene symbol: the editor works on the symbol's own objects as if they were the scene's (same stage, same timeline).
+ * `viewOf` is what it works on; `withView` puts the changed objects (and Library) back. Without a symbol both are the scene itself.
+ */
+function viewOf(data, inside) {
+    const def = (0, exports.sceneSymbolOf)(data.library, inside);
+    return def ? { ...data, objects: def.objects, backgroundImage: null } : data;
 }
-/** Where a member is drawn → its own transform (edits on the canvas are written back this way). */
-function removeGroupPose(drawn, motion, pose) {
-    if ((0, exports.isRestPose)(pose))
-        return drawn;
-    const pivot = pivotOf(motion);
-    const v = turn((drawn.x - pivot.x - pose.x) / pose.scale, (drawn.y - pivot.y - pose.y) / pose.scale, -pose.rotation);
-    return { x: pivot.x + v.x, y: pivot.y + v.y, rotation: drawn.rotation - pose.rotation, scale: drawn.scale / pose.scale };
+function withView(data, view, inside) {
+    if (!(0, exports.sceneSymbolOf)(data.library, inside))
+        return view;
+    const library = view.library || data.library;
+    return { ...view, objects: data.objects, backgroundImage: data.backgroundImage, library: { ...library, symbols: library.symbols.map((def) => (def.id === inside ? { ...def, objects: view.objects } : def)) } };
 }
-/** Where an object is drawn at a time: its own position (a character's keyframes), size and turn,
- *  moved by its group's motion. */
-function resolveObjectTransformAtTime(object, timeSeconds) {
-    // Characters, and pictures / drawings / text that have keyframes (a classic tween between two of their keyframes).
-    const own = object.type === "character" || (object.keyframes || []).length
-        ? (0, keyframes_1.resolveCharacterTransformAtTime)(object, timeSeconds)
-        : { x: Number(object.x || 0), y: Number(object.y || 0), scale: Number(object.scale || 1), rotation: Number(object.rotation || 0) };
-    return object.group && object.groupMotion ? applyGroupPose(own, object.groupMotion, resolveGroupPose(object.groupMotion, timeSeconds)) : own;
+/** How many frames the symbol's own timeline has. */
+const symbolFrames = (def) => Math.max(1, Math.round(Number(def.duration || 0) * frameRate_1.sceneFps));
+exports.symbolFrames = symbolFrames;
+/** The symbol's own time (seconds, on its frames) an instance shows at scene time `seconds`: from the frame it starts at, looping
+ *  (Animate's Graphic: Loop) or, played once, holding its last frame. */
+function symbolSeconds(o, def, seconds) {
+    const frames = (0, exports.symbolFrames)(def);
+    const gone = Math.max(0, Math.floor((seconds - Math.max(0, Number(o.startTime || 0)) + Math.max(0, Number(o.sourceOffsetMs || 0)) / 1000) * frameRate_1.sceneFps + 1e-3));
+    return (o.loopMode === "once" ? Math.min(gone, frames - 1) : gone % frames) / frameRate_1.sceneFps;
 }
-/** The group's registration point where it is drawn now (null: not set — the group box centre is used). */
-function groupPivotAtTime(motion, timeSeconds) {
-    if (!motion || motion.pivotX == null || motion.pivotY == null)
+/** Whether symbol `id` is, or somewhere inside it holds, symbol `other` (a symbol cannot go inside itself). */
+function holdsSymbol(library, id, other, seen = new Set()) {
+    if (id === other)
+        return true;
+    if (seen.has(id))
+        return false;
+    seen.add(id);
+    return ((0, exports.sceneSymbolOf)(library, id)?.objects || []).some((o) => o.sceneSymbol && holdsSymbol(library, o.sceneSymbol, other, seen));
+}
+/** Everything with a time of its own on an object, `dt` seconds later: its frames, and what follows the scene's clock (mouths, its group's motion). */
+function shiftWhole(item, dt) {
+    if (!dt)
+        return;
+    (0, layerSplit_1.shiftObjectTimes)(item, dt);
+    const ms = dt * 1000;
+    if (item.lipSync)
+        item.lipSync = {
+            ...item.lipSync,
+            keys: item.lipSync.keys.map(([at, ...rest]) => [at + ms, ...rest]),
+            ...(item.lipSync.pitch ? { pitch: item.lipSync.pitch.map(([at, value]) => [at + ms, value]) } : {}),
+        };
+    if (item.groupMotion?.keyframes)
+        item.groupMotion = { ...item.groupMotion, keyframes: item.groupMotion.keyframes.map((key) => ({ ...key, time: Math.max(0, key.time + dt) })) };
+}
+const newId = (prefix) => `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+/** A new instance of a scene symbol, its registration point at (x, y). */
+const symbolObject = (def, x, y) => ({
+    id: newId("symbol-"), type: "prop", name: def.name, assetKind: "symbol", sceneSymbol: def.id, x, y, scale: 1, rotation: 0, opacity: 1,
+    startTime: 0, actionDurationMs: (0, exports.symbolFrames)(def) / frameRate_1.sceneFps * 1000, loopMode: "loop", keyframes: [],
+});
+exports.symbolObject = symbolObject;
+/**
+ * Convert to Symbol: the objects `ids` go into a new symbol and one instance stands in their place (at the place of the top one, on a
+ * layer of its own). `box`: what they cover on the stage, its middle is the registration point; `stamp` makes the ids. Changes `data`;
+ * nothing looks different.
+ */
+function makeSceneSymbol(data, ids, name, box, sceneSeconds, enteredGroup, stamp) {
+    const members = data.objects.filter((o) => ids.has(o.id));
+    if (!members.some((o) => o.type !== "empty"))
         return null;
-    const pose = resolveGroupPose(motion, timeSeconds);
-    return { x: Number(motion.pivotX) + pose.x, y: Number(motion.pivotY) + pose.y };
+    const startOf = (o) => Math.max(0, Number(o.startTime || 0));
+    const filled = members.filter((o) => o.type !== "empty");
+    const start = Math.min(...filled.map(startOf));
+    const end = Math.max(...filled.map((o) => (o.actionDurationMs ? startOf(o) + o.actionDurationMs / 1000 : sceneSeconds)), start + 1 / frameRate_1.sceneFps);
+    // Made inside a ⌘G group: the instance is in the group in their place (moved by it, as they were).
+    const within = enteredGroup && members.every((o) => o.group === enteredGroup) ? members[0] : null;
+    // Objects that ran on to the scene's end (no length of their own) end with it in here too.
+    const def = {
+        id: `sym-${stamp}`, name, children: [], duration: end - start,
+        x: box.left + box.width / 2, y: box.top + box.height / 2, width: Math.max(1, box.width), height: Math.max(1, box.height),
+        objects: members.map((o) => {
+            const inside = { ...o };
+            if (within) {
+                delete inside.group;
+                delete inside.groupName;
+                delete inside.groupMotion;
+            }
+            if (!inside.actionDurationMs)
+                inside.actionDurationMs = Math.max(1 / frameRate_1.sceneFps, end - startOf(o)) * 1000;
+            shiftWhole(inside, -start);
+            return inside;
+        }),
+    };
+    const instance = {
+        ...(0, exports.symbolObject)(def, def.x, def.y), id: `symbol-${stamp}`, startTime: start, actionDurationMs: (end - start) * 1000,
+        ...(within ? { group: within.group, groupName: within.groupName, ...(within.groupMotion ? { groupMotion: within.groupMotion } : {}) } : {}),
+    };
+    const top = data.objects.indexOf(members[members.length - 1]);
+    const at = data.objects.slice(0, top + 1).filter((o) => !ids.has(o.id)).length;
+    data.objects = data.objects.filter((o) => !ids.has(o.id));
+    data.objects.splice(at, 0, instance);
+    data.library = { ...(data.library || { symbols: [] }), symbols: [...(data.library?.symbols || []), def] };
+    return { def, instance };
 }
 /**
- * A change made to the whole group on the canvas — every member turned by dRotation, sized by
- * dScale and then moved so that a member drawn at `before` lands at `after` — written into the
- * group's pose (the keyframe being edited): pose' = change ∘ pose.
+ * Break Apart (⇧⌘G) an instance: the symbol's objects are put on the scene where and when the instance shows them (its move, size, turn
+ * and flip at `seconds` put on each of them; the symbol stays in the Library). Changes `data`; returns the new objects' ids.
  */
-function composeGroupChange(motion, pose, dRotation, dScale, before, after) {
-    const pivot = pivotOf(motion);
-    // change(q) = dScale·turn(q) + t, with t fixed by the member: after = dScale·turn(before) + t.
-    const turnedBefore = turn(before.x, before.y, dRotation);
-    const t = { x: after.x - dScale * turnedBefore.x, y: after.y - dScale * turnedBefore.y };
-    // The new pose keeps the same pivot: pivot + move' = change(pivot + move).
-    const moved = turn(pivot.x + pose.x, pivot.y + pose.y, dRotation);
-    return { x: dScale * moved.x + t.x - pivot.x, y: dScale * moved.y + t.y - pivot.y, rotation: pose.rotation + dRotation, scale: Math.max(0.02, pose.scale * dScale) };
-}
-/** Moving the registration point keeps the group where it is: each keyframe's move absorbs it. */
-function movePivot(motion, pivotX, pivotY) {
-    const old = pivotOf(motion);
-    const dx = pivotX - old.x;
-    const dy = pivotY - old.y;
-    const keyframes = (motion.keyframes || []).map((frame) => {
-        const pose = poseOf(frame);
-        const v = turn(dx, dy, pose.rotation);
-        return { ...frame, x: pose.x + pose.scale * v.x - dx, y: pose.y + pose.scale * v.y - dy };
+function breakApart(data, instance, placement, stamp) {
+    const def = (0, exports.sceneSymbolOf)(data.library, instance.sceneSymbol);
+    if (!def)
+        return [];
+    const start = Math.max(0, Number(instance.startTime || 0)), skipped = Math.max(0, Number(instance.sourceOffsetMs || 0)) / 1000;
+    const until = instance.actionDurationMs ? start + instance.actionDurationMs / 1000 : Infinity;
+    const stretch = Math.sqrt(Math.abs((placement.stretchX ?? 1) * (placement.stretchY ?? 1))) || 1;
+    const k = (placement.scale || 1) * stretch, turn = (placement.rotation || 0) * Math.PI / 180, flip = Boolean(placement.flipX);
+    const at = (x, y) => {
+        const dx = (flip ? -1 : 1) * (x - Number(def.x || 0)) * k, dy = (y - Number(def.y || 0)) * k;
+        return { x: placement.x + dx * Math.cos(turn) - dy * Math.sin(turn), y: placement.y + dx * Math.sin(turn) + dy * Math.cos(turn) };
+    };
+    const angle = (own) => (placement.rotation || 0) + (flip ? -own : own);
+    // Layers, groups and objects of their own: another instance broken apart has its own too.
+    const fresh = new Map();
+    const renew = (tag) => { if (!fresh.has(tag))
+        fresh.set(tag, `${tag.split("-")[0]}-${stamp}${fresh.size.toString(36)}`); return fresh.get(tag); };
+    const pieces = def.objects.flatMap((o) => {
+        const item = JSON.parse(JSON.stringify({ ...o, nativePose: undefined }));
+        if (o.nativePose)
+            item.nativePose = o.nativePose;
+        // (An object without a layer tag is a layer by its own id.)
+        item.id = renew(o.id);
+        if (item.layer)
+            item.layer = renew(item.layer);
+        if (item.group)
+            item.group = renew(item.group);
+        if (item.shapeGroup)
+            item.shapeGroup = renew(item.shapeGroup);
+        shiftWhole(item, start - skipped);
+        const from = Math.max(0, Number(o.startTime || 0)) + start - skipped, to = Math.min(until, item.actionDurationMs ? from + item.actionDurationMs / 1000 : until);
+        if (to - Math.max(start, from) < 0.5 / frameRate_1.sceneFps)
+            return [];
+        if (from < start) {
+            if (item.type === "character" || item.sceneSymbol)
+                item.sourceOffsetMs = Number(item.sourceOffsetMs || 0) + (start - from) * 1000;
+            item.startTime = start;
+        }
+        if (Number.isFinite(to))
+            item.actionDurationMs = (to - Math.max(start, from)) * 1000;
+        Object.assign(item, at(Number(o.x || 0), Number(o.y || 0)), { scale: Number(o.scale || 1) * k, rotation: angle(Number(o.rotation || 0)) });
+        if (flip)
+            item.flipX = !o.flipX;
+        if (item.keyframes)
+            item.keyframes = item.keyframes.map((key) => ({ ...key, ...at(key.x, key.y), ...(key.look ? { scale: Number(key.scale ?? 1) * k, rotation: angle(Number(key.rotation || 0)) } : {}) }));
+        if (item.groupMotion) {
+            // The group's own motion happens about its pivot, in the symbol's axes: they are turned and sized with it.
+            const motion = item.groupMotion, pivot = motion.pivotX != null && motion.pivotY != null ? at(motion.pivotX, motion.pivotY) : null;
+            item.groupMotion = { ...motion, ...(pivot ? { pivotX: pivot.x, pivotY: pivot.y } : {}),
+                ...(motion.keyframes ? { keyframes: motion.keyframes.map((key) => {
+                        const dx = (flip ? -1 : 1) * key.x * k, dy = key.y * k;
+                        return { ...key, x: dx * Math.cos(turn) - dy * Math.sin(turn), y: dx * Math.sin(turn) + dy * Math.cos(turn), rotation: flip ? -key.rotation : key.rotation };
+                    }) } : {}) };
+        }
+        return [item];
     });
-    return { ...motion, pivotX, pivotY, keyframes };
+    const index = data.objects.indexOf(instance);
+    data.objects.splice(index, 1, ...pieces);
+    return pieces.filter((o) => o.type !== "empty").map((o) => o.id);
 }
+/** A copy of a scene symbol's objects with ids, layers and groups of their own (Duplicate in the Library). */
+function freshObjects(objects, stamp) {
+    const fresh = new Map();
+    const renew = (tag) => { if (!fresh.has(tag))
+        fresh.set(tag, `${tag.split("-")[0]}-${stamp}${fresh.size.toString(36)}`); return fresh.get(tag); };
+    return objects.map((o) => {
+        const item = JSON.parse(JSON.stringify({ ...o, nativePose: undefined }));
+        if (o.nativePose)
+            item.nativePose = o.nativePose;
+        item.id = renew(o.id);
+        for (const tag of ["layer", "group", "shapeGroup"])
+            if (item[tag])
+                item[tag] = renew(item[tag]);
+        return item;
+    });
+}
+/** The scene symbols these objects show (and the symbols inside those), for a copy that goes to another scene. */
+function symbolsUsed(library, objects) {
+    const found = new Map();
+    const look = (list) => {
+        for (const o of list) {
+            const def = library?.symbols.find((item) => item.id === (o.sceneSymbol || o.symbolId));
+            if (!def || found.has(def.id))
+                continue;
+            found.set(def.id, def);
+            look(def.objects || []);
+        }
+    };
+    look(objects);
+    return [...found.values()];
+}
+
+};
+defs["lib/layerSplit"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.newLayerId = void 0;
+exports.extractFrames = extractFrames;
+exports.shiftObjectTimes = shiftObjectTimes;
+const keyframes_1 = require("lib/keyframes");
+const partKeyframes_1 = require("lib/partKeyframes");
+/**
+ * Animate's "drag frames to another layer" for CB Studio, where a layer holds one object: the
+ * object cut down to frames a..b (inclusive, 0-based), moved `shift` frames. The piece looks on
+ * every one of its frames as the object did there — its own animation (sourceOffsetMs), position
+ * and part keyframes inside the range (with keyframes added at the cuts mid-tween), clips and
+ * motion range — and nothing outside the range comes along.
+ */
+const uid = (prefix) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+function extractFrames(item, a, b, shift, fps, id = item.id) {
+    const from = a / fps;
+    const to = b / fps;
+    const dt = shift / fps;
+    const inRange = (time) => Math.round(time * fps) >= a && Math.round(time * fps) <= b;
+    const piece = JSON.parse(JSON.stringify(item));
+    piece.id = id;
+    const oldStart = Math.max(0, Number(item.startTime || 0));
+    piece.startTime = Math.max(0, from + dt);
+    piece.actionDurationMs = ((b - a + 1) / fps) * 1000;
+    // Its own animation carries on from where these frames were (talk windows are in layer time).
+    const skipped = Math.max(0, from - oldStart);
+    if (item.sourceAnimationClips?.length) {
+        piece.sourceAnimationClips = item.sourceAnimationClips
+            .map((clip) => ({ ...clip, start: clip.start - skipped }))
+            .filter((clip) => clip.start + clip.duration > 0 && clip.start < (b - a + 1) / fps);
+    }
+    else if (skipped > 0)
+        piece.sourceOffsetMs = Math.max(0, Number(item.sourceOffsetMs || 0)) + skipped * 1000;
+    // Position keyframes: those in range, plus keyframes at the cuts so a tween cut in two keeps its path.
+    const keys = (0, keyframes_1.sortKeyframes)(item.keyframes || []);
+    if (keys.length) {
+        const kept = keys.filter((key) => inRange(key.time)).map((key) => ({ ...key }));
+        const at = (time, tween) => {
+            const state = (0, keyframes_1.resolveCharacterTransformAtTime)(item, time);
+            // Keys with their own size / turn / stretch: the cut key takes the ones shown there too.
+            const look = keys.some((key) => key.look) ? { look: true, scale: state.scale, rotation: state.rotation, stretchX: state.stretchX, stretchY: state.stretchY } : {};
+            return { id: uid("kf"), time, x: state.x, y: state.y, ...look, generatedBy: "manual", tween };
+        };
+        if (!kept.some((key) => Math.round(key.time * fps) === a)) {
+            const left = [...keys].reverse().find((key) => key.time < from);
+            kept.unshift(at(from, left && keys.some((key) => key.time > from) ? left.tween : false));
+        }
+        if (!kept.some((key) => Math.round(key.time * fps) === b) && keys.some((key) => key.time > to) && keys.some((key) => key.time < to))
+            kept.push(at(to, false));
+        piece.keyframes = kept.map((key) => ({ ...key, time: Math.max(0, key.time + dt) }));
+    }
+    // Part keyframes, the same way (before a part's first keyframe its base edit shows: nothing to add).
+    if (item.partKeyframes) {
+        const parts = {};
+        for (const [part, frames] of Object.entries(item.partKeyframes)) {
+            const sorted = [...frames].sort((x, y) => x.time - y.time);
+            const kept = sorted.filter((frame) => inRange(frame.time)).map((frame) => ({ ...frame }));
+            const cut = (time) => {
+                const values = (0, partKeyframes_1.partKeyframeValuesAt)(sorted, time);
+                return values ? { ...values, id: uid("pkf"), time, generatedBy: "manual" } : null;
+            };
+            if (!kept.some((frame) => Math.round(frame.time * fps) === a)) {
+                const first = cut(from);
+                if (first)
+                    kept.unshift(first);
+            }
+            if (!kept.some((frame) => Math.round(frame.time * fps) === b) && sorted.some((frame) => frame.time > to)) {
+                const last = cut(to);
+                if (last)
+                    kept.push(last);
+            }
+            if (kept.length)
+                parts[part] = kept.map((frame) => ({ ...frame, time: Math.max(0, frame.time + dt) }));
+        }
+        piece.partKeyframes = parts;
+    }
+    // Timeline clips and the motion range: the part inside the range.
+    if (item.animationClips?.length) {
+        piece.animationClips = item.animationClips
+            .filter((clip) => clip.start < to + 1 / fps && clip.start + clip.duration > from)
+            .map((clip) => {
+            const start = Math.max(clip.start, from);
+            const end = Math.min(clip.start + clip.duration, to + 1 / fps);
+            return { ...clip, id: id === item.id ? clip.id : uid("clip"), start: start + dt, duration: end - start };
+        });
+    }
+    if (item.manualMotionRange) {
+        const start = Math.max(item.manualMotionRange.start, from);
+        const end = Math.min(item.manualMotionRange.end, to);
+        piece.manualMotionRange = end > start && (piece.keyframes || []).length >= 2
+            ? { ...item.manualMotionRange, start: start + dt, end: end + dt }
+            : null;
+    }
+    return piece;
+}
+/** Moves everything timed on a layer by `dt` seconds (keyframes, part keyframes, clips, motion range). */
+function shiftObjectTimes(item, dt) {
+    if (!dt)
+        return;
+    item.startTime = Math.max(0, Number(item.startTime || 0) + dt);
+    if (item.keyframes?.length)
+        item.keyframes = item.keyframes.map((key) => ({ ...key, time: Math.max(0, key.time + dt) }));
+    if (item.partKeyframes) {
+        item.partKeyframes = Object.fromEntries(Object.entries(item.partKeyframes).map(([part, frames]) => [part, frames.map((frame) => ({ ...frame, time: Math.max(0, frame.time + dt) }))]));
+    }
+    if (item.animationClips?.length)
+        item.animationClips = item.animationClips.map((clip) => ({ ...clip, start: Math.max(0, clip.start + dt) }));
+    if (item.manualMotionRange)
+        item.manualMotionRange = { ...item.manualMotionRange, start: item.manualMotionRange.start + dt, end: item.manualMotionRange.end + dt };
+}
+const newLayerId = () => uid("layer");
+exports.newLayerId = newLayerId;
 
 };
 defs["lib/keyframes"] = function (exports, require) {
@@ -1507,6 +1927,117 @@ const partEditMatrix = (state) => {
     return { a11: sx * (c - s * ty), a12: sy * (c * tx - s), a21: sx * (s + c * ty), a22: sy * (s * tx + c) };
 };
 exports.partEditMatrix = partEditMatrix;
+
+};
+defs["lib/groupMotion"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.isRestPose = exports.sortGroupKeyframes = void 0;
+exports.resolveGroupPose = resolveGroupPose;
+exports.applyGroupPose = applyGroupPose;
+exports.removeGroupPose = removeGroupPose;
+exports.resolveObjectTransformAtTime = resolveObjectTransformAtTime;
+exports.groupPivotAtTime = groupPivotAtTime;
+exports.composeGroupChange = composeGroupChange;
+exports.movePivot = movePivot;
+const keyframes_1 = require("lib/keyframes");
+const EPSILON = 1 / 120;
+const REST = { x: 0, y: 0, rotation: 0, scale: 1 };
+const sortGroupKeyframes = (frames = []) => [...frames].sort((a, b) => a.time - b.time);
+exports.sortGroupKeyframes = sortGroupKeyframes;
+const poseOf = (frame) => ({ x: Number(frame.x || 0), y: Number(frame.y || 0), rotation: Number(frame.rotation || 0), scale: Math.max(0.02, Number(frame.scale ?? 1)) });
+/** The group's move, turn and size at a time: held before the first and after the last keyframe,
+ *  held between keyframes without a tween, eased along a tween. */
+function resolveGroupPose(motion, timeSeconds) {
+    const frames = (0, exports.sortGroupKeyframes)(motion?.keyframes || []);
+    if (!frames.length)
+        return REST;
+    const time = Math.max(0, Number(timeSeconds || 0));
+    if (time <= frames[0].time + EPSILON)
+        return poseOf(frames[0]);
+    const last = frames[frames.length - 1];
+    if (time >= last.time - EPSILON)
+        return poseOf(last);
+    for (let index = 0; index < frames.length - 1; index += 1) {
+        const left = frames[index];
+        const right = frames[index + 1];
+        if (time < left.time - EPSILON || time > right.time + EPSILON)
+            continue;
+        if (left.tween === false)
+            return poseOf(left);
+        const linear = Math.max(0, Math.min(1, (time - left.time) / Math.max(EPSILON, right.time - left.time)));
+        const t = left.tween ? (0, keyframes_1.easeProgress)(linear, left.tween.easeIn, left.tween.easeOut) : linear;
+        const a = poseOf(left);
+        const b = poseOf(right);
+        return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, rotation: a.rotation + (b.rotation - a.rotation) * t, scale: a.scale + (b.scale - a.scale) * t };
+    }
+    return REST;
+}
+const turn = (x, y, degrees) => {
+    const r = (degrees * Math.PI) / 180;
+    return { x: x * Math.cos(r) - y * Math.sin(r), y: x * Math.sin(r) + y * Math.cos(r) };
+};
+const pivotOf = (motion) => ({ x: Number(motion?.pivotX || 0), y: Number(motion?.pivotY || 0) });
+const isRestPose = (pose) => !pose.x && !pose.y && !pose.rotation && pose.scale === 1;
+exports.isRestPose = isRestPose;
+/** A member's own transform, with the group's pose on top (where it is drawn). */
+function applyGroupPose(own, motion, pose) {
+    if ((0, exports.isRestPose)(pose))
+        return own;
+    const pivot = pivotOf(motion);
+    const v = turn(own.x - pivot.x, own.y - pivot.y, pose.rotation);
+    return { ...own, x: pivot.x + pose.x + pose.scale * v.x, y: pivot.y + pose.y + pose.scale * v.y, rotation: own.rotation + pose.rotation, scale: own.scale * pose.scale };
+}
+/** Where a member is drawn → its own transform (edits on the canvas are written back this way). */
+function removeGroupPose(drawn, motion, pose) {
+    if ((0, exports.isRestPose)(pose))
+        return drawn;
+    const pivot = pivotOf(motion);
+    const v = turn((drawn.x - pivot.x - pose.x) / pose.scale, (drawn.y - pivot.y - pose.y) / pose.scale, -pose.rotation);
+    return { x: pivot.x + v.x, y: pivot.y + v.y, rotation: drawn.rotation - pose.rotation, scale: drawn.scale / pose.scale };
+}
+/** Where an object is drawn at a time: its own position (a character's keyframes), size and turn,
+ *  moved by its group's motion. */
+function resolveObjectTransformAtTime(object, timeSeconds) {
+    // Characters, and pictures / drawings / text that have keyframes (a classic tween between two of their keyframes).
+    const own = object.type === "character" || (object.keyframes || []).length
+        ? (0, keyframes_1.resolveCharacterTransformAtTime)(object, timeSeconds)
+        : { x: Number(object.x || 0), y: Number(object.y || 0), scale: Number(object.scale || 1), rotation: Number(object.rotation || 0) };
+    return object.group && object.groupMotion ? applyGroupPose(own, object.groupMotion, resolveGroupPose(object.groupMotion, timeSeconds)) : own;
+}
+/** The group's registration point where it is drawn now (null: not set — the group box centre is used). */
+function groupPivotAtTime(motion, timeSeconds) {
+    if (!motion || motion.pivotX == null || motion.pivotY == null)
+        return null;
+    const pose = resolveGroupPose(motion, timeSeconds);
+    return { x: Number(motion.pivotX) + pose.x, y: Number(motion.pivotY) + pose.y };
+}
+/**
+ * A change made to the whole group on the canvas — every member turned by dRotation, sized by
+ * dScale and then moved so that a member drawn at `before` lands at `after` — written into the
+ * group's pose (the keyframe being edited): pose' = change ∘ pose.
+ */
+function composeGroupChange(motion, pose, dRotation, dScale, before, after) {
+    const pivot = pivotOf(motion);
+    // change(q) = dScale·turn(q) + t, with t fixed by the member: after = dScale·turn(before) + t.
+    const turnedBefore = turn(before.x, before.y, dRotation);
+    const t = { x: after.x - dScale * turnedBefore.x, y: after.y - dScale * turnedBefore.y };
+    // The new pose keeps the same pivot: pivot + move' = change(pivot + move).
+    const moved = turn(pivot.x + pose.x, pivot.y + pose.y, dRotation);
+    return { x: dScale * moved.x + t.x - pivot.x, y: dScale * moved.y + t.y - pivot.y, rotation: pose.rotation + dRotation, scale: Math.max(0.02, pose.scale * dScale) };
+}
+/** Moving the registration point keeps the group where it is: each keyframe's move absorbs it. */
+function movePivot(motion, pivotX, pivotY) {
+    const old = pivotOf(motion);
+    const dx = pivotX - old.x;
+    const dy = pivotY - old.y;
+    const keyframes = (motion.keyframes || []).map((frame) => {
+        const pose = poseOf(frame);
+        const v = turn(dx, dy, pose.rotation);
+        return { ...frame, x: pose.x + pose.scale * v.x - dx, y: pose.y + pose.scale * v.y - dy };
+    });
+    return { ...motion, pivotX, pivotY, keyframes };
+}
 
 };
 defs["lib/drawStroke"] = function (exports, require) {

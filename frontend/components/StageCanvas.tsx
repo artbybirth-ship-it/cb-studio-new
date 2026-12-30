@@ -27,7 +27,9 @@ import PenOverlay, { type PenMode, type ShapeBox, type ShapeDrag } from "@/compo
 import DirectOverlay from "@/components/DirectOverlay";
 import TextBaselines from "@/components/TextBaselines";
 import { LiveScene } from "@/lib/scene/live";
-import { drawSceneWith, paintsWithin, pickAt, type LivePatch } from "@/lib/scene/render";
+import { drawSceneWith, paintsWithin, pickAt, type LivePatch, drawOne, drawSymbolPicture, paintedBox } from "@/lib/scene/render";
+import { isSymbolObject, sceneSymbolOf } from "@/lib/sceneSymbols";
+import { setSymbolPainter } from "@/lib/stageSnapshot";
 import { GestureSprites } from "@/lib/scene/sprites";
 import { isPinching } from "@/lib/mobile/stageView";
 import { backgroundBox } from "@/lib/scene/backgroundBox";
@@ -120,6 +122,15 @@ type Props = {
   onEnterObjectGroup?: (group: string, id: string) => void;
   /** Inside a group: a double-click on empty canvas steps out of it. */
   onObjectGroupStepOut?: () => void;
+  /** Double-click on a symbol of the scene (F8, lib/sceneSymbols): inside it the stage shows the symbol's own objects; a double-click on
+   *  empty canvas there steps out. */
+  onEnterSceneSymbol?: (objectId: string) => void;
+  insideSceneSymbol?: boolean;
+  onSceneSymbolStepOut?: () => void;
+  /** Right-click › Convert to Symbol (F8), for what is selected. */
+  onConvertToSymbol?: () => void;
+  /** What the scene engine can tell the editor. */
+  engineToolsRef?: MutableRefObject<EngineTools | null>;
   /** A selected ⌘G group's registration point dragged (or double-clicked back to the centre), in stage px where it is drawn now. */
   onSetGroupPivot?: (group: string, x: number, y: number) => void;
   activeCharacterPart?: CharacterPartKey | null;
@@ -410,7 +421,13 @@ export type CharacterPartsAccess = {
   cbPartSymbolName?: (key: string) => string;
 };
 
-export default function StageCanvas({ data, width, height, selectedObjectId, selectedObjectIds, onSelectionChange, onMoveMany, onDuplicateMoved, onCopyDrawings, toolMode = "transform", penMode = null, penStyle = { strokeColor: "#000000", strokeWidth: 1 }, penShape, onPenMode, onPenCreate, onPenEdit, onRectCorners, directSelect = false, editingText = null, onCreateText, onExpand, onDrawnRig, onEditText, onTextInput, onTextEditEnd, textSizeRef, transparencyGrid = false, clipToStage = false, isPlaying, playhead, onSelect, onMove, onTransform, onTransformMany, enteredObjectGroup = null, onEnterObjectGroup, onObjectGroupStepOut, onSetGroupPivot, activeCharacterPart = null, onMoveCharacterPart, onTransformCharacterPart: onTransformCharacterPartProp, onSetCharacterPartPivot, onActiveCharacterPart, onCharacterPartDoubleClick, characterPartEntered = false, frameAccessRef, engineFitRef, colourFrameAccessRef, partsAccessRef, rotateTool = false, transformPointTool = null, scaleLinked = true, onTransformPointDialog, onCutPath, onCutMiss, onErase = null, transformAccessRef, viewCenterRef, layerGeometryRef, blockDoubleClick = false, symbolView = null, onSymbolDoubleClick, onSymbolDragStart, onSymbolBoxSelect, canEnterSymbol, onSymbolHandleStart, onSymbolDeselect, onSymbolContext, onSymbolPivotReset, symbolBox, onEnterSymbol, characterIsolated = false, onDistributeParts, onAutoRig, onSwapCharacter, onLipSync, onTogglePartSelection, onPartsInBox, onIsolationEmptyClick, onIsolationStepOut, onTransformCharacterParts, selectionBox: boxTool = true, colorPickActive = false, colorPickCursor = "pick", onColorPick, onCharacterPartsReady, renderMode = false, renderSeekRevision = 0, zoom = 1, onZoomChange, onFitScaleChange, viewResetRevision = 0, viewStorageKey, viewApiRef, onionSkin = null, posePainter = null, engineRedrawRef, playClock, engineCoversRef, sceneSeconds }: Props) {
+/** What the scene engine tells the editor: what these objects paint at the playhead (stage px), and a Library symbol's picture (false: not yet). */
+export type EngineTools = {
+  boxOf: (ids: ReadonlySet<string>) => { left: number; top: number; width: number; height: number } | null;
+  drawSymbol: (canvas: HTMLCanvasElement, id: string, frame?: number) => boolean;
+};
+
+export default function StageCanvas({ data, width, height, selectedObjectId, selectedObjectIds, onSelectionChange, onMoveMany, onDuplicateMoved, onCopyDrawings, toolMode = "transform", penMode = null, penStyle = { strokeColor: "#000000", strokeWidth: 1 }, penShape, onPenMode, onPenCreate, onPenEdit, onRectCorners, directSelect = false, editingText = null, onCreateText, onExpand, onDrawnRig, onEditText, onTextInput, onTextEditEnd, textSizeRef, transparencyGrid = false, clipToStage = false, isPlaying, playhead, onSelect, onMove, onTransform, onTransformMany, enteredObjectGroup = null, onEnterObjectGroup, onObjectGroupStepOut, onEnterSceneSymbol, insideSceneSymbol, onSceneSymbolStepOut, onConvertToSymbol, engineToolsRef, onSetGroupPivot, activeCharacterPart = null, onMoveCharacterPart, onTransformCharacterPart: onTransformCharacterPartProp, onSetCharacterPartPivot, onActiveCharacterPart, onCharacterPartDoubleClick, characterPartEntered = false, frameAccessRef, engineFitRef, colourFrameAccessRef, partsAccessRef, rotateTool = false, transformPointTool = null, scaleLinked = true, onTransformPointDialog, onCutPath, onCutMiss, onErase = null, transformAccessRef, viewCenterRef, layerGeometryRef, blockDoubleClick = false, symbolView = null, onSymbolDoubleClick, onSymbolDragStart, onSymbolBoxSelect, canEnterSymbol, onSymbolHandleStart, onSymbolDeselect, onSymbolContext, onSymbolPivotReset, symbolBox, onEnterSymbol, characterIsolated = false, onDistributeParts, onAutoRig, onSwapCharacter, onLipSync, onTogglePartSelection, onPartsInBox, onIsolationEmptyClick, onIsolationStepOut, onTransformCharacterParts, selectionBox: boxTool = true, colorPickActive = false, colorPickCursor = "pick", onColorPick, onCharacterPartsReady, renderMode = false, renderSeekRevision = 0, zoom = 1, onZoomChange, onFitScaleChange, viewResetRevision = 0, viewStorageKey, viewApiRef, onionSkin = null, posePainter = null, engineRedrawRef, playClock, engineCoversRef, sceneSeconds }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const frameRefs = useRef<Map<string, HTMLIFrameElement>>(new Map());
   // Characters drawn natively (those with edits from the native editor): the canvas that stands in for the player's, and whether it is showing yet.
@@ -1745,6 +1762,16 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     const toCanvas = (clientX: number, clientY: number) => ({ x: (clientX - rect.left) * s.browserZoomFactor * ratio, y: (clientY - rect.top) * s.browserZoomFactor * ratio });
     return { engine, stage: s.stage, zoomFactor: s.browserZoomFactor, options, toCanvas };
   };
+  if (engineToolsRef) engineToolsRef.current = {
+    boxOf: (ids) => (engineRef.current ? paintedBox(engineRef.current.prepared, { width, height }, ids, playhead) : null),
+    drawSymbol: (canvas, id, frame) => Boolean(engineRef.current && data.library && engineRef.current.loading === 0 && drawSymbolPicture(canvas, engineRef.current.prepared, data.library, id, { width, height }, frame)),
+  };
+  // Pictures of the scene made elsewhere (project thumbnails, a colour picker) have the engine draw its symbols.
+  useEffect(() => {
+    if (!engineOn || renderMode) return;
+    setSymbolPainter((ctx, id, seconds, k) => { if (engineRef.current) drawOne(ctx, engineRef.current.prepared, id, { width, height }, seconds, new DOMMatrix([k, 0, 0, k, 0, 0])); });
+    return () => setSymbolPainter(null);
+  }, [engineOn, renderMode, width, height]);
   const enginePick = (clientX: number, clientY: number, can: (object: EditorObject) => boolean): EditorObject | null => {
     const view = engineView();
     if (!view) return null;
@@ -2672,14 +2699,14 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
   // Right-click a character (or its selected parts) › Edit Symbol, Distribute to Layers (Animate).
   const [symbolMenu, setSymbolMenu] = useState<{ x: number; y: number; objectId: string } | null>(null);
   // Right-click on a drawing or text: its menu (Expand…). The object is selected first unless it is already in the selection.
-  const [shapeMenu, setShapeMenu] = useState<{ x: number; y: number } | null>(null);
+  const [shapeMenu, setShapeMenu] = useState<{ x: number; y: number; symbol?: string } | null>(null);
   const openShapeMenu = (event: ReactMouseEvent<HTMLElement>, object: EditorObject) => {
     if (!onExpand || renderMode) return;
     if (redirectToPainted(event, "contextmenu")) return;
     event.preventDefault();
     event.stopPropagation();
     if (!selectedIds.includes(object.id)) onSelect(object.id);
-    setShapeMenu({ x: event.clientX, y: event.clientY });
+    setShapeMenu({ x: event.clientX, y: event.clientY, ...(isSymbolObject(object) ? { symbol: object.id } : {}) });
   };
   useEffect(() => {
     if (!shapeMenu) return;
@@ -2693,7 +2720,8 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
     if (!onEnterSymbol && !onDistributeParts) return;
     event.preventDefault();
     event.stopPropagation();
-    if (object.id !== selectedObjectId) onSelect(object.id);
+    // (Among several selected, the selection stays: Convert to Symbol takes all of it.)
+    if (object.id !== selectedObjectId && !selectedIds.includes(object.id)) onSelect(object.id);
     setSymbolMenu({ x: event.clientX, y: event.clientY, objectId: object.id });
   };
   useEffect(() => {
@@ -4677,6 +4705,18 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
             onEnterObjectGroup(object.group, object.id);
             return;
           }
+          if (object && isSymbolObject(object) && !object.locked && onEnterSceneSymbol) {
+            event.preventDefault();
+            event.stopPropagation();
+            onEnterSceneSymbol(object.id);
+            return;
+          }
+          if (insideSceneSymbol && !enteredObjectGroup && !object && !selectedObject && onSceneSymbolStepOut) {
+            event.preventDefault();
+            event.stopPropagation();
+            onSceneSymbolStepOut();
+            return;
+          }
           // Inside a group, a double-click on empty canvas (or on the faded scene) steps out of it.
           if (enteredObjectGroup && !object && onObjectGroupStepOut) {
             event.preventDefault();
@@ -4766,7 +4806,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
               className={`cb-stage-prop cb-stage-background-layer ${object.locked && !renderMode ? "cb-layer-locked" : ""} ${selectedIds.includes(object.id) && !renderMode ? "selected" : ""}`}
               style={{ left: `${shown.x}px`, top: `${shown.y}px`, opacity: object.opacity ?? 1, zIndex: 100 + index, width: `${box.width}px`, height: `${box.height}px`,
                 transform: layerTransformCss(object, shown.rotation || 0, shown.scale || 1, stretchNow(object).x, stretchNow(object).y), transformOrigin: "50% 50%" }}
-              onPointerDown={(event) => beginDrag(event, object)}>
+              onPointerDown={(event) => beginDrag(event, object)} onContextMenu={(event) => openShapeMenu(event, object)}>
               <img className="cb-stage-background" src={object.assetUrl} alt="" draggable={false} />
               {renderSelectionGizmo(object, selectedIds.includes(object.id))}
             </div>
@@ -4949,6 +4989,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
                   transformOrigin: "50% 50%",
                 }}
                 onPointerDown={(event) => beginDrag(event, object)}
+                onContextMenu={(event) => openShapeMenu(event, object)}
               >
                 <img src={object.assetUrl} alt={object.name} draggable={false} />
                 {renderSelectionGizmo(object, selected)}
@@ -5022,6 +5063,20 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
             );
           }
 
+          if (isSymbolObject(object)) {
+            // A symbol of the scene: its box, about its registration point; the engine draws what is in it.
+            const def = sceneSymbolOf(data.library, object.sceneSymbol);
+            return (
+              <div key={object.id} data-editor-object-id={object.id} data-symbol-focus={inFocus(object) ? "" : undefined} data-engine-drawn={enginePaints(object) ? "" : undefined}
+                className={`cb-stage-prop cb-stage-symbol ${lockClass} ${selected && !renderMode ? "selected" : ""}`}
+                style={{ ...baseStyle, width: `${def?.width || 130}px`, height: `${def?.height || 130}px`,
+                  transform: layerTransformCss(object, resolvedTransform.rotation || 0, resolvedTransform.scale || 1, stretchNow(object).x, stretchNow(object).y), transformOrigin: "50% 50%" }}
+                onPointerDown={(event) => beginDrag(event, object)} onContextMenu={(event) => openShapeMenu(event, object)}>
+                {renderSelectionGizmo(object, selected)}
+              </div>
+            );
+          }
+
           return (
             <div
               key={object.id}
@@ -5031,6 +5086,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
               className={`cb-stage-prop ${lockClass} ${selected && !renderMode ? "selected" : ""}`}
               style={{ ...baseStyle, background: object.fillColor || "#17343a", transform: layerTransformCss(object, resolvedTransform.rotation || 0, resolvedTransform.scale || 1, stretchNow(object).x, stretchNow(object).y), transformOrigin: "50% 50%" }}
               onPointerDown={(event) => beginDrag(event, object)}
+              onContextMenu={(event) => openShapeMenu(event, object)}
             >
               <span>◇</span><small>{object.name}</small>{renderSelectionGizmo(object, selected)}
             </div>
@@ -5211,9 +5267,13 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
       )}
       {shapeMenu && (
         <div className="cb-frame-menu cb-symbol-menu cb-shape-menu" role="menu" style={{ left: shapeMenu.x, top: shapeMenu.y }} onPointerDown={(event) => event.stopPropagation()}>
-          <button type="button" role="menuitem" onClick={() => { setShapeMenu(null); onExpand?.(); }}
-            title="Expand (Illustrator): lines become filled shapes that look the same, a fill a shape of its own, text the outlines of its letters">Expand…<kbd>⌘E</kbd></button>
-          {onDrawnRig && <><span className="cb-frame-menu-sep" aria-hidden="true" />
+          {shapeMenu.symbol && onEnterSceneSymbol && <button type="button" role="menuitem" onClick={() => { const id = shapeMenu.symbol!; setShapeMenu(null); onEnterSceneSymbol(id); }}>Edit Symbol<kbd>double-click</kbd></button>}
+          {onConvertToSymbol && <><button type="button" role="menuitem" onClick={() => { setShapeMenu(null); onConvertToSymbol(); }}
+            title="What is selected becomes one symbol: one row to move, zoom and tween; double-click it to work inside">Convert to Symbol<kbd>F8</kbd></button>
+            {objects.some((item) => selectedIds.includes(item.id) && (item.type === "drawing" || item.type === "text")) && <span className="cb-frame-menu-sep" aria-hidden="true" />}</>}
+          {objects.some((item) => selectedIds.includes(item.id) && (item.type === "drawing" || item.type === "text")) && <button type="button" role="menuitem" onClick={() => { setShapeMenu(null); onExpand?.(); }}
+            title="Expand (Illustrator): lines become filled shapes that look the same, a fill a shape of its own, text the outlines of its letters">Expand…<kbd>⌘E</kbd></button>}
+          {onDrawnRig && objects.some((item) => selectedIds.includes(item.id) && item.type === "drawing") && <><span className="cb-frame-menu-sep" aria-hidden="true" />
             <button type="button" role="menuitem" title="A character drawn here: each part on its own layer, and its parts named (select all its drawings first)" onClick={() => { setShapeMenu(null); onDrawnRig(); }}>Auto rig</button></>}
         </div>
       )}
@@ -5225,6 +5285,8 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
             return object ? <button type="button" role="menuitem" onClick={() => { const at = symbolMenu; setSymbolMenu(null); onSelect(object.id); requestCharacterPartAtPoint(object, at.x, at.y, true); }}>Select Parts<kbd>⌥ double-click</kbd></button> : null;
           })()}
           {onAutoRig && canEnterSymbol?.(symbolMenu.objectId) && <button type="button" role="menuitem" title="Name the parts of this pose" onClick={() => { const id = symbolMenu.objectId; setSymbolMenu(null); onAutoRig(id); }}>Auto rig</button>}
+          {onConvertToSymbol && <button type="button" role="menuitem" onClick={() => { setSymbolMenu(null); onConvertToSymbol(); }}
+            title="What is selected becomes one symbol: one row to move, zoom and tween; double-click it to work inside">Convert to Symbol<kbd>F8</kbd></button>}
           {onDistributeParts && <>
             <span className="cb-frame-menu-sep" aria-hidden="true" />
             <button type="button" role="menuitem" onClick={() => { setSymbolMenu(null); onDistributeParts("animated"); }}

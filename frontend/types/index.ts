@@ -28,7 +28,7 @@ export type ArrowHead = "none" | "arrow" | "open" | "barbed" | "half" | "circle"
 export type BrushKind = "scribble" | "watercolour" | "blurry" | "ink" | "chalk" | "marker";
 /** Brush Stroke panel: the brush tip (small round, large round, flat calligraphic, tapered round). */
 export type BrushTip = "round" | "roundLarge" | "flat" | "tapered";
-export type EditorAssetKind = "placeholder" | "animate-createjs" | "image" | "audio";
+export type EditorAssetKind = "placeholder" | "animate-createjs" | "image" | "audio" | "symbol";
 
 /** Character-part keys come from each source character manifest. */
 export type CharacterPartKey = string;
@@ -182,6 +182,9 @@ export type GroupMotion = {
   keyframes?: GroupKeyframe[];
 };
 
+/** One object among those that follow one another on a layer: its frames (`frames`: Infinity runs to the scene's end). */
+export type RowPiece = { id: string; frame: number; frames: number; blank: boolean; source: EditorObject; loopFrames?: number };
+
 export type AnimationClip = {
   id: string;
   type: "gesture" | "move" | "talk";
@@ -322,6 +325,8 @@ export type EditorObject = {
   /** Library: this drawing is part of an instance (its ⌘G group) of this symbol: which of the symbol's drawings it is, and where the instance
    *  stands. Editing it changes the symbol and every other instance; moving the whole instance changes only `symbolTf`. */
   symbolId?: string;
+  /** An instance of a scene symbol (assetKind "symbol", lib/sceneSymbols): the Library symbol whose objects are drawn in its place. */
+  sceneSymbol?: string;
   symbolChild?: string;
   symbolTf?: SymbolPlacement;
   assetKind?: EditorAssetKind;
@@ -392,6 +397,9 @@ export type EditorObject = {
   manualMotionRange?: ManualMotionRange | null;
   /** Timeline rows only (lib/layerRows timelineRows): where a layer's keyframes start (one per object on it), and which are blank (Stage C3c). */
   rowKeys?: Array<{ frame: number; blank: boolean }>;
+  /** Timeline rows only: the objects of a layer that follow one another on it (one character after another, the halves of a split
+   *  sound), first to last, blank keyframes among them; each is drawn and handled as a piece of its own (lib/layerRows rowPiecesOf). */
+  rowPieces?: RowPiece[];
   /** Timeline rows only: the layer's shape tweens (a drawing turning into the next keyframe's drawing), first to last frame. */
   rowShapeTweens?: Array<{ from: number; to: number; id: string; ease: number }>;
   /** Source-aware colour edits. Keys are character-defined regions such as skin, shirt, hair, selectedPart. */
@@ -422,7 +430,10 @@ export type EditorObject = {
 export type SymbolPlacement = { x: number; y: number; scale: number; rotation: number; flipX: boolean };
 /** Library (⌘L, Animate's Library): a symbol made with Convert to Symbol (F8); its drawings are kept in the symbol's own space. */
 /** A Library symbol. Locked: it can't be edited, renamed or deleted (its instances can still be placed and moved). */
-export type LibrarySymbol = { id: string; name: string; folder?: string; locked?: boolean; children: EditorObject[] };
+export type LibrarySymbol = { id: string; name: string; folder?: string; locked?: boolean; children: EditorObject[];
+  /** A scene symbol (F8 on more than drawings, lib/sceneSymbols): its objects as on a stage of their own (`children` stays empty), the
+   *  length of its own timeline in seconds, its registration point and the size of its box about that point. */
+  objects?: EditorObject[]; duration?: number; x?: number; y?: number; width?: number; height?: number };
 export type ProjectLibrary = { symbols: LibrarySymbol[]; folders?: string[] };
 
 export type EditorData = {

@@ -20,6 +20,7 @@
  */
 import type { CharacterKeyframe, EditorData, EditorObject, ProjectLibrary } from "@/types";
 import { layerKeyOf } from "../layerRows";
+import { sceneSymbolOf } from "../sceneSymbols";
 // The timeline's frame grid: the project's frame rate (a live value, see lib/frameRate.ts).
 import { sceneFps as SCENE_FPS } from "../frameRate";
 export { SCENE_FPS };
@@ -29,7 +30,7 @@ export const SCENE_VERSION = 1;
 
 /** [a, b, c, d, tx, ty]: x' = a·x + c·y + tx, y' = b·x + d·y + ty (canvas setTransform order, as lib/native). */
 export type Matrix = [number, number, number, number, number, number];
-export type SceneElementKind = "character" | "drawing" | "text" | "bitmap" | "prop" | "audio" | "empty";
+export type SceneElementKind = "character" | "drawing" | "text" | "bitmap" | "prop" | "symbol" | "audio" | "empty";
 /** A motion key (CharacterKeyframe) on the frame grid: `f` is its frame; `time` stays exact for the way back. */
 export type SceneMotionKey = CharacterKeyframe & { f: number };
 export type SceneElement = {
@@ -146,7 +147,7 @@ const kindOf = (object: EditorObject): SceneElementKind => {
     case "background": return "bitmap";
     case "audio": return "audio";
     case "empty": return "empty";
-    default: return object.assetKind === "image" ? "bitmap" : "prop";
+    default: return object.assetKind === "image" ? "bitmap" : object.assetKind === "symbol" ? "symbol" : "prop";
   }
 };
 export const keysOf = (object: EditorObject): SceneMotionKey[] =>
@@ -248,6 +249,31 @@ export function fromScene(doc: SceneDocument): EditorData {
   if ("backgroundImage" in doc) data.backgroundImage = doc.backgroundImage;
   if (doc.library) data.library = doc.library;
   return data;
+}
+
+// ---------------------------------------------------------------- scene symbols (lib/sceneSymbols)
+
+const symbolDocs = new WeakMap<ProjectLibrary, { fps: number; docs: Map<string, SceneDocument | null> }>();
+/** The timeline inside a scene symbol, as a scene of its own (made once per state of the library). */
+export function symbolDocument(library: ProjectLibrary | undefined, id: string | undefined): SceneDocument | null {
+  if (!library || !id) return null;
+  let kept = symbolDocs.get(library);
+  if (!kept || kept.fps !== SCENE_FPS) { kept = { fps: SCENE_FPS, docs: new Map() }; symbolDocs.set(library, kept); }
+  if (!kept.docs.has(id)) {
+    const def = sceneSymbolOf(library, id);
+    kept.docs.set(id, def ? toScene({ background: "#ffffff", objects: def.objects, library }, def.duration) : null);
+  }
+  return kept.docs.get(id)!;
+}
+/** Every element of a scene, and of the symbols on it (however deep): what has to be loaded to draw it. */
+export function allElements(doc: SceneDocument, seen = new Set<string>()): SceneElement[] {
+  return doc.layers.flatMap((layer) => layer.spans.flatMap((span) => span.elements)).flatMap((element) => {
+    const id = element.k === "symbol" ? element.source.sceneSymbol : undefined;
+    if (!id || seen.has(id)) return [element];
+    seen.add(id);
+    const inside = symbolDocument(doc.library, id);
+    return [element, ...(inside ? allElements(inside, seen) : [])];
+  });
 }
 
 /** The elements shown at a frame, bottom to top (what C2 draws). */

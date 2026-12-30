@@ -2453,6 +2453,8 @@ header .cb-header-user-icon:focus-visible{outline:2px solid #8ca3f8;outline-offs
 .cb-span-empty{background-color:#8a8a8a;cursor:default}
 .cb-span-handle{position:absolute;top:0;bottom:0;width:7px;z-index:6;cursor:ew-resize}
 .cb-span-handle.left{left:-3px}.cb-span-handle.right{right:-3px}
+/* Objects that follow one another on a layer: each edge belongs to the side of the cut it is on. */
+[data-piece]>.cb-span-handle.left{left:0;width:4px}[data-piece]>.cb-span-handle.right{right:0;width:6px}
 .cb-span-handle:hover:after{content:"";position:absolute;top:3px;bottom:3px;left:2px;width:3px;border-radius:2px;background:#fff}
 .cb-span-end{position:absolute;top:0;bottom:0;z-index:3;pointer-events:none}
 .cb-span-end:after{content:"";position:absolute;left:50%;top:50%;width:min(7px,calc(var(--cb-cell) - 2px));height:12px;transform:translate(-50%,-50%);background:#ececec;border:1px solid #111;box-sizing:border-box}
@@ -4610,6 +4612,16 @@ button.cb-rig-pill.cb-rig-exit{position:absolute;right:18px;top:14px}
 .studio-stage-host.cb-cut-tool:not(.space-panning),.studio-stage-host.cb-cut-tool:not(.space-panning) *{cursor:var(--cb-cut-cursor)!important}
 /* Blank keyframes inside a layer with content: the empty-frame colour over the layer's span (clicks go to the lane below). */
 .cb-frame-span.cb-blank-stretch{pointer-events:none;z-index:2}
+/* After F7 (Animate): the frames of a blank keyframe are dark up to the next keyframe, its mark a hollow circle, the content before it ended. */
+.cb-frame-timeline .cb-frame-span.cb-blank-stretch{background-color:#3a3a3a;background-image:repeating-linear-gradient(90deg,#1c1c1c 0 1px,transparent 1px var(--cb-cell))}
+.cb-frame-timeline .cb-track-lane .cb-blank-stretch ~ .cb-keyframe-cell.blank{background:transparent}
+.cb-frame-timeline .cb-track-lane .cb-blank-stretch ~ .cb-keyframe-cell.blank i{width:min(8px,calc(var(--cb-cell) - 3px));border:1.5px solid #e4e4e4;border-radius:50%;background:transparent;transform:translate(-50%,-50%)}
+/* A symbol of the scene (F8): one row, blue frames and stripe; ⤵ goes inside */
+.cb-frame-timeline .cb-frame-span.cb-span-symbol{background-color:#3d5f9c}
+.cb-frame-timeline .cb-timeline-row.is-symbol .cb-layer-name{box-shadow:inset 3px 0 0 #7fb0ff,inset 0 -2px 0 #2e2e2e}
+.cb-frame-timeline .cb-timeline-row.is-symbol.selected .cb-layer-name{box-shadow:inset 3px 0 0 #7fb0ff,inset 6px 0 0 #a9c9ff,inset 0 -2px 0 #2e2e2e}
+/* …and on the stage: its (invisible) box; the engine draws what is in it */
+.cb-stage-prop.cb-stage-symbol{display:block;padding:0;border:0;border-radius:0;background:transparent!important}
 
 /* Library pose cards still being drawn (CharacterThumb): a soft pulse instead of a white box. */
 .cb-thumb-wait{display:block;width:100%;height:100%;border-radius:inherit;background:linear-gradient(100deg,rgba(255,255,255,0) 30%,rgba(255,255,255,.07) 50%,rgba(255,255,255,0) 70%) #2f2f31;background-size:200% 100%;animation:cb-thumb-wait 1.3s ease-in-out infinite}

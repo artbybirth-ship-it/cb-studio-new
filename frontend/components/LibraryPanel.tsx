@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { EditorObject } from "@/types";
+import type { EditorObject, LibrarySymbol } from "@/types";
 import PanelClose from "@/components/PanelClose";
 import { pathsBounds } from "@/lib/drawing";
 import { drawingShapes, MITER_LIMIT } from "@/lib/drawStroke";
@@ -34,6 +34,20 @@ export function SymbolPreview({ children, size = 40 }: { children: EditorObject[
       ))}
     </svg>
   );
+}
+
+/** A scene symbol's picture (F8 on whole layers): drawn by the stage's engine, asked again until everything in it has loaded. */
+export function SceneSymbolPreview({ def, size = 40, draw }: { def: LibrarySymbol; size?: number; draw: (canvas: HTMLCanvasElement) => boolean }) {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+  const drawRef = useRef(draw);
+  drawRef.current = draw;
+  useEffect(() => {
+    let timer = 0, tries = 0;
+    const look = () => { if (ref.current && !drawRef.current(ref.current) && (tries += 1) < 60) timer = window.setTimeout(look, 250); };
+    timer = window.setTimeout(look, 30);
+    return () => window.clearTimeout(timer);
+  }, [def.objects, def.width, def.height, size]);
+  return <canvas ref={ref} width={size * 2} height={size * 2} style={{ width: size, height: size, display: "block" }} aria-hidden="true" />;
 }
 
 /** Inside a character: its own symbols (the Animate file's library), drawn by the character's renderer. */

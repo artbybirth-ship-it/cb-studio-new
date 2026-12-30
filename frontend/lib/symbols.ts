@@ -10,6 +10,7 @@
  * every other instance of that symbol is drawn again from it.
  */
 import type { EditorData, EditorObject, LibrarySymbol, SymbolPlacement } from "@/types";
+import { objectLists } from "./sceneSymbols";
 
 const IDENTITY: SymbolPlacement = { x: 0, y: 0, scale: 1, rotation: 0, flipX: false };
 /** What says where an object stands (and on which layer, in which group, for how long), as opposed to what it looks like. */
@@ -72,17 +73,21 @@ export function instanceMembers(def: LibrarySymbol, tf: SymbolPlacement, group: 
   });
 }
 
-/** Keeps the library and its instances in step after a change of the scene (see the top of this file). Changes `data` in place. */
+/** Keeps the library and its instances in step after a change of the scene (see the top of this file), those inside scene symbols
+ *  (lib/sceneSymbols) too. Changes `data` in place. */
 export function syncSymbols(data: EditorData) {
   const symbols = data.library?.symbols || [];
   const byId = new Map(symbols.map((s) => [s.id, s]));
   // A drawing whose symbol is gone, or that left its instance's group (⇧⌘G: Break Apart), is a plain drawing again.
-  for (const o of data.objects) if (o.symbolId && (!byId.has(o.symbolId) || !o.group)) unlink(o);
+  const lists = objectLists(data);
+  for (const { objects } of lists) for (const o of objects) if (o.symbolId && (!byId.has(o.symbolId) || !o.group)) unlink(o);
   if (!symbols.length) return;
   const instances = new Map<string, EditorObject[]>();
-  for (const o of data.objects) if (o.symbolId && o.group) instances.set(o.group, [...(instances.get(o.group) || []), o]);
+  /** The list each instance is on: the scene's, or a scene symbol's. */
+  const listOf = new Map<string, { objects: EditorObject[] }>();
+  for (const list of lists) for (const o of list.objects) if (o.symbolId && o.group) { instances.set(o.group, [...(instances.get(o.group) || []), o]); listOf.set(o.group, list); }
   // A drawing made inside an instance (its group entered) joins the symbol.
-  for (const o of data.objects) if (!o.symbolId && o.group && o.type === "drawing" && instances.has(o.group)) instances.get(o.group)!.push(o);
+  for (const { objects } of lists) for (const o of objects) if (!o.symbolId && o.group && o.type === "drawing" && instances.has(o.group)) instances.get(o.group)!.push(o);
   const changedBy = new Map<string, string>();
   /** Instances of locked symbols whose drawings were changed: drawn again from the symbol. */
   const reverted = new Set<string>();
@@ -117,9 +122,9 @@ export function syncSymbols(data: EditorData) {
     const keep = new Map(members.filter((m) => m.symbolChild).map((m) => [m.symbolChild!, m]));
     const template = members.find((m) => m.symbolId) || members[0];
     const fresh = instanceMembers(def, tf, group, template, keep);
-    const at = data.objects.indexOf(members[0]);
-    data.objects = data.objects.filter((o) => !members.includes(o));
-    data.objects.splice(Math.max(0, Math.min(at, data.objects.length)), 0, ...fresh);
+    const list = listOf.get(group)!, at = list.objects.indexOf(members[0]);
+    list.objects = list.objects.filter((o) => !members.includes(o));
+    list.objects.splice(Math.max(0, Math.min(at, list.objects.length)), 0, ...fresh);
   };
   // Every other instance of a changed symbol is drawn again from it, where it stands.
   for (const [sid, from] of changedBy) {
@@ -158,9 +163,13 @@ export function newInstance(def: LibrarySymbol, at: { x: number; y: number }, te
   return instanceMembers(def, { x: at.x, y: at.y, scale: 1, rotation: 0, flipX: false }, newId("group-"), { ...template, groupName: def.name });
 }
 
-/** How many instances of each symbol are on the scene. */
+/** How many instances of each symbol are on the scene (and inside its scene symbols). */
 export function usesOf(data: EditorData): Map<string, number> {
   const groups = new Map<string, Set<string>>();
-  for (const o of data.objects) if (o.symbolId && o.group) { if (!groups.has(o.symbolId)) groups.set(o.symbolId, new Set()); groups.get(o.symbolId)!.add(o.group); }
+  const count = (symbol: string, instance: string) => { if (!groups.has(symbol)) groups.set(symbol, new Set()); groups.get(symbol)!.add(instance); };
+  for (const { objects } of objectLists(data)) for (const o of objects) {
+    if (o.symbolId && o.group) count(o.symbolId, o.group);
+    if (o.sceneSymbol) count(o.sceneSymbol, o.id);
+  }
   return new Map([...groups].map(([id, set]) => [id, set.size]));
 }

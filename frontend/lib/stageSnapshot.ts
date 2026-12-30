@@ -68,6 +68,11 @@ const drawText = (context: CanvasRenderingContext2D, object: EditorObject, eleme
   });
 };
 
+/** Draws a symbol of the scene (lib/sceneSymbols) as the open editor's engine does, on a picture `k` times the stage's size. */
+type SymbolPainter = (context: CanvasRenderingContext2D, id: string, seconds: number, k: number) => void;
+let symbolPainter: SymbolPainter | null = null;
+export const setSymbolPainter = (painter: SymbolPainter | null) => { symbolPainter = painter; };
+
 /**
  * The scene at `seconds`, `width` px wide. `characterCap` limits each character's own drawing (px),
  * `firstFrameOnly` keeps only what starts on the first frame (thumbnails).
@@ -119,6 +124,7 @@ export async function renderStage(data: EditorData, projectWidth: number, projec
         });
         continue;
       }
+      if (object.assetKind === "symbol") { context.save(); symbolPainter?.(context, object.id, seconds, k); context.restore(); continue; }
       const element = elementFor(object.id);
       if (object.type === "character") {
         const frame = element?.querySelector<HTMLIFrameElement>("iframe[data-animate-player]");
