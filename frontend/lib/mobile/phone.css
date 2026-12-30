@@ -455,8 +455,21 @@ html.cb-phone body { overscroll-behavior: none; }
   }
 }
 /* The header's Lip Sync button: short; Home shrinks to its picture, so the project's tab keeps room for its name. */
-.cb-phone:has(.cb-lip-open) .cb-editor-home-button { width: 36px !important; padding: 0 !important; }
-.cb-phone:has(.cb-lip-open) .cb-editor-home-button img { width: 16px; height: 16px; object-fit: cover; object-position: left; }
+.cb-phone:has(.cb-lip-open) .cb-editor-home-button { width: 36px !important; padding: 0 !important; border-radius: 17px; background: #606060 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23fff'%3E%3Cpath d='M12 3 2 12h3v8h5v-6h4v6h5v-8h3z'/%3E%3C/svg%3E") center / 19px no-repeat !important; }
+.cb-phone:has(.cb-lip-open) .cb-editor-home-button img { display: none !important; }
 .cb-phone .cb-lip-open { left: 50px; width: 40px; padding: 0; font-size: 0; }
 .cb-phone .cb-lip-open::after { content: "Lip"; font-size: 13px; }
 .cb-phone:has(.cb-lip-open) .cb-project-tabs { left: 94px !important; }
+
+/* Edit Envelope (746 px wide on the desktop): as wide as the screen, the waveforms shrunk into it, bigger points and trim bars to hold.
+ */
+.cb-phone .cb-envelope {
+  left: 8px !important; right: 8px; top: auto !important; bottom: 8px; width: auto !important; max-width: 760px; margin: 0 auto;
+  max-height: calc(100dvh - 16px); overflow-y: auto;
+}
+.cb-phone .cb-envelope svg { width: 100%; height: auto; }
+.cb-phone .cb-envelope header { cursor: default; }
+.cb-phone .cb-envelope .point { width: 22px; height: 22px; transform: translate(-7px, -7px); }
+.cb-phone .cb-envelope .edge { width: 16px; transform: translateX(-5px); }
+.cb-phone .cb-envelope footer button { flex: 1; height: 40px; padding: 0; }
+.cb-phone .cb-envelope footer i { display: none; }
