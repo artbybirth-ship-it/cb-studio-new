@@ -1211,11 +1211,13 @@ function timelineRows(allObjects, enteredGroup) {
             });
         const sameType = (filled.length ? filled : members).every((item) => item.type === lead.type);
         // Each object starts a keyframe of the layer (Animate: content keyframes ◆, blank keyframes ◇).
-        const rowKeys = (0, exports.isGroupRow)(key) ? undefined : Array.from(members.reduce((map, item) => {
+        const marks = Array.from(members.reduce((map, item) => {
             const frame = Math.round(Math.max(0, Number(item.startTime || 0)) * frameRate_1.sceneFps);
             map.set(frame, (map.get(frame) ?? true) && item.type === "empty");
             return map;
         }, new Map())).map(([frame, blank]) => ({ frame, blank }));
+        // (A group's row marks them only when it has blank frames to show.)
+        const rowKeys = (0, exports.isGroupRow)(key) && !marks.some((mark) => mark.blank) ? undefined : marks;
         return {
             ...lead,
             id: key,
@@ -1417,11 +1419,7 @@ function rowMotion(data, filled) {
         if (!filled.every((o) => o.group === group) || data.objects.filter((o) => o.group === group && o.type !== "empty").length !== filled.length)
             return null;
         const motion = filled.find((o) => o.groupMotion)?.groupMotion, keys = (0, groupMotion_1.sortGroupKeyframes)(motion?.keyframes || []);
-        // (A symbol of drawings stays one.)
-        const still = (o) => { const own = { ...o }; delete own.groupMotion; if (!own.symbolId) {
-            delete own.group;
-            delete own.groupName;
-        } return own; };
+        const still = (o) => { const own = { ...o }; delete own.groupMotion; delete own.group; delete own.groupName; delete own.symbolId; delete own.symbolTf; return own; };
         const x = Number(motion?.pivotX || 0), y = Number(motion?.pivotY || 0);
         return {
             x, y, still,
@@ -1475,7 +1473,8 @@ function makeSceneSymbol(data, ids, name, box, sceneSeconds, enteredGroup, stamp
     const def = {
         id: `sym-${stamp}`, name, children: [], duration: end - start,
         ...(outer ? stillBox(box, outer, seconds) : { x: box.left + box.width / 2, y: box.top + box.height / 2, width: Math.max(1, box.width), height: Math.max(1, box.height) }),
-        objects: members.map((o) => {
+        // (A blank keyframe after the last of the content is left out: inside, it would make the symbol run on empty.)
+        objects: members.filter((o) => o.type !== "empty" || startOf(o) < end - 0.5 / frameRate_1.sceneFps).map((o) => {
             const inside = moved ? { ...moved.still(o) } : { ...o };
             if (within) {
                 delete inside.group;

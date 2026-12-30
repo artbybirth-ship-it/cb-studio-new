@@ -3478,7 +3478,12 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       id: `layer-${Date.now()}`, type: "empty", name: "Empty layer",
       x: (project?.width || 1280) / 2, y: (project?.height || 720) / 2, startTime: 0,
     };
-    mutate((data) => { data.objects.push(layer); });
+    mutate((data) => {
+      // Inside a ⌘G group the new layer is the group's own (it shows there, and moves with it).
+      const group = enteredObjectGroupRef.current, mate = group ? data.objects.find((item) => item.group === group) : undefined;
+      data.objects.push(mate ? { ...layer, group: mate.group, groupName: mate.groupName, ...(mate.groupMotion ? { groupMotion: mate.groupMotion } : {}),
+        ...(mate.symbolId ? { symbolId: mate.symbolId, ...(mate.symbolTf ? { symbolTf: { ...mate.symbolTf } } : {}) } : {}) } : layer);
+    });
     selectObject(layer.id);
     setFrameSelection({ layerId: layer.id, from: 0, to: 0 });
   }, [mutate, project, selectObject]);
@@ -4346,56 +4351,47 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (nativePoseOpenRef.current) return;
     setConvertNaming({ name: nextSymbolName(), empty: !symbolDrawingIds().length });
   };
-  /** An empty symbol opened for drawing: a blank keyframe on a new layer is its instance until something is drawn there. */
-  const openEmptySymbol = (def: LibrarySymbol) => {
+  /** New Symbol with nothing picked: an empty symbol with a timeline of its own, its instance placed in the middle of the view, opened. */
+  const openEmptySymbol = (name: string, keptId?: string) => {
     const point = viewCenterRef.current?.() || { x: (project?.width || 1280) / 2, y: (project?.height || 720) / 2 };
-    const id = newLayerId();
-    const group = `group-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const layer: EditorObject = { id: newLayerId(), type: "empty", name: "Empty layer", x: point.x, y: point.y, startTime: 0, layerName: "Layer 1" };
+    layer.layer = layer.id;
+    const def = { id: keptId || `sym-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name, children: [], objects: [layer], duration, x: point.x, y: point.y, width: 1, height: 1 };
+    const instance = symbolObject(def, point.x, point.y);
     mutate((data) => {
-      const names = new Set(data.objects.map((item) => item.layerName).filter(Boolean));
-      let number = new Set(data.objects.map(layerKeyOf)).size + 1;
-      while (names.has(`Layer ${number}`)) number += 1;
-      data.objects.push({ id, type: "empty", name: "Empty layer", x: point.x, y: point.y, startTime: 0, layer: id, layerName: `Layer ${number}`,
-        group, groupName: def.name, symbolId: def.id, symbolTf: { x: point.x, y: point.y, scale: 1, rotation: 0, flipX: false } });
+      data.library = { ...(data.library || { symbols: [] }), symbols: [...(data.library?.symbols || []).filter((item) => item.id !== def.id), def] };
+      data.objects.push(instance);
     });
-    drawLayerRef.current = id;
-    window.setTimeout(() => { emptySymbolGroupRef.current = group; enteredObjectGroupRef.current = group; setEnteredObjectGroup(group); selectEditorObject(null); drawLayerRef.current = id; }, 0);
-    showNotice(`Drawing inside “${def.name}”: what you draw now is the symbol. Esc or double-click the empty canvas to leave it.`);
+    window.setTimeout(() => {
+      emptySymbolRef.current = { id: def.id, instance: instance.id };
+      openSceneSymbol(def.id, instance);
+      drawLayerRef.current = layer.id;
+    }, 0);
+    showNotice(`Inside “${name}”: what you draw now is the symbol. Esc or double-click the empty canvas to leave it.`);
   };
-  const emptySymbolGroupRef = useRef<string | null>(null);
-  // Leaving an empty symbol with nothing drawn in it: its blank keyframe goes (the symbol stays in the Library).
+  const emptySymbolRef = useRef<{ id: string; instance: string } | null>(null);
+  // Leaving a new symbol with nothing drawn in it: its instance goes (the symbol stays in the Library).
   useEffect(() => {
-    const group = emptySymbolGroupRef.current;
-    if (!group || enteredObjectGroup === group) return;
-    emptySymbolGroupRef.current = null;
-    const members = (draftRef.current?.objects || []).filter((item) => item.group === group);
-    if (members.length && members.every((item) => item.type === "empty")) mutate((data) => { data.objects = data.objects.filter((item) => item.group !== group); });
-  }, [enteredObjectGroup]); // eslint-disable-line react-hooks/exhaustive-deps
+    const opened = emptySymbolRef.current;
+    if (!opened || symbolPath.some((step) => step.id === opened.id)) return;
+    emptySymbolRef.current = null;
+    const def = sceneSymbolOf(wholeRef.current?.library, opened.id);
+    if (def && def.objects.every((item) => item.type === "empty")) mutate((data) => { data.objects = data.objects.filter((item) => item.id !== opened.instance); });
+  }, [symbolPath]); // eslint-disable-line react-hooks/exhaustive-deps
   const convertToSymbol = (name: string) => {
     const empty = convertNaming?.empty;
     setConvertNaming(null);
-    if (empty) {
-      const def: LibrarySymbol = { id: `sym-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name, children: [] };
-      mutate((data) => { data.library = { ...(data.library || { symbols: [] }), symbols: [...(data.library?.symbols || []), def] }; });
-      openEmptySymbol(def);
-      return;
-    }
+    if (empty) { openEmptySymbol(name); return; }
     const ids = convertNaming?.ids || symbolDrawingIds();
     if (!ids.length || !draftRef.current) return;
     const members = draftRef.current.objects.filter((item) => ids.includes(item.id));
-    // Anything but plain drawings on their own keyframes: a symbol with a timeline of its own (lib/sceneSymbols).
-    if (!members.every((item) => item.type === "drawing" && (!item.group || item.group === enteredObjectGroupRef.current) && !item.keyframes?.length) || !members.every((item) => members.every((other) => framesOverlap(item, other)))) {
-      const wanted = new Set(ids), stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-      const box = engineToolsRef.current?.boxOf(wanted) || { left: 0, top: 0, width: project?.width || 1280, height: project?.height || 720 };
-      const group = enteredObjectGroupRef.current;
-      mutate((data) => { makeSceneSymbol(data, wanted, name, box, duration, group, stamp, playhead); });
-      window.setTimeout(() => selectFromCanvas(`symbol-${stamp}`), 0);
-      showNotice(`“${name}” is one row now: move, zoom and tween it with F6; double-click it to work inside. It is in the Library (⌘L) too.`);
-      return;
-    }
-    mutate((data) => { makeSymbol(data, ids, name); });
-    setEnteredObjectGroup(null);
-    showNotice(`“${name}” is in the Library (⌘L) — drag it onto the canvas for more instances; double-click one to edit them all.`);
+    // Always a symbol with a timeline of its own (lib/sceneSymbols), drawings too: what is inside has its own layers.
+    const wanted = new Set(ids), stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const box = engineToolsRef.current?.boxOf(wanted) || { left: 0, top: 0, width: project?.width || 1280, height: project?.height || 720 };
+    const group = enteredObjectGroupRef.current;
+    mutate((data) => { makeSceneSymbol(data, wanted, name, box, duration, group, stamp, playhead); });
+    window.setTimeout(() => selectFromCanvas(`symbol-${stamp}`), 0);
+    showNotice(`“${name}” is one row now: move, zoom and tween it with F6; double-click it to work inside. It is in the Library (⌘L) too.`);
   };
   /** A new instance of a symbol at a stage point (the middle of the view by default), on the current layer. */
   const placeSymbol = (id: string, at?: { x: number; y: number }) => {
@@ -4437,7 +4433,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (isSceneSymbol(def)) { openSceneSymbol(def.id, null); return; }
     const member = draftRef.current?.objects.find((item) => item.symbolId === id && item.group);
     if (member?.group) { enterObjectGroup(member.group, member.id); return; }
-    if (!def.children.length) { openEmptySymbol(def); return; }
+    if (!def.children.length) { openEmptySymbol(def.name, def.id); return; }
     placeSymbol(id);
     window.setTimeout(() => { const placed = draftRef.current?.objects.find((item) => item.symbolId === id && item.group); if (placed?.group) enterObjectGroup(placed.group, placed.id); }, 0);
   };

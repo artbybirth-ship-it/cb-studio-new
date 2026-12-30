@@ -101,8 +101,7 @@ function rowMotion(data: EditorData, filled: EditorObject[]): Outer | null {
   if (group) {
     if (!filled.every((o) => o.group === group) || data.objects.filter((o) => o.group === group && o.type !== "empty").length !== filled.length) return null;
     const motion = filled.find((o) => o.groupMotion)?.groupMotion, keys = sortGroupKeyframes(motion?.keyframes || []);
-    // (A symbol of drawings stays one.)
-    const still = (o: EditorObject) => { const own = { ...o }; delete own.groupMotion; if (!own.symbolId) { delete own.group; delete own.groupName; } return own; };
+    const still = (o: EditorObject) => { const own = { ...o }; delete own.groupMotion; delete own.group; delete own.groupName; delete own.symbolId; delete own.symbolTf; return own; };
     const x = Number(motion?.pivotX || 0), y = Number(motion?.pivotY || 0);
     return {
       x, y, still,
@@ -154,7 +153,8 @@ export function makeSceneSymbol(data: EditorData, ids: ReadonlySet<string>, name
   const def: LibrarySymbol = {
     id: `sym-${stamp}`, name, children: [], duration: end - start,
     ...(outer ? stillBox(box, outer, seconds) : { x: box.left + box.width / 2, y: box.top + box.height / 2, width: Math.max(1, box.width), height: Math.max(1, box.height) }),
-    objects: members.map((o) => {
+    // (A blank keyframe after the last of the content is left out: inside, it would make the symbol run on empty.)
+    objects: members.filter((o) => o.type !== "empty" || startOf(o) < end - 0.5 / sceneFps).map((o) => {
       const inside = moved ? { ...moved.still(o) } : { ...o };
       if (within) { delete inside.group; delete inside.groupName; delete inside.groupMotion; }
       if (!inside.actionDurationMs) inside.actionDurationMs = Math.max(1 / sceneFps, end - startOf(o)) * 1000;

@@ -167,6 +167,9 @@ function joinPieces(layer: SceneLayer) {
 /** A blank keyframe's place holder: an empty element (drawing tools put new drawings into it). */
 function blankElement(id: string, near?: SceneElement): SceneElement {
   const source: EditorObject = { id, type: "empty", name: "Blank keyframe", x: Number(near?.source.x ?? 0), y: Number(near?.source.y ?? 0) };
+  // A blank keyframe of a ⌘G group's layer is the group's too: the group stays one row.
+  const { group, groupName, groupMotion } = near?.source ?? {};
+  if (group) Object.assign(source, { group, groupName, ...(groupMotion ? { groupMotion } : {}) });
   return { id, k: "empty", name: source.name, m: [1, 0, 0, 1, source.x, source.y], pivot: [0.5, 0.5], alpha: 1, keys: [], source };
 }
 

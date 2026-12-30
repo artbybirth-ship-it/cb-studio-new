@@ -158,11 +158,13 @@ export function timelineRows(allObjects: EditorObject[], enteredGroup?: string |
       });
     const sameType = (filled.length ? filled : members).every((item) => item.type === lead.type);
     // Each object starts a keyframe of the layer (Animate: content keyframes ◆, blank keyframes ◇).
-    const rowKeys = isGroupRow(key) ? undefined : Array.from(members.reduce((map, item) => {
+    const marks = Array.from(members.reduce((map, item) => {
       const frame = Math.round(Math.max(0, Number(item.startTime || 0)) * GRID_FPS);
       map.set(frame, (map.get(frame) ?? true) && item.type === "empty");
       return map;
     }, new Map<number, boolean>())).map(([frame, blank]) => ({ frame, blank }));
+    // (A group's row marks them only when it has blank frames to show.)
+    const rowKeys = isGroupRow(key) && !marks.some((mark) => mark.blank) ? undefined : marks;
     return {
       ...lead,
       id: key,
