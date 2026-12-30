@@ -34,9 +34,9 @@ async function unpack() {
   mediaRoot().create({ intermediates: true, idempotent: true });
   if (installedVersion() === editorInfo.version) return;
 
-  // Remove the old editor, keeping the person's media.
+  // Remove the old editor, keeping the person's media and Auto Lip Sync's speech model (api/).
   for (const entry of www.list()) {
-    if (entry.name === 'media') continue;
+    if (entry.name === 'media' || entry.name === 'api') continue;
     entry.delete();
   }
 

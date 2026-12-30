@@ -2,6 +2,7 @@
 // public/vendor/lipsync/worker.mjs on this computer; the rules are lib/lipsync/speech.ts.
 import { loadSound } from "@/lib/audio/player";
 import { soundIn } from "@/lib/audio/sound";
+import { isPhoneApp, phoneRequest } from "@/lib/mobile/bridge";
 import type { EditorObject } from "@/types";
 import type { OwnSound } from "./mouth";
 import { align, findLine, fits, FITS, heardUnits, mouthFramesOf, readWords, scriptUnits, type Heard, type ScriptLine } from "./speech";
@@ -19,6 +20,18 @@ const readLists = () => {
     .catch(() => { lists = null; throw new Error("Auto Lip Sync's word list could not be read."); });
   return lists;
 };
+
+/** On the phone the app downloads the speech model (the first time only) and puts it where the worker asks for it. */
+async function phoneModel(onStep: (step: AutoStep) => void) {
+  for (;;) {
+    const reply = await phoneRequest("/api/lipsync/model/prepare", { method: "POST" });
+    const body = reply.body as { ready?: boolean; done?: number; total?: number; detail?: string } | undefined;
+    if (reply.status !== 200) throw new Error(body?.detail || "The speech model could not be loaded.");
+    if (body?.ready) return;
+    onStep({ step: "download", done: body?.done || 0, total: body?.total || 0 });
+    await new Promise((ok) => window.setTimeout(ok, 700));
+  }
+}
 
 function listen(pieces: Float32Array[], onStep: (step: AutoStep) => void): Promise<Piece[]> {
   window.clearTimeout(resting);
@@ -84,6 +97,7 @@ export async function listenTo({ sound, fps, duration, onStep }: { sound: Editor
       if (one.length >= RATE / 2) return one;
       const long = new Float32Array(RATE / 2); long.set(one); return long; // too short to hear: silence after it
     });
+    if (isPhoneApp()) await phoneModel(onStep);
     const got = await listen(pieces, onStep);
     const count = got.reduce((n, one) => n + one.count, 0), size = got[0].size;
     const heard: Heard = { logp: new Float32Array(count * size), size, count, times: new Float64Array(count) };

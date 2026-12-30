@@ -439,3 +439,24 @@ html.cb-phone body { overscroll-behavior: none; }
 .cb-phone .cb-pose-editor > .cb-pe-btn:not(.cb-pe-step) { height: 48px !important; }
 .cb-phone .cb-pose-editor > .cb-pe-btn.cb-pe-step { height: 40px !important; }
 .cb-phone .cb-pose-editor .cb-pe-ask-box .cb-pe-btn { height: 40px; }
+
+/* Lip Sync and Sound (the desktop's floating windows): sheets too; sideways, beside the tools. */
+.cb-phone .cb-float {
+  top: auto !important; left: var(--pb-side) !important; right: 0 !important; bottom: var(--pb-bar) !important;
+  width: auto !important; max-width: none !important; height: auto !important; max-height: 62dvh !important; z-index: 84;
+  border: 0; border-radius: 16px 16px 0 0; box-shadow: 0 -10px 30px rgba(0, 0, 0, .45);
+}
+.cb-phone .cb-float > header { cursor: default; }
+.cb-phone .cb-float > header button { width: 36px; height: 36px; }
+.cb-phone .cb-float textarea, .cb-phone .cb-float select { font-size: 16px; } /* smaller: iPhones zoom the page in on it */
+@media (orientation: landscape) {
+  .cb-phone .cb-float {
+    top: var(--pb-top) !important; right: auto !important; width: min(440px, 62vw) !important; max-height: none !important; border-radius: 0 16px 16px 0;
+  }
+}
+/* The header's Lip Sync button: short; Home shrinks to its picture, so the project's tab keeps room for its name. */
+.cb-phone:has(.cb-lip-open) .cb-editor-home-button { width: 36px !important; padding: 0 !important; }
+.cb-phone:has(.cb-lip-open) .cb-editor-home-button img { width: 16px; height: 16px; object-fit: cover; object-position: left; }
+.cb-phone .cb-lip-open { left: 50px; width: 40px; padding: 0; font-size: 0; }
+.cb-phone .cb-lip-open::after { content: "Lip"; font-size: 13px; }
+.cb-phone:has(.cb-lip-open) .cb-project-tabs { left: 94px !important; }

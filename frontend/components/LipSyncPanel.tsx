@@ -193,8 +193,8 @@ export default function LipSyncPanel({ character, fps, playhead, duration, sound
             </div>
             {matched > 0 && <small>A sound with no drawing uses the nearest one you have matched.</small>}
           </> : <>
-            {!document.querySelector(".cb-phone") && <AutoLipSync sounds={audio} playhead={playhead} fps={fps} duration={duration} own={own} canRun={matched > 0} onScript={onScript}
-              onVoice={(voice) => void putAuto(voice)} all={{ characters, usual: character.id, rowOf, onPatchMany }} />}
+            <AutoLipSync sounds={audio} playhead={playhead} fps={fps} duration={duration} own={own} canRun={matched > 0} onScript={onScript}
+              onVoice={(voice) => void putAuto(voice)} all={{ characters, usual: character.id, rowOf, onPatchMany }} />
             {(lip.pitch?.length || lip.keys.some((key) => key[2])) ? <div className="cb-lip-feel">
               <small>How much the voice moves {character.name}:</small>
               <NumberBox label="Mouth" unit="%" value={feel.mouth} min={0} max={100} step={1} decimals={0} onChange={(mouth) => setFeel({ mouth })} />

@@ -164,6 +164,13 @@ async function route(request: PhoneRequest, onFile: (file: ExportedFile) => void
     if (method === 'PATCH') return library.changeCharacterPackage(jsonBody(request));
   }
   // What CB Studio remembers (the spelling dictionary's added words, the names given to parts): the desktop's own code, kept in
+  // Auto Lip Sync's speech model (src/editor/speech-model.ts): is it here, and if not, how far is its download.
+  if (path === '/api/lipsync/model/prepare' && method === 'POST') {
+    const { prepareSpeechModel } = await import('@/editor/speech-model');
+    const state = await prepareSpeechModel();
+    return 'error' in state ? fail(502, state.error) : ok(state);
+  }
+
   // memory.json next to the phone's store (frontend/app/api/assets/memory/route.ts).
   if (path === '/api/assets/memory') {
     const memory = await import('@frontend/lib/server/memory');
