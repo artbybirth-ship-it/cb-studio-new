@@ -522,6 +522,7 @@ const LayerRow = memo(function LayerRow({ layer, cell, lastFrame, selected, drag
             <i />
           </span>
         ))}
+        {selection && <span className="cb-frame-selection-edge" style={{ left: `${selection.from * cell}px`, width: `${(selection.to - selection.from + 1) * cell}px` }} aria-hidden="true" />}
         {loopMarks.map((frame) => <b key={`loop-${frame}`} className="cb-loop-mark" style={{ left: `${frame * cell}px` }} aria-hidden="true" />)}
         {layer.type === "character" && (layer.animationClips || []).map((clip) => (
           <span key={clip.id} className={`cb-ai-action-clip cb-ai-action-${clip.type}`} style={{ left: `${clip.start * FPS * cell}px`, width: `${Math.max(cell, clip.duration * FPS * cell)}px` }} title={`${clip.label} · ${clip.start.toFixed(2)}s → ${(clip.start + clip.duration).toFixed(2)}s`}>{clip.label}</span>
@@ -617,6 +618,7 @@ function PoseLayerRow({ layer, pose, cell, selected, dragging, dropLine, moveGho
         })}
         {selection && <span className="cb-frame-selection" style={{ left: `${selection.from * cell}px`, width: `${(selection.to - selection.from + 1) * cell}px` }} aria-hidden="true" />}
         {moveGhost && <span className={`cb-frame-move-ghost ${moveGhost.invalid ? "invalid" : ""}`} style={{ left: `${moveGhost.from * cell}px`, width: `${(moveGhost.to - moveGhost.from + 1) * cell}px` }} aria-hidden="true" />}
+        {selection && <span className="cb-frame-selection-edge" style={{ left: `${selection.from * cell}px`, width: `${(selection.to - selection.from + 1) * cell}px` }} aria-hidden="true" />}
         {ghostFrame != null && <span className="cb-keyframe-ghost" style={{ left: `${ghostFrame * cell}px`, width: `${cell}px` }} aria-hidden="true"><i /></span>}
       </div>
     </div>
@@ -682,9 +684,8 @@ const HEAD_SQUEEZE = ["", "1", "1 2", "1 2 3", "1 4", "1 2 4", "1 2 3 4", "1 2 3
 export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, layers, selectedObjectId, isPlaying, playhead, activeDuration, onSelectLayer, onSelectLayers, onPlay, onSeek, onReorderLayers, onMoveFramesToLayer, onDeleteLayer, onDuplicateLayers, markSelection, onUpdateLayerTiming, onUpdatePieceTiming, onConvertToSymbol, onToggleLayerLoop, sourceDurations = {}, onClipDragChange, frameSelection = null, onSelectFrames, onFrameAction, onAddLayer, onToggleLayerHidden, onSoloLayer, onRenameLayer, onRenameObject, onEnterGroup, onMergeLayers, onSplitLayers, layerMemberCounts = {}, onToggleLayerLocked, onMoveKeyframe, onSetTweenEase, head = DEFAULT_HEAD, onHeadChange, crumbs, headExtra, counter, headLoopOnly, headNoMulti, layerTools, labelFps = FPS, pose, playClock, onEmptyPress, soundRows = [], onMoveMouth, onOpenSound }: Props) {
   const frameCount = Math.max(1, Math.ceil(activeDuration * FPS - 1e-6));
   const lastFrame = frameCount - 1;
-  // The playhead may stand on the empty frames past the end (Animate); the grid's cells are counted below.
-  const playheadLimitRef = useRef(lastFrame);
-  const frameOf = (seconds: number) => Math.max(0, Math.min(playheadLimitRef.current, Math.floor(seconds * FPS + 1e-6)));
+  // The playhead stops on the last frame; empty frames past it can still be selected (for F5 / F6 / F7).
+  const frameOf = (seconds: number) => Math.max(0, Math.min(lastFrame, Math.floor(seconds * FPS + 1e-6)));
   const playheadFrame = frameOf(playClock?.live() ? playClock.get() : playhead);
   const selectedLayer = layers.find((layer) => layer.id === selectedObjectId) || null;
   const timelineLayers = useMemo(() => [...layers].reverse(), [layers]);
@@ -711,14 +712,13 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
   useSqueeze(headRef, HEAD_SQUEEZE);
 
   // Frame grid geometry (Animate): fixed-width frame cells; empty cells continue past the last
-  // frame so a keyframe can be added there, and the playhead can be put there (the stage is empty there).
+  // frame so a keyframe can be added there.
   const cell = cellWidthFor(timelineZoom);
   // A frame selection dragged past the end makes room as it goes (edgeRun below); the room stays for the next drag.
   const [reachCells, setReachCells] = useState(0);
   useEffect(() => { setReachCells(0); }, [activeId]);
   // 25 seconds of empty frames after the end, to scroll to (or drag a selection into) at once; a drag held past them adds 25 more.
   const cells = Math.max(frameCount + Math.round(25 * Math.max(1, labelFps)), Math.ceil(viewWidth / cell) + 1, reachCells);
-  playheadLimitRef.current = cells - 1;
   // Fit: the scene's frames fill the visible frames area. Kept the same function, so the memoized zoom control does not redraw while playing.
   const fitRef = useRef(() => {});
   fitRef.current = () => setTimelineZoom(() => fitZoom(viewWidth, frameCount));
@@ -922,13 +922,13 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
     );
   };
 
-  // Drag along the ruler to scrub, also past the last frame (Animate).
+  // Drag along the ruler to scrub, up to the last frame.
   const beginScrub = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     event.preventDefault(); // a scrub must never start a text selection
     clearFrameSelection();
     const ruler = event.currentTarget;
-    const seek = (clientX: number) => onSeek(Math.min(cells - 1, frameAt(clientX, ruler)) / FPS);
+    const seek = (clientX: number) => onSeek(Math.min(lastFrame, frameAt(clientX, ruler)) / FPS);
     seek(event.clientX);
     const releaseSelection = blockTextSelection();
     const move = (moveEvent: PointerEvent) => seek(moveEvent.clientX);

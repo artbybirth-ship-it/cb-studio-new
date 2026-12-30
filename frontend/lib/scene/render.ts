@@ -19,7 +19,7 @@ import { allElements, elementsAt, composeMatrix, symbolDocument, transformOf, ty
 import { resolveObjectTransformAtTime } from "../groupMotion";
 import { inLayerSpan } from "../layerRows";
 import { sceneSymbolOf, symbolSeconds } from "../sceneSymbols";
-import { easeProgress } from "../keyframes";
+import { easeProgress, opacityAtTime } from "../keyframes";
 import { sceneFps } from "../frameRate";
 import { resolvePartOverridesAtTime, resolveSourceSeekMs } from "../partKeyframes";
 import { drawingShapes, MITER_LIMIT } from "../drawStroke";
@@ -326,7 +326,7 @@ function drawCharacter(ctx: Ctx, entry: CharacterEntry, element: SceneElement, b
   const boxToStage = characterBoxToStage(element, seconds, live);
   const filters = [o.characterHue ? `hue-rotate(${o.characterHue}deg)` : "", o.characterSaturation != null && o.characterSaturation !== 100 ? `saturate(${o.characterSaturation}%)` : "",
     o.characterBrightness != null && o.characterBrightness !== 100 ? `brightness(${o.characterBrightness}%)` : "", extra.filter].filter(Boolean).join(" ");
-  const alpha = Number(o.opacity ?? 1) * extra.alpha;
+  const alpha = opacityAtTime(o, seconds) * extra.alpha;
   const focus = live?.focus ? live.focus.split("|").filter(Boolean) : [];
   if (sprites && !focus.length) {
     const stamp = `${handle.frameAt(seekMs)}|${parts}|${JSON.stringify([mouth, talk])}|${JSON.stringify([o.colorReplacements, o.onlyParts, fit])}`;
@@ -437,6 +437,9 @@ function drawSymbol(ctx: Ctx, prepared: PreparedScene, element: SceneElement, ba
     drawElement(ctx, inside, one, place, at, stage, away, undefined, sprites, hideHidden, [...within, id]);
 }
 
+/** The object with nothing see-through about it (for picking by shape). */
+const solid = (source: EditorObject): EditorObject => ({ ...source, opacity: 1, ...(source.keyframes ? { keyframes: source.keyframes.map((key) => ({ ...key, opacity: undefined })) } : {}) });
+
 function drawElement(ctx: Ctx, prepared: PreparedScene, element: SceneElement, base: DOMMatrix, seconds: number, stage: { width: number; height: number }, away: boolean, patch?: LivePatch, sprites?: GestureSprites, hideHidden = false, within: readonly string[] = []) {
   ctx.save();
   if (element.k === "character") {
@@ -445,7 +448,7 @@ function drawElement(ctx: Ctx, prepared: PreparedScene, element: SceneElement, b
   } else {
     // A drawing in a shape tween: its see-through blends into the next keyframe's too.
     const tween = element.k === "drawing" && !patch?.paths && !patch?.transform ? shapeTweenAt(prepared, element, seconds) : null;
-    const own = Number(element.source.opacity ?? 1);
+    const own = opacityAtTime(element.source, seconds);
     const alpha = tween ? own + (Number(tween.link.next.source.opacity ?? 1) - own) * tween.t : own;
     const paint = (to: Ctx) => {
       if (element.k === "bitmap") drawBitmap(to, prepared, element, base, seconds, stage, patch);
@@ -580,7 +583,7 @@ export function pickAt(prepared: PreparedScene, stage: { width: number; height: 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, size, size);
     // Picked by its shape, not by how see-through it is.
-    const opaque = { ...element, source: { ...element.source, opacity: 1, characterHue: 0, characterSaturation: 100, characterBrightness: 100 } } as SceneElement;
+    const opaque = { ...element, source: { ...solid(element.source), characterHue: 0, characterSaturation: 100, characterBrightness: 100 } } as SceneElement;
     drawElement(ctx, prepared, options.ink ? element : opaque, shifted, seconds, stage, false, patch, undefined, options.hideHidden);
     const data = ctx.getImageData(0, 0, size, size).data;
     for (let py = 0; py < size; py++) for (let px = 0; px < size; px++) {
@@ -606,7 +609,7 @@ export function paintsWithin(prepared: PreparedScene, stage: { width: number; he
   canvas.width = w; canvas.height = h;
   const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
   const shifted = new DOMMatrix().scale(k).translate(-x0, -y0).multiply(base);
-  drawElement(ctx, prepared, { ...element, source: { ...element.source, opacity: 1 } } as SceneElement, shifted, seconds, stage, false, live?.get(id), undefined, options.hideHidden);
+  drawElement(ctx, prepared, { ...element, source: solid(element.source) } as SceneElement, shifted, seconds, stage, false, live?.get(id), undefined, options.hideHidden);
   const data = ctx.getImageData(0, 0, w, h).data;
   // Any ink at all: a thin line looked at small is faint.
   for (let i = 3; i < data.length; i += 4) if (data[i] > 0) return true;

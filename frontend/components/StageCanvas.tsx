@@ -10,7 +10,7 @@ import { textCss } from "@/lib/textStyle";
 import { SKEW_CURSOR_H, SKEW_CURSOR_V, hairline } from "@/lib/boxLook";
 import RenderDiagnostics, { type RenderDiagnosticsInfo } from "@/components/RenderDiagnostics";
 import type { LayerGeometry } from "@/lib/layerTransform";
-import { type CharacterTransform } from "@/lib/keyframes";
+import { type CharacterTransform, opacityAtTime } from "@/lib/keyframes";
 import { groupPivotAtTime, resolveObjectTransformAtTime } from "@/lib/groupMotion";
 import NativeCharacterCanvas from "./NativeCharacterCanvas";
 import { BOX_H, BOX_W, drawsNatively, hasNativePose, type CoverageSource, type Fit as NativeFit, type NativeCharacter } from "@/lib/native/character";
@@ -4796,7 +4796,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
 
         {objects.map((object, index) => {
           if (object.type !== "background" || object.assetKind !== "image" || !object.assetUrl || (object.hidden && !renderMode)) return null;
-          if (!object.placed) return <img key={object.id} className="cb-stage-background" src={object.assetUrl} alt="" draggable={false} style={{ opacity: object.opacity ?? 1, zIndex: index + 1 }} />;
+          if (!object.placed) return <img key={object.id} className="cb-stage-background" src={object.assetUrl} alt="" draggable={false} style={{ opacity: opacityAtTime(object, playhead), zIndex: index + 1 }} />;
           // A placed background is a picture (Animate's bitmap): the size that covers the stage, then its layer's move, scale, turn
           // and tween; picked and dragged like one (lib/scene/backgroundBox).
           if (!showsAt(object, playhead)) return null;
@@ -4804,7 +4804,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
           return (
             <div key={object.id} data-editor-object-id={object.id} data-symbol-focus={inFocus(object) ? "" : undefined} data-engine-drawn={enginePaints(object) ? "" : undefined}
               className={`cb-stage-prop cb-stage-background-layer ${object.locked && !renderMode ? "cb-layer-locked" : ""} ${selectedIds.includes(object.id) && !renderMode ? "selected" : ""}`}
-              style={{ left: `${shown.x}px`, top: `${shown.y}px`, opacity: object.opacity ?? 1, zIndex: 100 + index, width: `${box.width}px`, height: `${box.height}px`,
+              style={{ left: `${shown.x}px`, top: `${shown.y}px`, opacity: opacityAtTime(object, playhead), zIndex: 100 + index, width: `${box.width}px`, height: `${box.height}px`,
                 transform: layerTransformCss(object, shown.rotation || 0, shown.scale || 1, stretchNow(object).x, stretchNow(object).y), transformOrigin: "50% 50%" }}
               onPointerDown={(event) => beginDrag(event, object)} onContextMenu={(event) => openShapeMenu(event, object)}>
               <img className="cb-stage-background" src={object.assetUrl} alt="" draggable={false} />
@@ -4830,7 +4830,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
           const baseStyle = {
             left: `${resolvedTransform.x}px`,
             top: `${resolvedTransform.y}px`,
-            opacity: object.opacity ?? 1,
+            opacity: opacityAtTime(object, playhead),
             zIndex: 100 + index,
           };
 
@@ -5167,7 +5167,7 @@ export default function StageCanvas({ data, width, height, selectedObjectId, sel
             style={{
               filter: `hue-rotate(${hue}deg) saturate(${saturation}%) brightness(${brightness}%)`,
               pointerEvents: "none",
-              opacity: object.opacity ?? 1,
+              opacity: opacityAtTime(object, playhead),
               zIndex: 300 + index,
             }}
             tabIndex={-1}

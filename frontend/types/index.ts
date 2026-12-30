@@ -155,6 +155,8 @@ export type CharacterKeyframe = {
    *  Unset (older keyframes): only x / y are the keyframe's; size and turn are the object's (the scale / rotation saved on such
    *  keyframes are stale and not used). */
   look?: true;
+  /** This keyframe's own see-through, 0..1 (Animate's Alpha): it tweens to the next. Unset: the object's `opacity`. */
+  opacity?: number;
   generatedBy?: "ai" | "manual";
   /** Animate tween from this keyframe to the next: an ease object = tween (ease in 0..100 slows
    *  the start, ease out 0..100 slows the end); false = no tween, the position holds until the

@@ -152,7 +152,11 @@ export function applyAppearance(target: EditorObject, look: Appearance, applies:
     return JSON.stringify(target) !== before;
   }
 
-  if (!add && has("opacity") && applies.opacity) set(item, "opacity", look.opacity == null || look.opacity === 1 ? undefined : look.opacity);
+  if (!add && has("opacity") && applies.opacity) {
+    set(item, "opacity", look.opacity == null || look.opacity === 1 ? undefined : look.opacity);
+    const keyed = item as { keyframes?: Array<{ opacity?: number }> };
+    if (keyed.keyframes?.some((key) => key.opacity != null)) keyed.keyframes = keyed.keyframes.map((key) => ({ ...key, opacity: undefined }));
+  }
 
   if (target.type === "drawing") {
     const hadFill = Boolean(target.fillColor), hadStroke = Boolean(drawingStroke(target));

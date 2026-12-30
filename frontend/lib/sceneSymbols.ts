@@ -7,8 +7,10 @@
  * the symbol's id): it moves, sizes, turns, gets keyframes and tweens and sits on a layer like a character. The scene engine draws the
  * symbol's objects in its place (lib/scene/render drawSymbol). Drawings alone keep the older kind of symbol (lib/symbols).
  */
-import type { EditorData, EditorObject, LibrarySymbol, ProjectLibrary } from "@/types";
+import type { CharacterKeyframe, EditorData, EditorObject, LibrarySymbol, ProjectLibrary } from "@/types";
 import { sceneFps } from "./frameRate";
+import { resolveGroupPose, sortGroupKeyframes } from "./groupMotion";
+import { keyLook, keysOpacity, objectLook, resolveCharacterTransformAtTime, sortKeyframes, type CharacterTransform } from "./keyframes";
 import { shiftObjectTimes } from "./layerSplit";
 import type { MouthKey } from "./lipsync/mouth";
 
@@ -26,13 +28,25 @@ export const objectLists = (data: EditorData): Array<{ objects: EditorObject[] }
 /**
  * Editing inside a scene symbol: the editor works on the symbol's own objects as if they were the scene's (same stage, same timeline).
  * `viewOf` is what it works on; `withView` puts the changed objects (and Library) back. Without a symbol both are the scene itself.
+ * `group`: the symbol of drawings (or, inside a scene symbol, the group) that was entered: inside it the zoom, pan and turn of its row
+ * (groupMotion) are left out, as an instance's own are inside a scene symbol; they stay saved and are there again outside. A ⌘G group
+ * directly on the scene keeps showing its motion while it is open.
  */
-export function viewOf(data: EditorData, inside: string | null): EditorData {
+const outerMotion = (objects: EditorObject[], inSymbol: boolean, group: string | null) => {
+  const moved = group ? objects.find((o) => o.group === group && o.groupMotion && (inSymbol || o.symbolId)) : undefined;
+  return moved?.groupMotion;
+};
+export function viewOf(data: EditorData, inside: string | null, group: string | null = null): EditorData {
   const def = sceneSymbolOf(data.library, inside);
-  return def ? { ...data, objects: def.objects, backgroundImage: null } : data;
+  const view = def ? { ...data, objects: def.objects, backgroundImage: null } : data;
+  if (!outerMotion(view.objects, Boolean(def), group)) return view;
+  return { ...view, objects: view.objects.map((o) => { if (o.group !== group || !o.groupMotion) return o; const own = { ...o }; delete own.groupMotion; return own; }) };
 }
-export function withView(data: EditorData, view: EditorData, inside: string | null): EditorData {
-  if (!sceneSymbolOf(data.library, inside)) return view;
+export function withView(data: EditorData, seen: EditorData, inside: string | null, group: string | null = null): EditorData {
+  const def = sceneSymbolOf(data.library, inside);
+  const motion = outerMotion(def?.objects ?? data.objects, Boolean(def), group);
+  const view = motion ? { ...seen, objects: seen.objects.map((o) => (o.group === group ? { ...o, groupMotion: motion } : o)) } : seen;
+  if (!def) return view;
   const library = view.library || data.library!;
   return { ...view, objects: data.objects, backgroundImage: data.backgroundImage, library: { ...library, symbols: library.symbols.map((def) => (def.id === inside ? { ...def, objects: view.objects } : def)) } };
 }
@@ -76,12 +90,57 @@ export const symbolObject = (def: LibrarySymbol, x: number, y: number): EditorOb
   startTime: 0, actionDurationMs: symbolFrames(def) / sceneFps * 1000, loopMode: "loop", keyframes: [],
 });
 
+type Outer = { x: number; y: number; keyframes: CharacterKeyframe[]; still: (o: EditorObject) => EditorObject; at: (seconds: number) => CharacterTransform };
+/**
+ * The zoom, pan and turn (keyframes) a single row has when it is made a symbol. They stay on the row (the instance takes them over) and
+ * what goes into the symbol stands still, as in Animate, where the tween stays on the layer. One object with keyframes, or one ⌘G group:
+ * the symbol takes the group's place. Null: several rows, whose movements against each other belong inside.
+ */
+function rowMotion(data: EditorData, filled: EditorObject[]): Outer | null {
+  const [first] = filled, group = first.group;
+  if (group) {
+    if (!filled.every((o) => o.group === group) || data.objects.filter((o) => o.group === group && o.type !== "empty").length !== filled.length) return null;
+    const motion = filled.find((o) => o.groupMotion)?.groupMotion, keys = sortGroupKeyframes(motion?.keyframes || []);
+    // (A symbol of drawings stays one.)
+    const still = (o: EditorObject) => { const own = { ...o }; delete own.groupMotion; if (!own.symbolId) { delete own.group; delete own.groupName; } return own; };
+    const x = Number(motion?.pivotX || 0), y = Number(motion?.pivotY || 0);
+    return {
+      x, y, still,
+      keyframes: keys.map((key) => ({ id: key.id, time: key.time, x: x + Number(key.x || 0), y: y + Number(key.y || 0), scale: Number(key.scale ?? 1), rotation: Number(key.rotation || 0), stretchX: 1, stretchY: 1, look: true as const, generatedBy: "manual" as const, ...(key.tween !== undefined ? { tween: key.tween } : {}) })),
+      at: (seconds) => { const pose = resolveGroupPose(motion, seconds); return { x: x + pose.x, y: y + pose.y, scale: pose.scale, rotation: pose.rotation }; },
+    };
+  }
+  const keys = sortKeyframes(first.keyframes || []);
+  if (filled.length !== 1 || !keys.length) return null;
+  const base = objectLook(first), rest = keyLook(keys[0], base), { x, y } = keys[0];
+  // (A stretch that changes along the way can't be told apart from the turn: it stays inside.)
+  if (keys.some((key) => { const look = keyLook(key, base); return Math.abs(look.stretchX - rest.stretchX) > 1e-6 || Math.abs(look.stretchY - rest.stretchY) > 1e-6; })) return null;
+  const outer = (look: { scale: number; rotation: number }) => ({ scale: look.scale / (rest.scale || 1), rotation: look.rotation - rest.rotation });
+  return {
+    x, y,
+    still: (o) => (o === first ? { ...o, x, y, ...rest, keyframes: [], ...(keysOpacity(first) ? { opacity: 1 } : {}) } : o),
+    keyframes: keys.map((key) => ({ ...key, ...(keysOpacity(first) ? { opacity: Number(key.opacity ?? first.opacity ?? 1) } : {}), ...outer(keyLook(key, base)), stretchX: 1, stretchY: 1, look: true as const })),
+    at: (seconds) => { const now = resolveCharacterTransformAtTime(first, seconds); return { x: now.x, y: now.y, ...outer(now) }; },
+  };
+}
+/** The box as it stands without that movement: twice the farthest side from the registration point, which is its middle. */
+function stillBox(box: { left: number; top: number; width: number; height: number }, outer: Outer, seconds: number) {
+  const now = outer.at(seconds), r = -now.rotation * Math.PI / 180;
+  let width = 1, height = 1;
+  for (const [cx, cy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+    const dx = (box.left + cx * box.width - now.x) / (now.scale || 1), dy = (box.top + cy * box.height - now.y) / (now.scale || 1);
+    width = Math.max(width, 2 * Math.abs(dx * Math.cos(r) - dy * Math.sin(r)));
+    height = Math.max(height, 2 * Math.abs(dx * Math.sin(r) + dy * Math.cos(r)));
+  }
+  return { x: outer.x, y: outer.y, width: Math.round(width), height: Math.round(height) };
+}
+
 /**
  * Convert to Symbol: the objects `ids` go into a new symbol and one instance stands in their place (at the place of the top one, on a
  * layer of its own). `box`: what they cover on the stage, its middle is the registration point; `stamp` makes the ids. Changes `data`;
- * nothing looks different.
+ * nothing looks different. The movement a single row already had stays on the instance (rowMotion); `seconds`: when `box` was measured.
  */
-export function makeSceneSymbol(data: EditorData, ids: ReadonlySet<string>, name: string, box: { left: number; top: number; width: number; height: number }, sceneSeconds: number, enteredGroup: string | null, stamp: string) {
+export function makeSceneSymbol(data: EditorData, ids: ReadonlySet<string>, name: string, box: { left: number; top: number; width: number; height: number }, sceneSeconds: number, enteredGroup: string | null, stamp: string, seconds = 0) {
   const members = data.objects.filter((o) => ids.has(o.id));
   if (!members.some((o) => o.type !== "empty")) return null;
   const startOf = (o: EditorObject) => Math.max(0, Number(o.startTime || 0));
@@ -90,12 +149,13 @@ export function makeSceneSymbol(data: EditorData, ids: ReadonlySet<string>, name
   const end = Math.max(...filled.map((o) => (o.actionDurationMs ? startOf(o) + o.actionDurationMs / 1000 : sceneSeconds)), start + 1 / sceneFps);
   // Made inside a ⌘G group: the instance is in the group in their place (moved by it, as they were).
   const within = enteredGroup && members.every((o) => o.group === enteredGroup) ? members[0] : null;
+  const moved = within ? null : rowMotion(data, filled), outer = moved?.keyframes.length ? moved : null;
   // Objects that ran on to the scene's end (no length of their own) end with it in here too.
   const def: LibrarySymbol = {
     id: `sym-${stamp}`, name, children: [], duration: end - start,
-    x: box.left + box.width / 2, y: box.top + box.height / 2, width: Math.max(1, box.width), height: Math.max(1, box.height),
+    ...(outer ? stillBox(box, outer, seconds) : { x: box.left + box.width / 2, y: box.top + box.height / 2, width: Math.max(1, box.width), height: Math.max(1, box.height) }),
     objects: members.map((o) => {
-      const inside = { ...o };
+      const inside = moved ? { ...moved.still(o) } : { ...o };
       if (within) { delete inside.group; delete inside.groupName; delete inside.groupMotion; }
       if (!inside.actionDurationMs) inside.actionDurationMs = Math.max(1 / sceneFps, end - startOf(o)) * 1000;
       shiftWhole(inside, -start);
@@ -104,6 +164,7 @@ export function makeSceneSymbol(data: EditorData, ids: ReadonlySet<string>, name
   };
   const instance: EditorObject = {
     ...symbolObject(def, def.x!, def.y!), id: `symbol-${stamp}`, startTime: start, actionDurationMs: (end - start) * 1000,
+    ...(outer ? { keyframes: outer.keyframes } : {}),
     ...(within ? { group: within.group, groupName: within.groupName, ...(within.groupMotion ? { groupMotion: within.groupMotion } : {}) } : {}),
   };
   const top = data.objects.indexOf(members[members.length - 1]);

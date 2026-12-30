@@ -25,7 +25,7 @@
  */
 import type { EditorObject } from "@/types";
 import { keysOf, matrixOf, SCENE_FPS, type SceneDocument, type SceneElement, type SceneLayer, type SceneSpan } from "./document";
-import { resolveCharacterTransformAtTime, sortKeyframes, upsertCharacterKeyframe, withKeyedLook } from "../keyframes";
+import { keysOpacity, opacityAtTime, resolveCharacterTransformAtTime, sortKeyframes, upsertCharacterKeyframe, withKeyedLook } from "../keyframes";
 
 export type FrameEdit = { done: true } | { done: false; why: string };
 const ok: FrameEdit = { done: true };
@@ -111,6 +111,8 @@ function characterFrom(element: SceneElement, f: number, id: string): SceneEleme
   if ((source.keyframes || []).some((key) => key.look)) { source.scale = at.scale; source.rotation = at.rotation; source.stretchX = at.stretchX; source.stretchY = at.stretchY; }
   source.keyframes = (source.keyframes || []).filter((key) => Math.round(Number(key.time || 0) * SCENE_FPS) >= f);
   if (source.keyframes.length < 2 && source.manualMotionRange) source.manualMotionRange = null;
+  // (No keyframe left of its own: the copy stands as see-through as it was there.)
+  if (!source.keyframes.length && keysOpacity(element.source)) source.opacity = opacityAtTime(element.source, f / SCENE_FPS);
   clockOn(source, ((f - start) / SCENE_FPS) * 1000);
   source.startTime = f / SCENE_FPS;
   return { ...withSource(element, source), z: undefined };
@@ -140,6 +142,10 @@ function joined(a: SceneElement, b: SceneElement, at: number): SceneElement {
   const own = keys.length ? keys : [{ id: `kf-${a.id}-start`, time: start, x: Number(source.x || 0), y: Number(source.y || 0), scale: Number(source.scale || 1), rotation: Number(source.rotation || 0), generatedBy: "manual" as const, tween: false as const }];
   const later = sortKeyframes(b.source.keyframes || []);
   const theirs = later.length ? later : [{ id: `kf-${b.id}-start`, time: at / SCENE_FPS, x: Number(b.source.x || 0), y: Number(b.source.y || 0), scale: Number(b.source.scale || 1), rotation: Number(b.source.rotation || 0), generatedBy: "manual" as const, tween: false as const }];
+  // A see-through keyed on either piece: every key says its own.
+  if (keysOpacity(a.source) || keysOpacity(b.source) || Number(a.source.opacity ?? 1) !== Number(b.source.opacity ?? 1)) {
+    for (const [list, piece] of [[own, a.source], [theirs, b.source]] as const) list.forEach((key, index) => { list[index] = { ...key, opacity: Number(key.opacity ?? piece.opacity ?? 1) }; });
+  }
   source.keyframes = sortKeyframes([...own, ...theirs.filter((key) => !own.some((mine) => Math.round(mine.time * SCENE_FPS) === Math.round(key.time * SCENE_FPS)))]);
   return withSource(a, source);
 }
@@ -223,7 +229,8 @@ export function keyframe(layer: SceneLayer, from: number, newId: IdMaker): Frame
     return ok;
   }
   const last = spans.filter((span) => end(span) <= from).pop();
-  if (last && holdsMover(last) && !spans.some((span) => span.i > from)) {
+  // (Not on a blank keyframe's frames: what F7 ended stays ended, and the new keyframe there is a blank one too.)
+  if (!at && last && holdsMover(last) && !spans.some((span) => span.i > from)) {
     // Past the end: the character is held up to the new keyframe, a motion key there.
     last.d = from + 1 - last.i;
     last.open = false;

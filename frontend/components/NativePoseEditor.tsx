@@ -118,6 +118,13 @@ const DRAG_START = 4;
 /** Frames copied in the timeline (Copy / Cut Frames): one clip per layer, top first, kept while the editor moves between symbols. */
 let frameClipboard: { clips: Array<{ offset: number; clip: FrameClip }>; from: number; layer: number; symbol: string } | null = null;
 const lengthOf = (layers: Layer[]) => Math.max(1, ...layers.flatMap((l) => l.frames.map((k) => k.i + k.d)));
+/** How far the playhead goes: a layer that holds nothing at all (no drawing, part or sound on any of its frames) does not count, as it
+ *  looks like no frames. Only such layers: the pose's own length. */
+const playLengthOf = (timeline: { length: number; layers: Layer[] } | null | undefined) => {
+  if (!timeline) return 1;
+  const filled = timeline.layers.filter((l) => l.frames.some((k) => k.elements.length > 0 || k.sound));
+  return filled.length ? Math.min(timeline.length, lengthOf(filled)) : timeline.length;
+};
 const short = (name: string) => name.split("/").pop() || name;
 /** A layer that plays a sound (Animate's audio layer): it holds only sound, never a drawing, a part or a character. */
 const holdsSound = (layer: Layer | undefined) => Boolean(layer?.frames.some((k) => k.sound));
@@ -936,6 +943,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     return base;
   }, [base, drag, easePreview, valuePreview, panelPreview, drawPreview]);
   const length = shown?.length || 1;
+  const playLength = playLengthOf(shown);
   // Opened in place: on the frame the scene shows at its playhead (looping round, or held on the last frame), not frame 1 (Animate).
   const startFrame = () => {
     if (!startAt) return 0;
@@ -1141,11 +1149,11 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       else if (e.key === "F7") { take(); commands["blank-keyframe"](); }
       // In place, A is the scene's Open Select (Direct Selection), which works inside the character too.
       else if (!mod && !e.shiftKey && e.key.toLowerCase() === "a") { if (embeddedRef.current) return; take(); togglePointRef.current(); }
-      else if (e.key === "," || e.key === ".") { take(); setFrame((f) => Math.max(0, Math.min(length - 1, f + (e.key === "," ? -1 : 1)))); }
+      else if (e.key === "," || e.key === ".") { take(); setFrame((f) => Math.max(0, Math.min(playLength - 1, f + (e.key === "," ? -1 : 1)))); }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [commands, length]);
+  }, [commands, playLength]);
 
   // Play: with the timeline head's Loop on it goes on from frame 1 after the last frame, otherwise it stops on the last frame
   // (Play there starts again from frame 1), as on the scene.
@@ -1154,15 +1162,15 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   loopRef.current = timelineHead.loop;
   useEffect(() => {
     if (!playing) return;
-    if (!loopRef.current) setFrame((f) => (f >= length - 1 ? 0 : f));
+    if (!loopRef.current) setFrame((f) => (f >= playLength - 1 ? 0 : f));
     const timer = window.setInterval(() => setFrame((f) => {
-      if (f + 1 < length) return f + 1;
+      if (f + 1 < playLength) return f + 1;
       if (loopRef.current) return 0;
       setPlaying(false);
       return f;
     }), 1000 / fps);
     return () => window.clearInterval(timer);
-  }, [playing, length, fps]);
+  }, [playing, playLength, fps]);
 
   // ---- copy / paste between poses and characters
   const loadedHere = useMemo(() => ({ doc, renderer }), [doc, renderer]);
@@ -4655,7 +4663,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       key={`${stack.length}:${symbol}`}
       crumbs={[...(crumbs || []), ...stack.map((l, i) => (i === 0 ? (poses.find((p) => p.item === l.item)?.name || readable(l.item)) : titleOf(l.item)))]}
       layerTitles={layerTitles}
-      symbol={panelSymbol}
+      symbol={{ ...panelSymbol, frames: playLength }}
       frame={frame}
       playing={playing}
       // Like a character's older edits: no arrangement edit while the layers are as the file has them (the panel then offers no "reset layers").
@@ -4712,7 +4720,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
         edit((l) => setElement(l, at, el, (x) => withCreatejsValues(x, patch)), layer);
       }}
       // The playhead may stand on the empty frames past the pose's end, as on the scene (Animate shows nothing there).
-      onSeek={(f) => { setPlaying(false); setFrame(Math.max(0, Math.round(f))); }}
+      onSeek={(f) => { setPlaying(false); setFrame(Math.max(0, Math.min(playLength - 1, Math.round(f)))); }}
       onPlay={() => setPlaying((p) => !p)}
       onCrumb={(index) => {
         const outer = (crumbs || []).length;

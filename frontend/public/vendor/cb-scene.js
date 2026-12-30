@@ -349,7 +349,7 @@ function drawCharacter(ctx, entry, element, base, seconds, extra, live, sprites)
     const boxToStage = characterBoxToStage(element, seconds, live);
     const filters = [o.characterHue ? `hue-rotate(${o.characterHue}deg)` : "", o.characterSaturation != null && o.characterSaturation !== 100 ? `saturate(${o.characterSaturation}%)` : "",
         o.characterBrightness != null && o.characterBrightness !== 100 ? `brightness(${o.characterBrightness}%)` : "", extra.filter].filter(Boolean).join(" ");
-    const alpha = Number(o.opacity ?? 1) * extra.alpha;
+    const alpha = (0, keyframes_1.opacityAtTime)(o, seconds) * extra.alpha;
     const focus = live?.focus ? live.focus.split("|").filter(Boolean) : [];
     if (sprites && !focus.length) {
         const stamp = `${handle.frameAt(seekMs)}|${parts}|${JSON.stringify([mouth, talk])}|${JSON.stringify([o.colorReplacements, o.onlyParts, fit])}`;
@@ -435,6 +435,8 @@ function drawSymbol(ctx, prepared, element, base, seconds, stage, away, patch, s
     for (const one of shownElements(inside, { seconds: at, shows: (item) => (0, layerRows_1.inLayerSpan)(item.source, at), hideHidden }))
         drawElement(ctx, inside, one, place, at, stage, away, undefined, sprites, hideHidden, [...within, id]);
 }
+/** The object with nothing see-through about it (for picking by shape). */
+const solid = (source) => ({ ...source, opacity: 1, ...(source.keyframes ? { keyframes: source.keyframes.map((key) => ({ ...key, opacity: undefined })) } : {}) });
 function drawElement(ctx, prepared, element, base, seconds, stage, away, patch, sprites, hideHidden = false, within = []) {
     ctx.save();
     if (element.k === "character") {
@@ -445,7 +447,7 @@ function drawElement(ctx, prepared, element, base, seconds, stage, away, patch, 
     else {
         // A drawing in a shape tween: its see-through blends into the next keyframe's too.
         const tween = element.k === "drawing" && !patch?.paths && !patch?.transform ? shapeTweenAt(prepared, element, seconds) : null;
-        const own = Number(element.source.opacity ?? 1);
+        const own = (0, keyframes_1.opacityAtTime)(element.source, seconds);
         const alpha = tween ? own + (Number(tween.link.next.source.opacity ?? 1) - own) * tween.t : own;
         const paint = (to) => {
             if (element.k === "bitmap")
@@ -615,7 +617,7 @@ function pickAt(prepared, stage, options) {
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.clearRect(0, 0, size, size);
         // Picked by its shape, not by how see-through it is.
-        const opaque = { ...element, source: { ...element.source, opacity: 1, characterHue: 0, characterSaturation: 100, characterBrightness: 100 } };
+        const opaque = { ...element, source: { ...solid(element.source), characterHue: 0, characterSaturation: 100, characterBrightness: 100 } };
         drawElement(ctx, prepared, options.ink ? element : opaque, shifted, seconds, stage, false, patch, undefined, options.hideHidden);
         const data = ctx.getImageData(0, 0, size, size).data;
         for (let py = 0; py < size; py++)
@@ -645,7 +647,7 @@ function paintsWithin(prepared, stage, options, id) {
     canvas.height = h;
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     const shifted = new DOMMatrix().scale(k).translate(-x0, -y0).multiply(base);
-    drawElement(ctx, prepared, { ...element, source: { ...element.source, opacity: 1 } }, shifted, seconds, stage, false, live?.get(id), undefined, options.hideHidden);
+    drawElement(ctx, prepared, { ...element, source: solid(element.source) }, shifted, seconds, stage, false, live?.get(id), undefined, options.hideHidden);
     const data = ctx.getImageData(0, 0, w, h).data;
     // Any ink at all: a thin line looked at small is faint.
     for (let i = 3; i < data.length; i += 4)
@@ -1319,6 +1321,8 @@ exports.breakApart = breakApart;
 exports.freshObjects = freshObjects;
 exports.symbolsUsed = symbolsUsed;
 const frameRate_1 = require("lib/frameRate");
+const groupMotion_1 = require("lib/groupMotion");
+const keyframes_1 = require("lib/keyframes");
 const layerSplit_1 = require("lib/layerSplit");
 const isSceneSymbol = (def) => Array.isArray(def?.objects);
 exports.isSceneSymbol = isSceneSymbol;
@@ -1336,13 +1340,27 @@ exports.objectLists = objectLists;
 /**
  * Editing inside a scene symbol: the editor works on the symbol's own objects as if they were the scene's (same stage, same timeline).
  * `viewOf` is what it works on; `withView` puts the changed objects (and Library) back. Without a symbol both are the scene itself.
+ * `group`: the symbol of drawings (or, inside a scene symbol, the group) that was entered: inside it the zoom, pan and turn of its row
+ * (groupMotion) are left out, as an instance's own are inside a scene symbol; they stay saved and are there again outside. A ⌘G group
+ * directly on the scene keeps showing its motion while it is open.
  */
-function viewOf(data, inside) {
+const outerMotion = (objects, inSymbol, group) => {
+    const moved = group ? objects.find((o) => o.group === group && o.groupMotion && (inSymbol || o.symbolId)) : undefined;
+    return moved?.groupMotion;
+};
+function viewOf(data, inside, group = null) {
     const def = (0, exports.sceneSymbolOf)(data.library, inside);
-    return def ? { ...data, objects: def.objects, backgroundImage: null } : data;
+    const view = def ? { ...data, objects: def.objects, backgroundImage: null } : data;
+    if (!outerMotion(view.objects, Boolean(def), group))
+        return view;
+    return { ...view, objects: view.objects.map((o) => { if (o.group !== group || !o.groupMotion)
+            return o; const own = { ...o }; delete own.groupMotion; return own; }) };
 }
-function withView(data, view, inside) {
-    if (!(0, exports.sceneSymbolOf)(data.library, inside))
+function withView(data, seen, inside, group = null) {
+    const def = (0, exports.sceneSymbolOf)(data.library, inside);
+    const motion = outerMotion(def?.objects ?? data.objects, Boolean(def), group);
+    const view = motion ? { ...seen, objects: seen.objects.map((o) => (o.group === group ? { ...o, groupMotion: motion } : o)) } : seen;
+    if (!def)
         return view;
     const library = view.library || data.library;
     return { ...view, objects: data.objects, backgroundImage: data.backgroundImage, library: { ...library, symbols: library.symbols.map((def) => (def.id === inside ? { ...def, objects: view.objects } : def)) } };
@@ -1389,11 +1407,60 @@ const symbolObject = (def, x, y) => ({
 });
 exports.symbolObject = symbolObject;
 /**
+ * The zoom, pan and turn (keyframes) a single row has when it is made a symbol. They stay on the row (the instance takes them over) and
+ * what goes into the symbol stands still, as in Animate, where the tween stays on the layer. One object with keyframes, or one ⌘G group:
+ * the symbol takes the group's place. Null: several rows, whose movements against each other belong inside.
+ */
+function rowMotion(data, filled) {
+    const [first] = filled, group = first.group;
+    if (group) {
+        if (!filled.every((o) => o.group === group) || data.objects.filter((o) => o.group === group && o.type !== "empty").length !== filled.length)
+            return null;
+        const motion = filled.find((o) => o.groupMotion)?.groupMotion, keys = (0, groupMotion_1.sortGroupKeyframes)(motion?.keyframes || []);
+        // (A symbol of drawings stays one.)
+        const still = (o) => { const own = { ...o }; delete own.groupMotion; if (!own.symbolId) {
+            delete own.group;
+            delete own.groupName;
+        } return own; };
+        const x = Number(motion?.pivotX || 0), y = Number(motion?.pivotY || 0);
+        return {
+            x, y, still,
+            keyframes: keys.map((key) => ({ id: key.id, time: key.time, x: x + Number(key.x || 0), y: y + Number(key.y || 0), scale: Number(key.scale ?? 1), rotation: Number(key.rotation || 0), stretchX: 1, stretchY: 1, look: true, generatedBy: "manual", ...(key.tween !== undefined ? { tween: key.tween } : {}) })),
+            at: (seconds) => { const pose = (0, groupMotion_1.resolveGroupPose)(motion, seconds); return { x: x + pose.x, y: y + pose.y, scale: pose.scale, rotation: pose.rotation }; },
+        };
+    }
+    const keys = (0, keyframes_1.sortKeyframes)(first.keyframes || []);
+    if (filled.length !== 1 || !keys.length)
+        return null;
+    const base = (0, keyframes_1.objectLook)(first), rest = (0, keyframes_1.keyLook)(keys[0], base), { x, y } = keys[0];
+    // (A stretch that changes along the way can't be told apart from the turn: it stays inside.)
+    if (keys.some((key) => { const look = (0, keyframes_1.keyLook)(key, base); return Math.abs(look.stretchX - rest.stretchX) > 1e-6 || Math.abs(look.stretchY - rest.stretchY) > 1e-6; }))
+        return null;
+    const outer = (look) => ({ scale: look.scale / (rest.scale || 1), rotation: look.rotation - rest.rotation });
+    return {
+        x, y,
+        still: (o) => (o === first ? { ...o, x, y, ...rest, keyframes: [], ...((0, keyframes_1.keysOpacity)(first) ? { opacity: 1 } : {}) } : o),
+        keyframes: keys.map((key) => ({ ...key, ...((0, keyframes_1.keysOpacity)(first) ? { opacity: Number(key.opacity ?? first.opacity ?? 1) } : {}), ...outer((0, keyframes_1.keyLook)(key, base)), stretchX: 1, stretchY: 1, look: true })),
+        at: (seconds) => { const now = (0, keyframes_1.resolveCharacterTransformAtTime)(first, seconds); return { x: now.x, y: now.y, ...outer(now) }; },
+    };
+}
+/** The box as it stands without that movement: twice the farthest side from the registration point, which is its middle. */
+function stillBox(box, outer, seconds) {
+    const now = outer.at(seconds), r = -now.rotation * Math.PI / 180;
+    let width = 1, height = 1;
+    for (const [cx, cy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+        const dx = (box.left + cx * box.width - now.x) / (now.scale || 1), dy = (box.top + cy * box.height - now.y) / (now.scale || 1);
+        width = Math.max(width, 2 * Math.abs(dx * Math.cos(r) - dy * Math.sin(r)));
+        height = Math.max(height, 2 * Math.abs(dx * Math.sin(r) + dy * Math.cos(r)));
+    }
+    return { x: outer.x, y: outer.y, width: Math.round(width), height: Math.round(height) };
+}
+/**
  * Convert to Symbol: the objects `ids` go into a new symbol and one instance stands in their place (at the place of the top one, on a
  * layer of its own). `box`: what they cover on the stage, its middle is the registration point; `stamp` makes the ids. Changes `data`;
- * nothing looks different.
+ * nothing looks different. The movement a single row already had stays on the instance (rowMotion); `seconds`: when `box` was measured.
  */
-function makeSceneSymbol(data, ids, name, box, sceneSeconds, enteredGroup, stamp) {
+function makeSceneSymbol(data, ids, name, box, sceneSeconds, enteredGroup, stamp, seconds = 0) {
     const members = data.objects.filter((o) => ids.has(o.id));
     if (!members.some((o) => o.type !== "empty"))
         return null;
@@ -1403,12 +1470,13 @@ function makeSceneSymbol(data, ids, name, box, sceneSeconds, enteredGroup, stamp
     const end = Math.max(...filled.map((o) => (o.actionDurationMs ? startOf(o) + o.actionDurationMs / 1000 : sceneSeconds)), start + 1 / frameRate_1.sceneFps);
     // Made inside a ⌘G group: the instance is in the group in their place (moved by it, as they were).
     const within = enteredGroup && members.every((o) => o.group === enteredGroup) ? members[0] : null;
+    const moved = within ? null : rowMotion(data, filled), outer = moved?.keyframes.length ? moved : null;
     // Objects that ran on to the scene's end (no length of their own) end with it in here too.
     const def = {
         id: `sym-${stamp}`, name, children: [], duration: end - start,
-        x: box.left + box.width / 2, y: box.top + box.height / 2, width: Math.max(1, box.width), height: Math.max(1, box.height),
+        ...(outer ? stillBox(box, outer, seconds) : { x: box.left + box.width / 2, y: box.top + box.height / 2, width: Math.max(1, box.width), height: Math.max(1, box.height) }),
         objects: members.map((o) => {
-            const inside = { ...o };
+            const inside = moved ? { ...moved.still(o) } : { ...o };
             if (within) {
                 delete inside.group;
                 delete inside.groupName;
@@ -1422,6 +1490,7 @@ function makeSceneSymbol(data, ids, name, box, sceneSeconds, enteredGroup, stamp
     };
     const instance = {
         ...(0, exports.symbolObject)(def, def.x, def.y), id: `symbol-${stamp}`, startTime: start, actionDurationMs: (end - start) * 1000,
+        ...(outer ? { keyframes: outer.keyframes } : {}),
         ...(within ? { group: within.group, groupName: within.groupName, ...(within.groupMotion ? { groupMotion: within.groupMotion } : {}) } : {}),
     };
     const top = data.objects.indexOf(members[members.length - 1]);
@@ -1526,6 +1595,265 @@ function symbolsUsed(library, objects) {
     look(objects);
     return [...found.values()];
 }
+
+};
+defs["lib/groupMotion"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.isRestPose = exports.sortGroupKeyframes = void 0;
+exports.resolveGroupPose = resolveGroupPose;
+exports.applyGroupPose = applyGroupPose;
+exports.removeGroupPose = removeGroupPose;
+exports.resolveObjectTransformAtTime = resolveObjectTransformAtTime;
+exports.groupPivotAtTime = groupPivotAtTime;
+exports.composeGroupChange = composeGroupChange;
+exports.movePivot = movePivot;
+const keyframes_1 = require("lib/keyframes");
+const EPSILON = 1 / 120;
+const REST = { x: 0, y: 0, rotation: 0, scale: 1 };
+const sortGroupKeyframes = (frames = []) => [...frames].sort((a, b) => a.time - b.time);
+exports.sortGroupKeyframes = sortGroupKeyframes;
+const poseOf = (frame) => ({ x: Number(frame.x || 0), y: Number(frame.y || 0), rotation: Number(frame.rotation || 0), scale: Math.max(0.02, Number(frame.scale ?? 1)) });
+/** The group's move, turn and size at a time: held before the first and after the last keyframe,
+ *  held between keyframes without a tween, eased along a tween. */
+function resolveGroupPose(motion, timeSeconds) {
+    const frames = (0, exports.sortGroupKeyframes)(motion?.keyframes || []);
+    if (!frames.length)
+        return REST;
+    const time = Math.max(0, Number(timeSeconds || 0));
+    if (time <= frames[0].time + EPSILON)
+        return poseOf(frames[0]);
+    const last = frames[frames.length - 1];
+    if (time >= last.time - EPSILON)
+        return poseOf(last);
+    for (let index = 0; index < frames.length - 1; index += 1) {
+        const left = frames[index];
+        const right = frames[index + 1];
+        if (time < left.time - EPSILON || time > right.time + EPSILON)
+            continue;
+        if (left.tween === false)
+            return poseOf(left);
+        const linear = Math.max(0, Math.min(1, (time - left.time) / Math.max(EPSILON, right.time - left.time)));
+        const t = left.tween ? (0, keyframes_1.easeProgress)(linear, left.tween.easeIn, left.tween.easeOut) : linear;
+        const a = poseOf(left);
+        const b = poseOf(right);
+        return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, rotation: a.rotation + (b.rotation - a.rotation) * t, scale: a.scale + (b.scale - a.scale) * t };
+    }
+    return REST;
+}
+const turn = (x, y, degrees) => {
+    const r = (degrees * Math.PI) / 180;
+    return { x: x * Math.cos(r) - y * Math.sin(r), y: x * Math.sin(r) + y * Math.cos(r) };
+};
+const pivotOf = (motion) => ({ x: Number(motion?.pivotX || 0), y: Number(motion?.pivotY || 0) });
+const isRestPose = (pose) => !pose.x && !pose.y && !pose.rotation && pose.scale === 1;
+exports.isRestPose = isRestPose;
+/** A member's own transform, with the group's pose on top (where it is drawn). */
+function applyGroupPose(own, motion, pose) {
+    if ((0, exports.isRestPose)(pose))
+        return own;
+    const pivot = pivotOf(motion);
+    const v = turn(own.x - pivot.x, own.y - pivot.y, pose.rotation);
+    return { ...own, x: pivot.x + pose.x + pose.scale * v.x, y: pivot.y + pose.y + pose.scale * v.y, rotation: own.rotation + pose.rotation, scale: own.scale * pose.scale };
+}
+/** Where a member is drawn → its own transform (edits on the canvas are written back this way). */
+function removeGroupPose(drawn, motion, pose) {
+    if ((0, exports.isRestPose)(pose))
+        return drawn;
+    const pivot = pivotOf(motion);
+    const v = turn((drawn.x - pivot.x - pose.x) / pose.scale, (drawn.y - pivot.y - pose.y) / pose.scale, -pose.rotation);
+    return { x: pivot.x + v.x, y: pivot.y + v.y, rotation: drawn.rotation - pose.rotation, scale: drawn.scale / pose.scale };
+}
+/** Where an object is drawn at a time: its own position (a character's keyframes), size and turn,
+ *  moved by its group's motion. */
+function resolveObjectTransformAtTime(object, timeSeconds) {
+    // Characters, and pictures / drawings / text that have keyframes (a classic tween between two of their keyframes).
+    const own = object.type === "character" || (object.keyframes || []).length
+        ? (0, keyframes_1.resolveCharacterTransformAtTime)(object, timeSeconds)
+        : { x: Number(object.x || 0), y: Number(object.y || 0), scale: Number(object.scale || 1), rotation: Number(object.rotation || 0) };
+    return object.group && object.groupMotion ? applyGroupPose(own, object.groupMotion, resolveGroupPose(object.groupMotion, timeSeconds)) : own;
+}
+/** The group's registration point where it is drawn now (null: not set — the group box centre is used). */
+function groupPivotAtTime(motion, timeSeconds) {
+    if (!motion || motion.pivotX == null || motion.pivotY == null)
+        return null;
+    const pose = resolveGroupPose(motion, timeSeconds);
+    return { x: Number(motion.pivotX) + pose.x, y: Number(motion.pivotY) + pose.y };
+}
+/**
+ * A change made to the whole group on the canvas — every member turned by dRotation, sized by
+ * dScale and then moved so that a member drawn at `before` lands at `after` — written into the
+ * group's pose (the keyframe being edited): pose' = change ∘ pose.
+ */
+function composeGroupChange(motion, pose, dRotation, dScale, before, after) {
+    const pivot = pivotOf(motion);
+    // change(q) = dScale·turn(q) + t, with t fixed by the member: after = dScale·turn(before) + t.
+    const turnedBefore = turn(before.x, before.y, dRotation);
+    const t = { x: after.x - dScale * turnedBefore.x, y: after.y - dScale * turnedBefore.y };
+    // The new pose keeps the same pivot: pivot + move' = change(pivot + move).
+    const moved = turn(pivot.x + pose.x, pivot.y + pose.y, dRotation);
+    return { x: dScale * moved.x + t.x - pivot.x, y: dScale * moved.y + t.y - pivot.y, rotation: pose.rotation + dRotation, scale: Math.max(0.02, pose.scale * dScale) };
+}
+/** Moving the registration point keeps the group where it is: each keyframe's move absorbs it. */
+function movePivot(motion, pivotX, pivotY) {
+    const old = pivotOf(motion);
+    const dx = pivotX - old.x;
+    const dy = pivotY - old.y;
+    const keyframes = (motion.keyframes || []).map((frame) => {
+        const pose = poseOf(frame);
+        const v = turn(dx, dy, pose.rotation);
+        return { ...frame, x: pose.x + pose.scale * v.x - dx, y: pose.y + pose.scale * v.y - dy };
+    });
+    return { ...motion, pivotX, pivotY, keyframes };
+}
+
+};
+defs["lib/keyframes"] = function (exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.upsertCharacterKeyframe = exports.setKeyedOpacity = exports.opacityAtTime = exports.keysOpacity = exports.findKeyframeNearTime = exports.withKeyedLook = exports.resolveCharacterTransformAtTime = exports.keysLook = exports.keyLook = exports.objectLook = exports.sortKeyframes = exports.easeProgress = void 0;
+const EPSILON = 1 / 120;
+/** Eased tween progress (Animate classic-tween style). easeIn/easeOut are 0..100 strengths:
+ *  a cubic curve whose start/end handles flatten as the ease grows; 0/0 is linear. */
+const easeProgress = (t, easeIn = 0, easeOut = 0) => {
+    const inStrength = Math.max(0, Math.min(1, easeIn / 100));
+    const outStrength = Math.max(0, Math.min(1, easeOut / 100));
+    const y1 = (1 - inStrength) / 3;
+    const y2 = 1 - (1 - outStrength) / 3;
+    const u = 1 - t;
+    return 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t;
+};
+exports.easeProgress = easeProgress;
+const sortKeyframes = (frames = []) => [...frames].sort((a, b) => a.time - b.time);
+exports.sortKeyframes = sortKeyframes;
+const objectLook = (object) => ({
+    scale: Number(object.scale || 1), rotation: Number(object.rotation || 0),
+    stretchX: Math.max(0.02, Number(object.stretchX ?? 1) || 1), stretchY: Math.max(0.02, Number(object.stretchY ?? 1) || 1),
+});
+exports.objectLook = objectLook;
+const keyLook = (key, base) => (key.look
+    ? { scale: Number(key.scale ?? base.scale), rotation: Number(key.rotation ?? base.rotation), stretchX: Number(key.stretchX ?? base.stretchX), stretchY: Number(key.stretchY ?? base.stretchY) }
+    : base);
+exports.keyLook = keyLook;
+/** Whether any keyframe has its own look (size / turn / stretch keyed). */
+const keysLook = (object) => (object.keyframes || []).some((key) => key.look);
+exports.keysLook = keysLook;
+/** Where a keyframed object is drawn at a time: position from its keyframes, and size, turn and stretch too where they have
+ *  their own (look); a classic tween blends all of them with its ease (Animate). */
+const resolveCharacterTransformAtTime = (object, timeSeconds) => {
+    const base = (0, exports.objectLook)(object);
+    const at = (x, y, look) => ({ x, y, ...look });
+    const frames = (0, exports.sortKeyframes)(object.keyframes || []);
+    if (frames.length === 0)
+        return at(Number(object.x || 0), Number(object.y || 0), base);
+    const time = Math.max(0, Number(timeSeconds || 0));
+    if (time <= frames[0].time + EPSILON)
+        return at(frames[0].x, frames[0].y, (0, exports.keyLook)(frames[0], base));
+    const last = frames[frames.length - 1];
+    if (time >= last.time - EPSILON)
+        return at(last.x, last.y, (0, exports.keyLook)(last, base));
+    for (let index = 0; index < frames.length - 1; index += 1) {
+        const left = frames[index];
+        const right = frames[index + 1];
+        if (time < left.time - EPSILON || time > right.time + EPSILON)
+            continue;
+        const from = (0, exports.keyLook)(left, base);
+        // No tween: everything holds until the next keyframe (Animate).
+        if (left.tween === false)
+            return at(left.x, left.y, from);
+        const span = Math.max(EPSILON, right.time - left.time);
+        const linear = Math.max(0, Math.min(1, (time - left.time) / span));
+        const t = left.tween ? (0, exports.easeProgress)(linear, left.tween.easeIn, left.tween.easeOut) : linear;
+        const to = (0, exports.keyLook)(right, base);
+        const mix = (a, b) => a + (b - a) * t;
+        return at(mix(left.x, right.x), mix(left.y, right.y), { scale: mix(from.scale, to.scale), rotation: mix(from.rotation, to.rotation), stretchX: mix(from.stretchX, to.stretchX), stretchY: mix(from.stretchY, to.stretchY) });
+    }
+    return at(Number(object.x || 0), Number(object.y || 0), base);
+};
+exports.resolveCharacterTransformAtTime = resolveCharacterTransformAtTime;
+/** Every keyframe of the object gets its own look (the one it shows now), so a size or turn set on one keyframe stays there. */
+const withKeyedLook = (object) => {
+    const base = (0, exports.objectLook)(object);
+    return (0, exports.sortKeyframes)(object.keyframes || []).map((key) => (key.look ? key : { ...key, ...(0, exports.keyLook)(key, base), look: true }));
+};
+exports.withKeyedLook = withKeyedLook;
+const findKeyframeNearTime = (frames = [], timeSeconds) => frames.find((frame) => Math.abs(frame.time - timeSeconds) <= EPSILON) || null;
+exports.findKeyframeNearTime = findKeyframeNearTime;
+/** Whether any keyframe holds a see-through of its own. */
+const keysOpacity = (object) => (object.keyframes || []).some((key) => key.opacity != null);
+exports.keysOpacity = keysOpacity;
+/** How see-through the object is drawn at a time (0..1): its keyframes' own values, blended by a tween as place and size are. */
+const opacityAtTime = (object, timeSeconds) => {
+    const base = Number(object.opacity ?? 1);
+    if (!(0, exports.keysOpacity)(object))
+        return base;
+    const frames = (0, exports.sortKeyframes)(object.keyframes || []);
+    const value = (key) => Number(key.opacity ?? base);
+    const time = Math.max(0, Number(timeSeconds || 0));
+    if (time <= frames[0].time + EPSILON)
+        return value(frames[0]);
+    for (let index = 0; index < frames.length - 1; index += 1) {
+        const left = frames[index], right = frames[index + 1];
+        if (time >= right.time - EPSILON)
+            continue;
+        if (left.tween === false)
+            return value(left);
+        const linear = Math.max(0, Math.min(1, (time - left.time) / Math.max(EPSILON, right.time - left.time)));
+        const t = left.tween ? (0, exports.easeProgress)(linear, left.tween.easeIn, left.tween.easeOut) : linear;
+        return value(left) + (value(right) - value(left)) * t;
+    }
+    return value(frames[frames.length - 1]);
+};
+exports.opacityAtTime = opacityAtTime;
+/** See-through set on a keyframed object: the keyframe on this frame takes it, or else the one that controls it; the others keep theirs. */
+const setKeyedOpacity = (object, timeSeconds, value) => {
+    const opacity = Math.max(0, Math.min(1, value));
+    const frames = (0, exports.sortKeyframes)(object.keyframes || []);
+    if (!frames.length) {
+        object.opacity = opacity;
+        return;
+    }
+    const target = [...frames].reverse().find((key) => key.time <= timeSeconds + 1e-3) || frames[0];
+    const base = Number(object.opacity ?? 1);
+    object.keyframes = frames.map((key) => ({ ...key, opacity: key.id === target.id ? opacity : Number(key.opacity ?? base) }));
+};
+exports.setKeyedOpacity = setKeyedOpacity;
+const upsertCharacterKeyframe = (object, timeSeconds, transform, generatedBy = "manual", 
+/** Tween setting for a newly created keyframe (existing keyframes keep theirs). */
+newTween) => {
+    const time = Math.max(0, Number(timeSeconds || 0));
+    const frames = (0, exports.sortKeyframes)(object.keyframes || []);
+    const existing = frames.find((frame) => Math.abs(frame.time - time) <= EPSILON);
+    // Keys with their own look: a new or rewritten key takes the size, turn and stretch shown there too.
+    const look = frames.some((frame) => frame.look)
+        ? { look: true, ...(transform.stretchX != null ? { stretchX: transform.stretchX } : {}), ...(transform.stretchY != null ? { stretchY: transform.stretchY } : {}) }
+        : {};
+    if (existing) {
+        return (0, exports.sortKeyframes)(frames.map((frame) => frame.id === existing.id ? {
+            ...frame,
+            time,
+            x: transform.x,
+            y: transform.y,
+            scale: transform.scale,
+            rotation: transform.rotation,
+            ...look,
+            generatedBy: existing.generatedBy || generatedBy,
+        } : frame));
+    }
+    return (0, exports.sortKeyframes)([...frames, {
+            id: `kf-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            time,
+            x: transform.x,
+            y: transform.y,
+            scale: transform.scale,
+            rotation: transform.rotation,
+            ...look,
+            ...((0, exports.keysOpacity)(object) ? { opacity: (0, exports.opacityAtTime)(object, time) } : {}),
+            generatedBy,
+            ...(newTween !== undefined ? { tween: newTween } : {}),
+        }]);
+};
+exports.upsertCharacterKeyframe = upsertCharacterKeyframe;
 
 };
 defs["lib/layerSplit"] = function (exports, require) {
@@ -1642,114 +1970,6 @@ function shiftObjectTimes(item, dt) {
 }
 const newLayerId = () => uid("layer");
 exports.newLayerId = newLayerId;
-
-};
-defs["lib/keyframes"] = function (exports, require) {
-"use strict";
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.upsertCharacterKeyframe = exports.findKeyframeNearTime = exports.withKeyedLook = exports.resolveCharacterTransformAtTime = exports.keysLook = exports.keyLook = exports.objectLook = exports.sortKeyframes = exports.easeProgress = void 0;
-const EPSILON = 1 / 120;
-/** Eased tween progress (Animate classic-tween style). easeIn/easeOut are 0..100 strengths:
- *  a cubic curve whose start/end handles flatten as the ease grows; 0/0 is linear. */
-const easeProgress = (t, easeIn = 0, easeOut = 0) => {
-    const inStrength = Math.max(0, Math.min(1, easeIn / 100));
-    const outStrength = Math.max(0, Math.min(1, easeOut / 100));
-    const y1 = (1 - inStrength) / 3;
-    const y2 = 1 - (1 - outStrength) / 3;
-    const u = 1 - t;
-    return 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t;
-};
-exports.easeProgress = easeProgress;
-const sortKeyframes = (frames = []) => [...frames].sort((a, b) => a.time - b.time);
-exports.sortKeyframes = sortKeyframes;
-const objectLook = (object) => ({
-    scale: Number(object.scale || 1), rotation: Number(object.rotation || 0),
-    stretchX: Math.max(0.02, Number(object.stretchX ?? 1) || 1), stretchY: Math.max(0.02, Number(object.stretchY ?? 1) || 1),
-});
-exports.objectLook = objectLook;
-const keyLook = (key, base) => (key.look
-    ? { scale: Number(key.scale ?? base.scale), rotation: Number(key.rotation ?? base.rotation), stretchX: Number(key.stretchX ?? base.stretchX), stretchY: Number(key.stretchY ?? base.stretchY) }
-    : base);
-exports.keyLook = keyLook;
-/** Whether any keyframe has its own look (size / turn / stretch keyed). */
-const keysLook = (object) => (object.keyframes || []).some((key) => key.look);
-exports.keysLook = keysLook;
-/** Where a keyframed object is drawn at a time: position from its keyframes, and size, turn and stretch too where they have
- *  their own (look); a classic tween blends all of them with its ease (Animate). */
-const resolveCharacterTransformAtTime = (object, timeSeconds) => {
-    const base = (0, exports.objectLook)(object);
-    const at = (x, y, look) => ({ x, y, ...look });
-    const frames = (0, exports.sortKeyframes)(object.keyframes || []);
-    if (frames.length === 0)
-        return at(Number(object.x || 0), Number(object.y || 0), base);
-    const time = Math.max(0, Number(timeSeconds || 0));
-    if (time <= frames[0].time + EPSILON)
-        return at(frames[0].x, frames[0].y, (0, exports.keyLook)(frames[0], base));
-    const last = frames[frames.length - 1];
-    if (time >= last.time - EPSILON)
-        return at(last.x, last.y, (0, exports.keyLook)(last, base));
-    for (let index = 0; index < frames.length - 1; index += 1) {
-        const left = frames[index];
-        const right = frames[index + 1];
-        if (time < left.time - EPSILON || time > right.time + EPSILON)
-            continue;
-        const from = (0, exports.keyLook)(left, base);
-        // No tween: everything holds until the next keyframe (Animate).
-        if (left.tween === false)
-            return at(left.x, left.y, from);
-        const span = Math.max(EPSILON, right.time - left.time);
-        const linear = Math.max(0, Math.min(1, (time - left.time) / span));
-        const t = left.tween ? (0, exports.easeProgress)(linear, left.tween.easeIn, left.tween.easeOut) : linear;
-        const to = (0, exports.keyLook)(right, base);
-        const mix = (a, b) => a + (b - a) * t;
-        return at(mix(left.x, right.x), mix(left.y, right.y), { scale: mix(from.scale, to.scale), rotation: mix(from.rotation, to.rotation), stretchX: mix(from.stretchX, to.stretchX), stretchY: mix(from.stretchY, to.stretchY) });
-    }
-    return at(Number(object.x || 0), Number(object.y || 0), base);
-};
-exports.resolveCharacterTransformAtTime = resolveCharacterTransformAtTime;
-/** Every keyframe of the object gets its own look (the one it shows now), so a size or turn set on one keyframe stays there. */
-const withKeyedLook = (object) => {
-    const base = (0, exports.objectLook)(object);
-    return (0, exports.sortKeyframes)(object.keyframes || []).map((key) => (key.look ? key : { ...key, ...(0, exports.keyLook)(key, base), look: true }));
-};
-exports.withKeyedLook = withKeyedLook;
-const findKeyframeNearTime = (frames = [], timeSeconds) => frames.find((frame) => Math.abs(frame.time - timeSeconds) <= EPSILON) || null;
-exports.findKeyframeNearTime = findKeyframeNearTime;
-const upsertCharacterKeyframe = (object, timeSeconds, transform, generatedBy = "manual", 
-/** Tween setting for a newly created keyframe (existing keyframes keep theirs). */
-newTween) => {
-    const time = Math.max(0, Number(timeSeconds || 0));
-    const frames = (0, exports.sortKeyframes)(object.keyframes || []);
-    const existing = frames.find((frame) => Math.abs(frame.time - time) <= EPSILON);
-    // Keys with their own look: a new or rewritten key takes the size, turn and stretch shown there too.
-    const look = frames.some((frame) => frame.look)
-        ? { look: true, ...(transform.stretchX != null ? { stretchX: transform.stretchX } : {}), ...(transform.stretchY != null ? { stretchY: transform.stretchY } : {}) }
-        : {};
-    if (existing) {
-        return (0, exports.sortKeyframes)(frames.map((frame) => frame.id === existing.id ? {
-            ...frame,
-            time,
-            x: transform.x,
-            y: transform.y,
-            scale: transform.scale,
-            rotation: transform.rotation,
-            ...look,
-            generatedBy: existing.generatedBy || generatedBy,
-        } : frame));
-    }
-    return (0, exports.sortKeyframes)([...frames, {
-            id: `kf-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-            time,
-            x: transform.x,
-            y: transform.y,
-            scale: transform.scale,
-            rotation: transform.rotation,
-            ...look,
-            generatedBy,
-            ...(newTween !== undefined ? { tween: newTween } : {}),
-        }]);
-};
-exports.upsertCharacterKeyframe = upsertCharacterKeyframe;
 
 };
 defs["lib/partKeyframes"] = function (exports, require) {
@@ -1927,117 +2147,6 @@ const partEditMatrix = (state) => {
     return { a11: sx * (c - s * ty), a12: sy * (c * tx - s), a21: sx * (s + c * ty), a22: sy * (s * tx + c) };
 };
 exports.partEditMatrix = partEditMatrix;
-
-};
-defs["lib/groupMotion"] = function (exports, require) {
-"use strict";
-Object.defineProperty(exports, "__esModule", { value: true });
-exports.isRestPose = exports.sortGroupKeyframes = void 0;
-exports.resolveGroupPose = resolveGroupPose;
-exports.applyGroupPose = applyGroupPose;
-exports.removeGroupPose = removeGroupPose;
-exports.resolveObjectTransformAtTime = resolveObjectTransformAtTime;
-exports.groupPivotAtTime = groupPivotAtTime;
-exports.composeGroupChange = composeGroupChange;
-exports.movePivot = movePivot;
-const keyframes_1 = require("lib/keyframes");
-const EPSILON = 1 / 120;
-const REST = { x: 0, y: 0, rotation: 0, scale: 1 };
-const sortGroupKeyframes = (frames = []) => [...frames].sort((a, b) => a.time - b.time);
-exports.sortGroupKeyframes = sortGroupKeyframes;
-const poseOf = (frame) => ({ x: Number(frame.x || 0), y: Number(frame.y || 0), rotation: Number(frame.rotation || 0), scale: Math.max(0.02, Number(frame.scale ?? 1)) });
-/** The group's move, turn and size at a time: held before the first and after the last keyframe,
- *  held between keyframes without a tween, eased along a tween. */
-function resolveGroupPose(motion, timeSeconds) {
-    const frames = (0, exports.sortGroupKeyframes)(motion?.keyframes || []);
-    if (!frames.length)
-        return REST;
-    const time = Math.max(0, Number(timeSeconds || 0));
-    if (time <= frames[0].time + EPSILON)
-        return poseOf(frames[0]);
-    const last = frames[frames.length - 1];
-    if (time >= last.time - EPSILON)
-        return poseOf(last);
-    for (let index = 0; index < frames.length - 1; index += 1) {
-        const left = frames[index];
-        const right = frames[index + 1];
-        if (time < left.time - EPSILON || time > right.time + EPSILON)
-            continue;
-        if (left.tween === false)
-            return poseOf(left);
-        const linear = Math.max(0, Math.min(1, (time - left.time) / Math.max(EPSILON, right.time - left.time)));
-        const t = left.tween ? (0, keyframes_1.easeProgress)(linear, left.tween.easeIn, left.tween.easeOut) : linear;
-        const a = poseOf(left);
-        const b = poseOf(right);
-        return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, rotation: a.rotation + (b.rotation - a.rotation) * t, scale: a.scale + (b.scale - a.scale) * t };
-    }
-    return REST;
-}
-const turn = (x, y, degrees) => {
-    const r = (degrees * Math.PI) / 180;
-    return { x: x * Math.cos(r) - y * Math.sin(r), y: x * Math.sin(r) + y * Math.cos(r) };
-};
-const pivotOf = (motion) => ({ x: Number(motion?.pivotX || 0), y: Number(motion?.pivotY || 0) });
-const isRestPose = (pose) => !pose.x && !pose.y && !pose.rotation && pose.scale === 1;
-exports.isRestPose = isRestPose;
-/** A member's own transform, with the group's pose on top (where it is drawn). */
-function applyGroupPose(own, motion, pose) {
-    if ((0, exports.isRestPose)(pose))
-        return own;
-    const pivot = pivotOf(motion);
-    const v = turn(own.x - pivot.x, own.y - pivot.y, pose.rotation);
-    return { ...own, x: pivot.x + pose.x + pose.scale * v.x, y: pivot.y + pose.y + pose.scale * v.y, rotation: own.rotation + pose.rotation, scale: own.scale * pose.scale };
-}
-/** Where a member is drawn → its own transform (edits on the canvas are written back this way). */
-function removeGroupPose(drawn, motion, pose) {
-    if ((0, exports.isRestPose)(pose))
-        return drawn;
-    const pivot = pivotOf(motion);
-    const v = turn((drawn.x - pivot.x - pose.x) / pose.scale, (drawn.y - pivot.y - pose.y) / pose.scale, -pose.rotation);
-    return { x: pivot.x + v.x, y: pivot.y + v.y, rotation: drawn.rotation - pose.rotation, scale: drawn.scale / pose.scale };
-}
-/** Where an object is drawn at a time: its own position (a character's keyframes), size and turn,
- *  moved by its group's motion. */
-function resolveObjectTransformAtTime(object, timeSeconds) {
-    // Characters, and pictures / drawings / text that have keyframes (a classic tween between two of their keyframes).
-    const own = object.type === "character" || (object.keyframes || []).length
-        ? (0, keyframes_1.resolveCharacterTransformAtTime)(object, timeSeconds)
-        : { x: Number(object.x || 0), y: Number(object.y || 0), scale: Number(object.scale || 1), rotation: Number(object.rotation || 0) };
-    return object.group && object.groupMotion ? applyGroupPose(own, object.groupMotion, resolveGroupPose(object.groupMotion, timeSeconds)) : own;
-}
-/** The group's registration point where it is drawn now (null: not set — the group box centre is used). */
-function groupPivotAtTime(motion, timeSeconds) {
-    if (!motion || motion.pivotX == null || motion.pivotY == null)
-        return null;
-    const pose = resolveGroupPose(motion, timeSeconds);
-    return { x: Number(motion.pivotX) + pose.x, y: Number(motion.pivotY) + pose.y };
-}
-/**
- * A change made to the whole group on the canvas — every member turned by dRotation, sized by
- * dScale and then moved so that a member drawn at `before` lands at `after` — written into the
- * group's pose (the keyframe being edited): pose' = change ∘ pose.
- */
-function composeGroupChange(motion, pose, dRotation, dScale, before, after) {
-    const pivot = pivotOf(motion);
-    // change(q) = dScale·turn(q) + t, with t fixed by the member: after = dScale·turn(before) + t.
-    const turnedBefore = turn(before.x, before.y, dRotation);
-    const t = { x: after.x - dScale * turnedBefore.x, y: after.y - dScale * turnedBefore.y };
-    // The new pose keeps the same pivot: pivot + move' = change(pivot + move).
-    const moved = turn(pivot.x + pose.x, pivot.y + pose.y, dRotation);
-    return { x: dScale * moved.x + t.x - pivot.x, y: dScale * moved.y + t.y - pivot.y, rotation: pose.rotation + dRotation, scale: Math.max(0.02, pose.scale * dScale) };
-}
-/** Moving the registration point keeps the group where it is: each keyframe's move absorbs it. */
-function movePivot(motion, pivotX, pivotY) {
-    const old = pivotOf(motion);
-    const dx = pivotX - old.x;
-    const dy = pivotY - old.y;
-    const keyframes = (motion.keyframes || []).map((frame) => {
-        const pose = poseOf(frame);
-        const v = turn(dx, dy, pose.rotation);
-        return { ...frame, x: pose.x + pose.scale * v.x - dx, y: pose.y + pose.scale * v.y - dy };
-    });
-    return { ...motion, pivotX, pivotY, keyframes };
-}
 
 };
 defs["lib/drawStroke"] = function (exports, require) {

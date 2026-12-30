@@ -77,6 +77,38 @@ export const withKeyedLook = (object: EditorObject): CharacterKeyframe[] => {
 export const findKeyframeNearTime = (frames: CharacterKeyframe[] = [], timeSeconds: number) =>
   frames.find((frame) => Math.abs(frame.time - timeSeconds) <= EPSILON) || null;
 
+/** Whether any keyframe holds a see-through of its own. */
+export const keysOpacity = (object: EditorObject) => (object.keyframes || []).some((key) => key.opacity != null);
+
+/** How see-through the object is drawn at a time (0..1): its keyframes' own values, blended by a tween as place and size are. */
+export const opacityAtTime = (object: EditorObject, timeSeconds: number): number => {
+  const base = Number(object.opacity ?? 1);
+  if (!keysOpacity(object)) return base;
+  const frames = sortKeyframes(object.keyframes || []);
+  const value = (key: CharacterKeyframe) => Number(key.opacity ?? base);
+  const time = Math.max(0, Number(timeSeconds || 0));
+  if (time <= frames[0].time + EPSILON) return value(frames[0]);
+  for (let index = 0; index < frames.length - 1; index += 1) {
+    const left = frames[index], right = frames[index + 1];
+    if (time >= right.time - EPSILON) continue;
+    if (left.tween === false) return value(left);
+    const linear = Math.max(0, Math.min(1, (time - left.time) / Math.max(EPSILON, right.time - left.time)));
+    const t = left.tween ? easeProgress(linear, left.tween.easeIn, left.tween.easeOut) : linear;
+    return value(left) + (value(right) - value(left)) * t;
+  }
+  return value(frames[frames.length - 1]);
+};
+
+/** See-through set on a keyframed object: the keyframe on this frame takes it, or else the one that controls it; the others keep theirs. */
+export const setKeyedOpacity = (object: EditorObject, timeSeconds: number, value: number) => {
+  const opacity = Math.max(0, Math.min(1, value));
+  const frames = sortKeyframes(object.keyframes || []);
+  if (!frames.length) { object.opacity = opacity; return; }
+  const target = [...frames].reverse().find((key) => key.time <= timeSeconds + 1e-3) || frames[0];
+  const base = Number(object.opacity ?? 1);
+  object.keyframes = frames.map((key) => ({ ...key, opacity: key.id === target.id ? opacity : Number(key.opacity ?? base) }));
+};
+
 export const upsertCharacterKeyframe = (
   object: EditorObject,
   timeSeconds: number,
@@ -112,6 +144,7 @@ export const upsertCharacterKeyframe = (
     scale: transform.scale,
     rotation: transform.rotation,
     ...look,
+    ...(keysOpacity(object) ? { opacity: opacityAtTime(object, time) } : {}),
     generatedBy,
     ...(newTween !== undefined ? { tween: newTween } : {}),
   }]);

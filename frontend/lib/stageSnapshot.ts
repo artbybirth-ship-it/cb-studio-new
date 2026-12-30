@@ -1,5 +1,5 @@
 import type { EditorData, EditorObject } from "@/types";
-import { resolveCharacterTransformAtTime } from "@/lib/keyframes";
+import { keysOpacity, opacityAtTime, resolveCharacterTransformAtTime } from "@/lib/keyframes";
 import { resolveSourceSeekMs } from "@/lib/partKeyframes";
 import { textStrokeWidth } from "@/lib/textStyle";
 import { backgroundBox } from "@/lib/scene/backgroundBox";
@@ -98,7 +98,9 @@ export async function renderStage(data: EditorData, projectWidth: number, projec
 
   // Background pictures always sit behind every other layer (as on the stage and in exports).
   const ordered = [...data.objects.filter((object) => object.type === "background"), ...data.objects.filter((object) => object.type !== "background")];
-  for (const object of ordered) {
+  for (const saved of ordered) {
+    // (A keyed see-through: the one of this time.)
+    const object = keysOpacity(saved) ? { ...saved, opacity: opacityAtTime(saved, seconds) } : saved;
     if (object.type === "audio" || object.type === "empty" || object.hidden) continue;
     if (firstFrameOnly ? Math.max(0, Number(object.startTime || 0)) > 1 / 60 : !onStageAt(object, seconds)) continue;
     try {

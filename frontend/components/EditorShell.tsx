@@ -11,7 +11,7 @@ import { api } from "@/lib/api";
 import { SCRUB_END, SCRUB_START, scrubProps } from "@/lib/scrub";
 import { useEscClose } from "@/lib/escClose";
 import { compileAnimationPlan } from "@/lib/animationCompiler";
-import { resolveCharacterTransformAtTime, sortKeyframes, upsertCharacterKeyframe, withKeyedLook } from "@/lib/keyframes";
+import { opacityAtTime, resolveCharacterTransformAtTime, setKeyedOpacity, sortKeyframes, upsertCharacterKeyframe, withKeyedLook } from "@/lib/keyframes";
 import { composeGroupChange, groupPivotAtTime, isRestPose, movePivot, removeGroupPose, resolveGroupPose, resolveObjectTransformAtTime, sortGroupKeyframes } from "@/lib/groupMotion";
 import { extractFrames, newLayerId, shiftObjectTimes } from "@/lib/layerSplit";
 import { fromScene, toScene } from "@/lib/scene/document";
@@ -624,14 +624,19 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   insideSymbolRef.current = insideSymbol;
   const symbolPathRef = useRef(symbolPath);
   symbolPathRef.current = symbolPath;
-  const draft = useMemo(() => (whole ? viewOf(whole, insideSymbol) : null), [whole, insideSymbol]);
+  // A ⌘G group of objects on the canvas that was double-clicked: its objects are picked one by one
+  // (the rest of the scene fades) until Esc or a double-click on empty canvas.
+  const [enteredObjectGroup, setEnteredObjectGroup] = useState<string | null>(null);
+  const enteredObjectGroupRef = useRef(enteredObjectGroup);
+  enteredObjectGroupRef.current = enteredObjectGroup;
+  const draft = useMemo(() => (whole ? viewOf(whole, insideSymbol, enteredObjectGroup) : null), [whole, insideSymbol, enteredObjectGroup]);
   const setDraft = useCallback((next: EditorData | null | ((current: EditorData | null) => EditorData | null)) => {
-    const inside = insideSymbolRef.current;
+    const inside = insideSymbolRef.current, group = enteredObjectGroupRef.current;
     setWhole((current) => {
-      const view = current ? viewOf(current, inside) : null;
+      const view = current ? viewOf(current, inside, group) : null;
       const changed = typeof next === "function" ? next(view) : next;
       if (changed === view) return current;
-      return current && changed ? withView(current, changed, inside) : changed;
+      return current && changed ? withView(current, changed, inside, group) : changed;
     });
   }, []);
   const insideDef = sceneSymbolOf(whole?.library, insideSymbol);
@@ -733,11 +738,6 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   enteredGroupRef.current = enteredGroupId;
   const isolatedObjectRef = useRef<EditorObject | null>(null);
   isolatedObjectRef.current = draft?.objects.find((item) => item.id === selectedObjectId) || null;
-  // A ⌘G group of objects on the canvas that was double-clicked: its objects are picked one by one
-  // (the rest of the scene fades) until Esc or a double-click on empty canvas.
-  const [enteredObjectGroup, setEnteredObjectGroup] = useState<string | null>(null);
-  const enteredObjectGroupRef = useRef(enteredObjectGroup);
-  enteredObjectGroupRef.current = enteredObjectGroup;
   const [referenceCharacterId, setReferenceCharacterId] = useState("");
   const [aiAnimateOpen, setAIAnimateOpen] = useState(false);
   // "select" = Animate Selection tool (V), "transform" = Free Transform tool (Q).
@@ -1098,6 +1098,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const next = end > 0 ? Math.max(0.1, Math.round(end * 1e6) / 1e6) : DEFAULT_SCENE_SECONDS;
     if (Math.abs(duration - next) < 0.0005) return;
     setDuration(next);
+    // Frames taken off the end take the playhead back with them.
+    setPlayhead((current) => Math.min(current, Math.max(0, Math.round(next * TIMELINE_FPS) - 1) / TIMELINE_FPS));
     setDirty(true); // so the corrected length is saved (and used by MP4 export)
   }, [draft, clipDragEndTick, duration]);
 
@@ -1267,7 +1269,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     setDirty(true);
     // React may run an updater twice (development); the history is changed on the first run only.
     let recorded = false;
-    const inside = insideSymbolRef.current;
+    const inside = insideSymbolRef.current, group = enteredObjectGroupRef.current;
     setWhole((current) => {
       if (!current) return current;
       if (!recorded) {
@@ -1279,9 +1281,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         }
         historyFutureRef.current = [];
       }
-      const copy = cloneScene(current), view = viewOf(copy, inside);
+      const copy = cloneScene(current), view = viewOf(copy, inside, group);
       fn(view);
-      const next = withView(copy, view, inside);
+      const next = withView(copy, view, inside, group);
       // Library: instances follow their symbol (lib/symbols).
       if (next.library?.symbols?.length || next.objects.some((item) => item.symbolId)) syncSymbols(next);
       return next;
@@ -3101,9 +3103,9 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       const current = selectedIdsRef.current;
       if (current.length !== ids.length || ids.some((id) => !current.includes(id))) changeSelection(ids);
     } else if (selectedObjectId !== ids[0]) selectEditorObject(ids[0]);
-    // The playhead follows the selection, also onto the empty frames past the end (Animate; the stage shows nothing there).
-    setPlayhead(selection.from / TIMELINE_FPS);
-  }, [changeSelection, draft, selectEditorObject, selectedObjectId, setPlaying]);
+    // The playhead follows the selection, up to the last frame.
+    setPlayhead(Math.min(selection.from, Math.max(0, Math.ceil(duration * TIMELINE_FPS - 1e-6) - 1)) / TIMELINE_FPS);
+  }, [changeSelection, draft, duration, selectEditorObject, selectedObjectId, setPlaying]);
   // Picking something on the canvas ends the frame selection (Delete then removes objects again).
   // Animate: whatever is picked on the canvas (an object, a character, a part in it) selects all
   // frames of its layer on the timeline; the playhead stays where it is.
@@ -3307,7 +3309,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             const keyOf = (object: EditorObject, frame: number, tween?: CharacterKeyframe["tween"]): CharacterKeyframe => ({
               id: `kf-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, time: frame / fps, x: Number(object.x || 0), y: Number(object.y || 0),
               scale: Number(object.scale || 1), rotation: Number(object.rotation || 0), stretchX: Number(object.stretchX ?? 1), stretchY: Number(object.stretchY ?? 1),
-              look: true, generatedBy: "manual", ...(tween !== undefined ? { tween } : {}) });
+              look: true, generatedBy: "manual", ...(tween !== undefined ? { tween } : {}),
+              ...(Number(first.opacity ?? 1) !== Number(second.opacity ?? 1) ? { opacity: Number(object.opacity ?? 1) } : {}) });
             const secondSpan = spanOf(second);
             first.keyframes = [keyOf(first, spanOf(first).startFrame, { easeIn: 0, easeOut: 0 }), keyOf(second, secondSpan.startFrame, false)];
             // One object over both keyframes' frames (to the scene's end when the second one ran on).
@@ -4385,7 +4388,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       const wanted = new Set(ids), stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
       const box = engineToolsRef.current?.boxOf(wanted) || { left: 0, top: 0, width: project?.width || 1280, height: project?.height || 720 };
       const group = enteredObjectGroupRef.current;
-      mutate((data) => { makeSceneSymbol(data, wanted, name, box, duration, group, stamp); });
+      mutate((data) => { makeSceneSymbol(data, wanted, name, box, duration, group, stamp, playhead); });
       window.setTimeout(() => selectFromCanvas(`symbol-${stamp}`), 0);
       showNotice(`“${name}” is one row now: move, zoom and tween it with F6; double-click it to work inside. It is in the Library (⌘L) too.`);
       return;
@@ -6078,6 +6081,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   }, [rigShowing, resetCanvasView]);
   /** The scene under rigging mode: without its characters and drawings (they would show through right behind the one in the middle; the one
    *  being rigged is shown by the rigging screen). Backgrounds stay, faded. Only what the canvas shows: the scene itself is not changed. */
+  /** Where a pose's character stands, the first step of the pose's breadcrumb: the scene, and the symbols gone into. */
+  const poseHome = [scene?.name || "Scene", ...symbolPath.map((step) => sceneSymbolOf(whole?.library, step.id)?.name || "Symbol")].join(" › ");
   const stageData = useMemo(() => (draft && rigShowing ? { ...draft, objects: draft.objects.map((item) => ((item.type === "character" && (item.id !== rigOn || rigWalk)) || item.type === "drawing" ? { ...item, opacity: 0 } : item)) } : draft), [draft, rigShowing, rigOn, rigWalk]);
   const renameDrawn = (list: Array<{ unit: DrawnUnit; name: string }>) => {
     mutate((data) => {
@@ -7166,10 +7171,10 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     }
     if (one?.type === "character" && activeCharacterPart) return { label: partLabel(one, activeCharacterPart), target: `${target}/${activeCharacterPart}`, transform: { ...transform, rotation: true } };
     const free = visible.filter((item) => !item.locked), ids = free.map((item) => item.id);
-    const levels = [...new Set(visible.map((item) => Math.round(Number(item.opacity ?? 1) * 100)))];
+    const levels = [...new Set(visible.map((item) => Math.round(opacityAtTime(item, playhead) * 100)))];
     const locked = !free.length;
     const shared: Partial<ControlBarProps> = {
-      opacity: { value: levels.length === 1 ? levels[0] : null, disabled: locked, onChange: (value) => mutate((data) => { for (const item of data.objects) if (ids.includes(item.id)) item.opacity = Math.max(0, Math.min(1, value / 100)); }) },
+      opacity: { value: levels.length === 1 ? levels[0] : null, disabled: locked, onChange: (value) => mutate((data) => { for (const item of data.objects) if (ids.includes(item.id)) setKeyedOpacity(item, playheadRef.current, value / 100); }) },
     };
     if (free.some((item) => item.type !== "background" || item.placed)) shared.align = align;
     if (one && (one.type !== "background" || one.placed) && !locked) shared.transform = transform;
@@ -8165,7 +8170,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       if (event.shiftKey) {
         const groups = new Set(picked.map((item) => item.group).filter(Boolean));
         if (!groups.size) { showNotice("Select a group to ungroup it (⇧⌘G)."); return; }
-        // The group's motion goes with it: each object stays where it was drawn now.
+        // The group's motion goes with it: each object stays where it was drawn now. (Out of it first: inside a symbol its motion isn't seen.)
+        enteredObjectGroupRef.current = null;
         mutate((data) => {
           for (const item of data.objects) {
             if (!item.group || !groups.has(item.group)) continue;
@@ -8892,7 +8898,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const { project: currentProject, scene: currentScene } = useEditorStore.getState();
     const data = draftRef.current;
     // (Inside a symbol the stage shows the symbol, not the scene.)
-    if (!currentProject || !currentScene || !data || insideSymbolRef.current) return;
+    if (!currentProject || !currentScene || !data || insideSymbolRef.current || (enteredObjectGroupRef.current && data !== wholeRef.current)) return;
     const firstScene = [...currentProject.scenes].sort((a, b) => a.order - b.order)[0];
     if (firstScene?.id !== currentScene.id) return;
     const image = await renderProjectThumbnail(data, currentProject.width, currentProject.height,
@@ -10200,7 +10206,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
                       return a && b && b.x > a.x ? (pictureFit(width, height) * 100) / (b.x - a.x) : null;
                     }}
                     hosts={{ stage: nativeStageHost, timeline: nativeTimelineHost }}
-                    crumbs={[scene.name || "Scene", object.name || "Character"]}
+                    crumbs={[poseHome, object.name || "Character"]}
                     onStepOut={() => setSymbolView(null)}
                     onSave={walk ? refuseWalkEdit : (edits) => saveNativePose(target, edits)}
                     transformRef={nativeTransformRef}
@@ -10237,7 +10243,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
           })() : symbolView ? (() => {
             const object = draft.objects.find((item) => item.id === symbolView.objectId);
             const current = symbolView.levels[symbolView.levels.length - 1];
-            const crumbs = [scene.name || "Scene", object?.name || "Character", object?.actionName || current.data.name,
+            const crumbs = [poseHome, object?.name || "Character", object?.actionName || current.data.name,
               ...symbolView.levels.slice(1).map((level) => level.data.name.split("/").pop() || level.data.name)];
             return (
               <>

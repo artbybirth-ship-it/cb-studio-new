@@ -4926,3 +4926,6 @@ button.cb-rig-pill.cb-rig-exit{position:absolute;right:18px;top:14px}
 .cb-mouth-key.rest{background:#6b4a57}
 .cb-lip-open{position:absolute;left:96px;top:50%;transform:translateY(-50%);height:30px;padding:0 16px;border:0;border-radius:15px;background:#0567df;color:#fff;font:600 13px -apple-system,sans-serif;cursor:pointer;z-index:2}
 .cb-lip-open:hover{background:#2f86f2}
+
+/* A selected frame's border, over its keyframe too. */
+.cb-frame-timeline .cb-frame-selection-edge{position:absolute;top:0;bottom:0;z-index:9;box-shadow:inset 0 0 0 2px #fff;pointer-events:none}
