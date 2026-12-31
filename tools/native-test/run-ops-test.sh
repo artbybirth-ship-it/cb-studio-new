@@ -96,3 +96,8 @@ node "$out/weights/weights.test.js"
 echo "" > "$out/arm/poseThumbs.js"; echo "" > "$out/arm/swapParts.js"
 cp "$here/arm_swap.test.js" "$out/arm/"
 node "$out/arm/arm_swap.test.js"
+
+# Convert to Symbol and Break Apart inside a pose (lib/native/symbolize.ts)
+(cd "$here/../../frontend" && npx tsc lib/native/symbolize.ts --outDir "$out/symbolize" --module commonjs --target es2020 --skipLibCheck --moduleResolution node)
+cp "$here/symbolize.test.js" "$out/symbolize/native/"
+node "$out/symbolize/native/symbolize.test.js"

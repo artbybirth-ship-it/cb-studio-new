@@ -13,6 +13,7 @@ import { widthOutline } from "./widthLine";
 import { exportShownAt, type ExportShapes } from "./pieces";
 import { talkMatrix, type TalkParts } from "./talk";
 import type { LentMouth, Talk } from "../lipsync/mouth";
+import type { Swapped } from "./mood";
 
 export type NativeAssets = {
   /** Library bitmap name → decoded picture. */
@@ -162,6 +163,8 @@ export class NativeRenderer {
   mouth: Record<string, number> | null = null;
   /** Lip sync: a mouth from another pose, by the symbol it is shown in place of (while its own frame is given in `mouth`). */
   lent: Record<string, LentMouth> | null = null;
+  /** A mood's eyebrows, by the pose's own ones they are drawn in place of (lib/native/mood.ts). */
+  brows: Swapped | null = null;
   /** Lip sync: what the voice moves now (a wider mouth, the head, the eyebrows), and the pose's pieces it moves. */
   talk: { now: Talk; parts: TalkParts } | null = null;
   private brushImages = new Map<string, HTMLImageElement>();
@@ -1040,10 +1043,18 @@ export class NativeRenderer {
     if (el.off) return;
     // A part's own box is measured at rest, so its edits keep their pivot while the character talks.
     const moved = this.talk && !this.measuring ? talkMatrix(this.talk.parts, this.talk.now, el) : null;
-    if (!moved) { this.drawPlacedElement(ctx, el, offset, override, autoName); return; }
+    const brow = this.brows && !this.measuring ? this.brows.get(el) : undefined;
+    if (!moved && !brow) { this.drawPlacedElement(ctx, el, offset, override, autoName); return; }
     ctx.save();
-    ctx.transform(...moved);
-    try { this.drawPlacedElement(ctx, el, offset, override, autoName); } finally { ctx.restore(); }
+    if (moved) ctx.transform(...moved);
+    try {
+      if (!brow) this.drawPlacedElement(ctx, el, offset, override, autoName);
+      else for (const one of brow) {
+        ctx.save();
+        ctx.transform(...one.m);
+        try { if (one.el) this.drawPlacedElement(ctx, one.el, 0); else this.drawPlacedElement(ctx, el, offset, override, autoName); } finally { ctx.restore(); }
+      }
+    } finally { ctx.restore(); }
   }
   private drawPlacedElement(ctx: Ctx, el: FlaElement, offset: number, override?: { m?: Matrix; alpha?: number }, autoName = "") {
     // Moved up out of here (lib/native/fixes): drawn by its own layer in the symbol above.

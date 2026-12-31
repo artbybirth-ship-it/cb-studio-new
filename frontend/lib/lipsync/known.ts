@@ -4,7 +4,7 @@ import { loadMemory } from "@/lib/memory";
 import { createNativeCharacter, type MouthSymbol, type NativeCharacter } from "@/lib/native/character";
 import { resolvePoseSource } from "@/lib/native/resolve";
 import type { EditorObject } from "@/types";
-import { OWN_LIPS, type LipSync, type MouthChart, type OwnSound } from "./mouth";
+import { OWN_LIPS, withMoods, type LipSync, type Mood, type MoodFace, type MouthChart, type OwnSound } from "./mouth";
 
 type Charts = Record<string, MouthChart>;
 /** What was matched by hand. `key`: the character's file; `charts` by mouth symbol; `sets` by the drawings (look.ts drawingsKey). */
@@ -58,3 +58,21 @@ export async function lipSyncOf(character: EditorObject, made?: NativeCharacter)
 export const hasMouths = (lip: LipSync) => Object.values(lip.charts).some((chart) => Object.keys(chart).length > 0);
 /** A pose that shows no mouth that could talk (from the side, from behind), and there is none to lend it. */
 export const NO_MOUTH = "This pose has no talking mouth.";
+
+/** The moods a loaded character has faces for, their mouths as matched by hand where they were (on the face itself, in Mouth Shapes). */
+export function moodsOf(drawn: NativeCharacter, saved: Saved): Partial<Record<Mood, MoodFace>> {
+  const sets = { ...saved.sets };
+  for (const [item, chart] of Object.entries(saved.charts)) { const key = drawn.mouthKey(item); if (key && !saved.sets[key]) sets[key] = chart; }
+  return Object.fromEntries(Object.entries(drawn.moodFaces()).map(([mood, face]) => [mood, { ...face, charts: Object.fromEntries(Object.entries(face.charts).map(([item, chart]) => [item, { ...chart, ...sets[drawn.mouthKey(item)] }])) }]));
+}
+/** The same for a placed pose, with its lip sync. */
+export async function moodsFor(pose: EditorObject): Promise<{ lip: LipSync; faces: Partial<Record<Mood, MoodFace>> } | null> {
+  const drawn = createNativeCharacter(pose), source = pose.assetUrl ? await resolvePoseSource(pose.assetUrl).catch(() => null) : null;
+  if (!source || !(await drawn.load().catch(() => false))) return null;
+  return { lip: await lipSyncOf(pose, drawn), faces: moodsOf(drawn, await savedMouths(source.flaUrl)) };
+}
+/** A placed character's lip sync on another pose than it was made for (Swap): that pose's mouths, and its faces for the moods. Null: nothing to change. */
+export async function lipSyncOn(pose: EditorObject): Promise<LipSync | null> {
+  const made = pose.lipSync ? await moodsFor(pose) : null;
+  return made && withMoods(made.lip, pose.lipSync!.moods?.keys || [], made.faces);
+}

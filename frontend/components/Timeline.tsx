@@ -78,7 +78,7 @@ type Props = {
   /** Sounds shown only to be seen and heard (inside a pose): rows kept under the ruler, not layers. */
   soundRows?: SoundRow[];
   /** A block of a character's mouth track dragged to another time (ms). */
-  onMoveMouth?: (layerId: string, fromMs: number, toMs: number) => void;
+  onMoveMouth?: (layerId: string, fromMs: number, toMs: number, kind?: "mood") => void;
   /** A sound layer double-clicked: its Sound settings window. */
   onOpenSound?: (layerId: string) => void;
   onCreateMotion?: (id: string) => void;
@@ -319,7 +319,7 @@ type RowHandlers = {
   soloLayer: (id: string) => void;
   toggleLocked: (id: string) => void;
   enterGroup: (id: string) => void;
-  moveMouth: (id: string, fromMs: number, toMs: number) => void;
+  moveMouth: (id: string, fromMs: number, toMs: number, kind?: "mood") => void;
   pickMouth: (id: string, ms: number) => void;
   namePress: (event: ReactPointerEvent<HTMLDivElement>, id: string) => void;
   nameMenu: (event: ReactMouseEvent<HTMLDivElement>, id: string) => void;
@@ -449,8 +449,8 @@ const LayerRow = memo(function LayerRow({ layer, cell, lastFrame, selected, drag
                 {one.type === "audio" && <SoundWave sound={one} frames={frames} cell={cell} fps={FPS} />}
                 <b className="cb-span-handle left" title="Drag to trim the start" /><b className="cb-span-handle right" title="Drag to trim or extend the end" />
               </span>
-              {one.type === "character" && one.lipSync?.keys.length ? <MouthTrack layer={one} cell={cell} fps={FPS} end={until + 1}
-                onMove={(from, to) => handlers.moveMouth(one.id, from, to)} onPick={(ms) => handlers.pickMouth(layer.id, ms)} /> : null}
+              {one.type === "character" && (one.lipSync?.keys.length || one.lipSync?.moods) ? <MouthTrack layer={one} cell={cell} fps={FPS} end={until + 1}
+                onMove={(from, to, kind) => handlers.moveMouth(one.id, from, to, kind)} onPick={(ms) => handlers.pickMouth(layer.id, ms)} /> : null}
               <span className="cb-span-end" style={{ left: `${until * cell}px`, width: `${cell}px` }} aria-hidden="true" />
               {marks.map((frame) => <b key={`loop-${frame}`} className="cb-loop-mark" style={{ left: `${frame * cell}px` }} aria-hidden="true" />)}
               {one.type === "character" && Object.entries(one.partKeyframes || {}).flatMap(([partKey, keys]) => keys.map((keyframe) => (
@@ -480,8 +480,8 @@ const LayerRow = memo(function LayerRow({ layer, cell, lastFrame, selected, drag
             </Fragment>;
           });
         })()}
-        {layer.type === "character" && layer.lipSync?.keys.length ? <MouthTrack layer={layer} cell={cell} fps={FPS} end={span.endFrame + 1}
-          onMove={(from, to) => handlers.moveMouth(layer.id, from, to)} onPick={(ms) => handlers.pickMouth(layer.id, ms)} /> : null}
+        {layer.type === "character" && (layer.lipSync?.keys.length || layer.lipSync?.moods) ? <MouthTrack layer={layer} cell={cell} fps={FPS} end={span.endFrame + 1}
+          onMove={(from, to, kind) => handlers.moveMouth(layer.id, from, to, kind)} onPick={(ms) => handlers.pickMouth(layer.id, ms)} /> : null}
         {layer.type !== "empty" && !([...(layer.rowKeys || [])].sort((a, b) => b.frame - a.frame)[0]?.blank) && <span className="cb-span-end" style={{ left: `${span.endFrame * cell}px`, width: `${cell}px` }} aria-hidden="true" />}
         </>}
         {tweenSegments(layer).map((segment) => {
@@ -685,7 +685,8 @@ type LayerDrag = { id: string; originY: number; active: boolean; gap: number | n
 const HEAD_SQUEEZE = ["", "1", "1 2", "1 2 3", "1 4", "1 2 4", "1 2 3 4", "1 2 3 4 5", "1 2 3 4 5 6", "1 2 3 4 5 6 7", "1 2 3 4 5 6 7 8"];
 
 export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, layers, selectedObjectId, isPlaying, playhead, activeDuration, onSelectLayer, onSelectLayers, onPlay, onSeek, onReorderLayers, onMoveFramesToLayer, onDeleteLayer, onDuplicateLayers, markSelection, onUpdateLayerTiming, onUpdatePieceTiming, onDropFiles, onConvertToSymbol, onToggleLayerLoop, sourceDurations = {}, onClipDragChange, frameSelection = null, onSelectFrames, onFrameAction, onAddLayer, onToggleLayerHidden, onSoloLayer, onRenameLayer, onRenameObject, onEnterGroup, onMergeLayers, onSplitLayers, layerMemberCounts = {}, onToggleLayerLocked, onMoveKeyframe, onSetTweenEase, head = DEFAULT_HEAD, onHeadChange, crumbs, headExtra, counter, headLoopOnly, headNoMulti, layerTools, labelFps = FPS, pose, playClock, onEmptyPress, soundRows = [], onMoveMouth, onOpenSound }: Props) {
-  const frameCount = Math.max(1, Math.ceil(activeDuration * FPS - 1e-6));
+  // (The length is kept to 6 decimals, so 719 frames can read as 719.00001: not a frame more.)
+  const frameCount = Math.max(1, Math.ceil(activeDuration * FPS - 1e-3));
   const lastFrame = frameCount - 1;
   // The playhead stops on the last frame; empty frames past it can still be selected (for F5 / F6 / F7).
   const frameOf = (seconds: number) => Math.max(0, Math.min(lastFrame, Math.floor(seconds * FPS + 1e-6)));
@@ -798,6 +799,20 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
   // Playing on the clock: the ruler head and the playhead line move with it (and the view keeps the head in sight, as above).
   const rulerHeadRef = useRef<HTMLElement | null>(null);
   const playheadLineRef = useRef<HTMLElement | null>(null);
+  // The line is drawn over the sound and lip sync rows (one unbroken line), so it is put away when its frame is scrolled behind the
+  // layer names.
+  const clipPlayheadLine = useCallback(() => {
+    const line = playheadLineRef.current, tracks = tracksRef.current;
+    if (!line || !tracks) return;
+    const x = Number(/translateX\(([-\d.]+)px\)/.exec(line.style.transform)?.[1] || 0);
+    line.style.visibility = x - tracks.scrollLeft < clockViewRef.current.layerPanelWidth - 1 ? "hidden" : "";
+  }, []);
+  useLayoutEffect(clipPlayheadLine);
+  useEffect(() => {
+    const tracks = tracksRef.current;
+    tracks?.addEventListener("scroll", clipPlayheadLine, { passive: true });
+    return () => tracks?.removeEventListener("scroll", clipPlayheadLine);
+  }, [clipPlayheadLine]);
   const clockViewRef = useRef({ cell, layerPanelWidth, frameOf });
   clockViewRef.current = { cell, layerPanelWidth, frameOf };
   useEffect(() => playClock?.subscribe((seconds) => {
@@ -805,6 +820,7 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
     const view = clockViewRef.current, frame = view.frameOf(seconds);
     if (rulerHeadRef.current) rulerHeadRef.current.style.transform = `translateX(${frame * view.cell}px)`;
     if (playheadLineRef.current) playheadLineRef.current.style.transform = `translateX(${view.layerPanelWidth + frame * view.cell + view.cell / 2 - 1}px)`;
+    clipPlayheadLine();
     rulerHeadRef.current?.parentElement?.setAttribute("aria-valuenow", String(frame + 1));
     const tracks = tracksRef.current;
     if (!tracks) return;
@@ -1527,7 +1543,7 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
     soloLayer: (id) => latestRef.current.onSoloLayer?.(id),
     toggleLocked: (id) => latestRef.current.onToggleLayerLocked?.(id),
     enterGroup: (id) => latestRef.current.onEnterGroup?.(id),
-    moveMouth: (id, from, to) => latestRef.current.onMoveMouth?.(id, from, to),
+    moveMouth: (id, from, to, kind) => latestRef.current.onMoveMouth?.(id, from, to, kind),
     pickMouth: (id, ms) => { latestRef.current.onSelectLayer(id); latestRef.current.onSeek(ms / 1000); },
     namePress: (event, id) => latestRef.current.beginLayerPress(event, id),
     nameMenu: (event, id) => latestRef.current.openNameMenu(event, id),
@@ -1653,7 +1669,7 @@ export default function Timeline({ scenes, activeId, onSelect, onAdd, onDelete, 
 
         {soundRows.map((row, index) => (
           <div key={`sound-${row.id}`} className="cb-timeline-row cb-sound-row" style={{ top: `${RULER_HEIGHT + index * ROW_HEIGHT}px` }}
-            title={row.mouth ? "The mouth shapes of the lip sync. Drag one to move it; click it for the Lip Sync window." : "The scene's sound, to see and hear. Double-click for its settings; move or trim it on the scene's timeline."} onPointerDown={(event) => event.stopPropagation()} onDoubleClick={row.open}>
+            title={row.mouth ? "The mouth shapes and moods of the lip sync. Drag one to move it; click it for the Lip Sync window." : "The scene's sound, to see and hear. Double-click for its settings; move or trim it on the scene's timeline."} onPointerDown={(event) => event.stopPropagation()} onDoubleClick={row.open}>
             <div className="cb-layer-name"><span aria-hidden="true">{row.mouth ? "👄" : "♫"}</span><em className="cb-layer-title">{row.name}</em></div>
             <div className="cb-track-lane">
               {row.parts.map((part, i) => (

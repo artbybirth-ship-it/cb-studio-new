@@ -51,7 +51,19 @@ export type Feel = { mouth: number; head: number; brows: number };
 export type LentMouth = { item: string; mouth: string; m: [number, number, number, number, number, number] };
 /** A lent mouth's drawing for silence: none, the pose's own lips show. */
 export const OWN_LIPS = -1;
-export type LipSync = { lent?: Record<string, LentMouth>; charts: Record<string, MouthChart>; keys: MouthKey[]; own?: OwnSound[]; pitch?: Array<[number, number]>; feel?: Partial<Feel> };
+/** A character's mood: its mouths and eyebrows, from the faces of its .fla named so (lib/native/mood.ts). */
+export const MOODS = ["Normal", "Happy", "Excited", "Angry", "Sad"] as const;
+export type Mood = (typeof MOODS)[number];
+type At = [number, number, number, number, number, number];
+/** The eyebrows of the head `from` (its mouth is `fromAt`), in place of those of the pose's head `head` (its mouth `at`); `map` leads from the one head to the other. `by`: the same of the face its mouths are from (another one when these are a calm face's eyebrows). */
+export type MoodFrom = { from: string; fromAt: string; map: At };
+export type MoodBrows = MoodFrom & { head: string; at: string; by: MoodFrom };
+/** One mood on a pose. The eyebrows: `turn` degrees (inner ends up) and `up` (part of the head's height); `more` for each 100 % of strength over 100. */
+export type MoodFace = { charts: Record<string, MouthChart>; lent: Record<string, LentMouth>; brows: MoodBrows[]; turn: number; up: number; more: { turn: number; up: number } };
+/** [scene milliseconds, mood, how strong the eyebrows show it (0 … 200, 100 when left out)]; holds until the next, Normal before the first. */
+export type MoodKey = [number, Mood, number?];
+export type Moods = { keys: MoodKey[]; faces: Partial<Record<Mood, MoodFace>> };
+export type LipSync = { moods?: Moods; lent?: Record<string, LentMouth>; charts: Record<string, MouthChart>; keys: MouthKey[]; own?: OwnSound[]; pitch?: Array<[number, number]>; feel?: Partial<Feel> };
 export const FEEL: Feel = { mouth: 50, head: 50, brows: 50 };
 
 export const isBuiltIn = (sound: Viseme): sound is BuiltIn => (VISEMES as readonly string[]).includes(sound);
@@ -94,22 +106,73 @@ export function talkAt(lip: LipSync | undefined, seconds: number): Talk | null {
   if (!lip?.keys?.length) return null;
   const feel = { ...FEEL, ...lip.feel }, key = heldAt(lip.keys, seconds), ms = seconds * 1000, line = lip.pitch || [];
   const size = key?.[2] && opens(key[1], lip.own) ? key[2] / 100 : 0;
-  let level = 0;
-  const after = line.findIndex(([at]) => at > ms);
-  if (after > 0) { const [a, p] = line[after - 1], [b, q] = line[after]; level = (p + ((q - p) * (ms - a)) / (b - a)) / 100; }
+  // A head is heavy: it follows the sentence, not every syllable (the line's average around now, the nearest moments counting most).
+  let level = 0, all = 0;
+  if (line.length) for (let d = -8; d <= 8; d += 1) {
+    const w = Math.exp(-(d * d) / 18), at = ms + d * 45, after = at < line[0][0] ? -1 : line.findIndex(([one]) => one > at);
+    if (after > 0) { const [a, p] = line[after - 1], [b, q] = line[after]; level += (w * (p + ((q - p) * (at - a)) / (b - a))) / 100; }
+    all += w;
+  }
+  if (all) level /= all;
   // In steps too small to see, so a still moment is the same drawing.
-  const step = (value: number) => Math.round(value * 50) / 50 || 0;
-  const talk = { open: step(size * 0.5 * (feel.mouth / 100)), head: step(level * (feel.head / 100)), brows: step(level * (feel.brows / 100)) };
+  const step = (value: number, fine: number) => Math.round(value * fine) / fine || 0;
+  const talk = { open: step(size * 0.5 * (feel.mouth / 100), 50), head: step(level * (feel.head / 100), 500), brows: step(level * (feel.brows / 100), 200) };
   return talk.open || talk.head || talk.brows ? talk : null;
+}
+
+/** The mood key that holds at `seconds`; null: Normal. */
+export function moodAt(lip: LipSync | undefined, seconds: number): MoodKey | null {
+  let found: MoodKey | null = null;
+  for (const key of lip?.moods?.keys || []) { if (key[0] > seconds * 1000 + 0.5) break; found = key; }
+  return found && found[1] !== "Normal" ? found : null;
+}
+/** How a pose's face is drawn at `seconds`: the frame of each mouth symbol, the mouths of other faces it is shown with, a mood's eyebrows, and the mouths to look for what the voice moves. */
+export type Face = { mouth: Record<string, number> | null; lent: Record<string, LentMouth> | null; brows: { faces: MoodBrows[]; turn: number; up: number } | null; mouths: string[] };
+export function faceAt(lip: LipSync | undefined, seconds: number): Face {
+  const key = moodAt(lip, seconds), face = key && lip!.moods!.faces[key[1]];
+  if (!face) return { mouth: mouthFrames(lip, seconds), lent: lip?.lent || null, brows: null, mouths: [...Object.keys(lip?.charts || {}), ...Object.keys(lip?.lent || {})] };
+  const over = ((key[2] ?? 100) - 100) / 100;
+  return {
+    // (A mood shows on a silent character too: its closed mouth.)
+    mouth: framesOf(face.charts, visemeAt(lip!.keys || [], seconds), lip!.own), lent: face.lent, mouths: [...Object.keys(face.charts), ...Object.keys(face.lent)],
+    brows: { faces: face.brows, turn: face.turn + face.more.turn * over, up: face.up + face.more.up * over },
+  };
+}
+/** The mood tracks with a mood from `ms` on (the one there is replaced; one that changes nothing is left out). */
+export function setMood(keys: MoodKey[], ms: number, mood: Mood, strength = 100): MoodKey[] {
+  const made: MoodKey = strength === 100 ? [Math.round(ms), mood] : [Math.round(ms), mood, Math.round(strength)];
+  return tidyMoods([...keys.filter(([at]) => !near(at, ms)), made]);
+}
+function tidyMoods(keys: MoodKey[]): MoodKey[] {
+  const out: MoodKey[] = [];
+  for (const key of [...keys].sort((a, b) => a[0] - b[0])) {
+    const last = out[out.length - 1];
+    if (last ? last[1] === key[1] && (last[2] ?? 100) === (key[2] ?? 100) : key[1] === "Normal") continue;
+    out.push(key);
+  }
+  return out;
+}
+/** Lip sync with these moods: the faces that are used go along (they are the pose's own); none at all: no moods. */
+export function withMoods(lip: LipSync, keys: MoodKey[], faces: Moods["faces"]): LipSync {
+  const { moods: _, ...rest } = lip;
+  return keys.length ? { ...rest, moods: { keys, faces: Object.fromEntries(Object.entries(faces).filter(([mood]) => keys.some((key) => key[1] === mood))) } } : rest;
+}
+/** A mood dragged to begin at another time. */
+export function moveMood(keys: MoodKey[], from: number, to: number): MoodKey[] {
+  const moved = keys.find(([at]) => near(at, from));
+  if (!moved) return keys;
+  const [, ...rest] = moved, ms = Math.round(Math.max(0, to));
+  return tidyMoods([...keys.filter((key) => key !== moved && !near(key[0], ms)), [ms, ...rest]]);
 }
 
 /** The frame each mouth symbol shows at `seconds`; null: no lip sync, the pose plays its mouth as it is. */
 export function mouthFrames(lip: LipSync | undefined, seconds: number): Record<string, number> | null {
-  if (!lip?.keys?.length) return null;
-  const viseme = visemeAt(lip.keys, seconds);
+  return lip?.keys?.length ? framesOf(lip.charts || {}, visemeAt(lip.keys, seconds), lip.own) : null;
+}
+function framesOf(charts: Record<string, MouthChart>, viseme: Viseme, own?: OwnSound[]): Record<string, number> {
   const out: Record<string, number> = {};
-  for (const [item, chart] of Object.entries(lip.charts || {})) {
-    const frame = frameFor(chart, viseme, lip.own);
+  for (const [item, chart] of Object.entries(charts)) {
+    const frame = frameFor(chart, viseme, own);
     if (frame != null) out[item] = frame;
   }
   return out;

@@ -171,7 +171,7 @@ function PoseTimelineView(props: Props) {
     setKeySel(key ? { layer: index, frame: key.i } : null);
     onSelectKey(index, key ? key.i : null);
   };
-  const runOp = (op: FrameOp, sel: { layers: number[]; from: number; to: number }, by?: number) => {
+  const runOp = (op: FrameOp, sel: { layers: number[]; from: number; to: number; whole?: boolean }, by?: number) => {
     const done = onFrameOp(op, sel, by);
     if (op === "remove-frames" && sel.to >= last) setFrameSel(null);
     return done;
@@ -237,6 +237,8 @@ function PoseTimelineView(props: Props) {
   const pickedRows = layers.filter((layer) => layer.poseRow?.lit && !layer.locked && layer.poseRow.kind !== "folder").map((layer) => indexOf(layer.id));
   const keysRef = useRef({ frameSel, runOp, pickedRows, frame });
   keysRef.current = { frameSel, runOp, pickedRows, frame };
+  const allRows = useRef<number[]>([]);
+  allRows.current = symbol.layers.flatMap((layer, i) => (layer.type === "folder" ? [] : [i]));
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null, tag = target?.tagName?.toLowerCase();
@@ -245,6 +247,14 @@ function PoseTimelineView(props: Props) {
       const sel = stagePressedLast() ? null : keysRef.current.frameSel;
       if (!sel) {
         const { pickedRows: rows, frame: at } = keysRef.current;
+        // F5 / ⇧F5 with no frames selected: every layer of the pose, at the playhead (Animate).
+        if (event.key === "F5" && !event.metaKey && !event.ctrlKey && !event.altKey && allRows.current.length) {
+          event.preventDefault();
+          event.stopPropagation();
+          event.stopImmediatePropagation();
+          void keysRef.current.runOp(event.shiftKey ? "remove-frames" : "insert-frame", { layers: allRows.current, from: at, to: at, whole: true });
+          return;
+        }
         if (!rows.length || event.metaKey || event.ctrlKey || event.altKey || !/^F[567]$/.test(event.key)) return;
         const op: FrameOp = event.key === "F5" ? (event.shiftKey ? "remove-frames" : "insert-frame") : event.key === "F6" ? (event.shiftKey ? "clear-keyframe" : "insert-keyframe") : "blank-keyframe";
         event.preventDefault();

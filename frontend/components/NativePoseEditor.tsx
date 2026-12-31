@@ -11,7 +11,8 @@
  */
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { mouthFrames, talkAt } from "../lib/lipsync/mouth";
+import { faceAt, talkAt } from "../lib/lipsync/mouth";
+import { moodBrows, type Swapped } from "../lib/native/mood";
 import { talkPartsOf, type TalkParts } from "../lib/native/talk";
 import { PoseSoundContext, poseShift } from "./PoseSound";
 import { BOX_H, BOX_W, colourAtPoint, paletteOf, relativesOf, type Fit } from "../lib/native/character";
@@ -44,7 +45,8 @@ import { scrubProps, SCRUB_END, SCRUB_START } from "../lib/scrub";
 import { AI_BLUE } from "../lib/drawCursors";
 import { BOX_BLUE, BOX_ROTATE_ZONE, BOX_SKEW_STRIP, BOX_SQUARE, PIVOT_GRAB, ROTATE_CURSOR, hairline, pivotRingStyle, resizeCursorAt, skewCursorAlong } from "../lib/boxLook";
 import PenOverlay, { type PenMode, type ShapeBox, type ShapeDrag } from "./PenOverlay";
-import { NativePreview, type NativeLibrary } from "./LibraryPanel";
+import { NativePreview, SymbolPropertiesDialog, type NativeLibrary } from "./LibraryPanel";
+import { breakApart, convertToSymbol } from "../lib/native/symbolize";
 import DirectOverlay, { directCopyNow, pickAllPointsOf, pickPointAt } from "./DirectOverlay";
 import { loopNext, loopSpan, headSpan, useTimelineHead } from "./TimelineHead";
 import { CURSORS } from "../lib/drawCursors";
@@ -462,6 +464,8 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   const [keyPick, setKeyPick] = useState<{ layer: number; frame: number } | null>(null);
   /** In place: the right-click menu of a part (the older pose view's menu, shared). */
   const [partMenu, setPartMenu] = useState<{ x: number; y: number; hasPart: boolean } | null>(null);
+  // Convert to Symbol (F8): the name is asked first (Animate).
+  const [symbolName, setSymbolName] = useState<string | null>(null);
   const [panelPreview, setPanelPreview] = useState<Map<number, Layer> | null>(null);
   /** The selected anchors of the shape being point-edited, in its own space (click, Shift-click, a box; drawn filled). */
   const [selPts, setSelPts] = useState<Pt[]>([]);
@@ -971,19 +975,25 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
   // plays only: with the pose standing still the parts stay where they are picked and dragged.
   const onScene = useContext(PoseSoundContext), sceneShift = poseShift(onScene, playLength, fps);
   const lipHere = startAt && onScene?.lip && stack.length === 1 ? onScene.character.lipSync : undefined;
-  const lipAt = sceneShift + frame / fps, saying = mouthFrames(lipHere, lipAt), voicing = playing ? talkAt(lipHere, lipAt) : null;
-  const lipKey = saying ? JSON.stringify([saying, voicing, lipHere?.lent]) : "";
+  const lipAt = sceneShift + frame / fps, faceNow = faceAt(lipHere, lipAt), saying = faceNow.mouth, voicing = playing ? talkAt(lipHere, lipAt) : null;
+  const lipKey = saying ? JSON.stringify([saying, voicing, faceNow.lent, faceNow.brows]) : "";
   const talkingParts = useRef<{ shown: unknown; key: string; parts: TalkParts } | null>(null);
+  const moodNow = useRef<{ shown: unknown; key: string; brows: Swapped } | null>(null);
   /** Draws with the talking mouth (`overrides` are set); what the shared renderer had is put back. */
   const withMouth = (draw: () => void) => {
-    const { mouth, talk, lent } = renderer;
-    renderer.mouth = saying; renderer.lent = (saying && lipHere?.lent) || null; renderer.talk = null;
+    const { mouth, talk, lent, brows } = renderer;
+    renderer.mouth = saying; renderer.lent = (saying && faceNow.lent) || null; renderer.talk = null; renderer.brows = null;
+    if (faceNow.brows) {
+      const key = JSON.stringify(faceNow.brows);
+      if (moodNow.current?.shown !== shown || moodNow.current?.key !== key) moodNow.current = { shown, key, brows: moodBrows(renderer, faceNow.brows) };
+      renderer.brows = moodNow.current!.brows;
+    }
     if (voicing) {
-      const mouths = [...Object.keys(lipHere?.charts || {}), ...Object.keys(lipHere?.lent || {})], key = mouths.join("|");
-      if (talkingParts.current?.shown !== shown || talkingParts.current?.key !== key) talkingParts.current = { shown, key, parts: talkPartsOf(renderer, symbol, mouths) };
+      const { mouths } = faceNow, key = mouths.join("|");
+      if (talkingParts.current?.shown !== shown || talkingParts.current?.key !== key) talkingParts.current = { shown, key, parts: talkPartsOf(renderer, symbol, mouths, faceNow.lent) };
       renderer.talk = { now: voicing, parts: talkingParts.current!.parts };
     }
-    try { draw(); } finally { renderer.mouth = mouth; renderer.talk = talk; renderer.lent = lent; }
+    try { draw(); } finally { renderer.mouth = mouth; renderer.talk = talk; renderer.lent = lent; renderer.brows = brows; }
   };
   const tellTime = startAt && stack.length === 1 ? onScene?.lip?.onTime : undefined, lipSeek = startAt && stack.length === 1 ? onScene?.lip?.seek : undefined;
   useEffect(() => { if (!playing) tellTime?.(lipAt); }, [tellTime, playing, lipAt]);
@@ -1201,7 +1211,7 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
       // In place, the part menu's shortcuts (as the older pose view had them): ⌘X cut, ⌘F / ⌘B paste in front / back, ⌘↑ / ⌘↓ arrange
       // (⇧: all the way), ⌘D duplicate the layer, ⌘G / ⇧⌘G group / ungroup, H / ⇧H flip.
       if (embeddedRef.current && !e.altKey) {
-        const act: PartAction | null = mod && e.code === "KeyX" ? "cut"
+        const act: PartAction | null = !mod && e.code === "F8" ? "symbol" : mod && e.shiftKey && e.code === "KeyB" ? "breakApart" : mod && e.code === "KeyX" ? "cut"
           : mod && !e.shiftKey && e.code === "KeyF" ? "pasteFront" : mod && !e.shiftKey && e.code === "KeyB" ? "pasteBack"
           : mod && (e.key === "ArrowUp" || e.code === "BracketRight") ? (e.shiftKey ? "toFront" : "forward") : mod && (e.key === "ArrowDown" || e.code === "BracketLeft") ? (e.shiftKey ? "toBack" : "backward")
           : mod && !e.shiftKey && e.code === "KeyD" ? "duplicate" : mod && e.code === "KeyG" ? (e.shiftKey ? "ungroup" : "group")
@@ -3489,11 +3499,18 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     }
     if (handleModel.groupKey) setGroupPivot({ key: handleModel.groupKey, at });
   };
-  const resetPivot = () => {
+  const resetPivot = (e?: React.MouseEvent<HTMLElement>) => {
     if (handleModel?.groupKey) { setGroupPivot(null); return; }
     const one = handleModel?.single;
     if (!one || !base) return;
     const middle: [number, number] = [(one.box.x0 + one.box.x1) / 2, (one.box.y0 + one.box.y1) / 2];
+    // Already in the middle: nothing to put back, so the double-click is for what is under the dot (a small symbol has it right
+    // where one double-clicks to step inside).
+    const pivot = one.part.k === "instance" ? one.part.pivot : null;
+    if (e && pivot && Math.hypot(pivot[0] - middle[0], pivot[1] - middle[1]) < 0.5) {
+      if (canvas.current) onStageDouble({ clientX: e.clientX, clientY: e.clientY, currentTarget: canvas.current } as unknown as React.MouseEvent<HTMLCanvasElement>);
+      return;
+    }
     edit((l) => setElement(l, frame, one.el, (el) => (el.k === "instance" ? { ...el, pivot: middle } : el)), one.layer);
   };
 
@@ -4727,8 +4744,22 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     return out === layer ? null : out;
   };
   /** One frame operation of the panel on the frames selected in it (layers, from … to). One undo step. */
-  const runPanelOp = (op: FrameOp, sel: { layers: number[]; from: number; to: number }, by = 0) => {
+  const runPanelOp = (op: FrameOp, sel: { layers: number[]; from: number; to: number; whole?: boolean }, by = 0) => {
     if (!base) return;
+    // F5 / ⇧F5 with no frames selected: every layer, locked and hidden ones too, so they stay in time. One that ended before the
+    // playhead is left as it is.
+    if (sel.whole && (op === "insert-frame" || op === "remove-frames")) {
+      const endOf = (l: Layer) => l.frames.reduce((most, k) => Math.max(most, k.i + k.d), 0);
+      const last = base.layers.reduce((most, l) => Math.max(most, endOf(l)), 0), at = sel.from;
+      if (op === "remove-frames" && (at >= last || last <= 1)) { say("There is no frame to remove here."); return; }
+      commitLayers(base.layers.map((l) => {
+        if (l.type === "folder" || !l.frames.length) return l;
+        if (endOf(l) <= at) return op === "insert-frame" && at >= last && endOf(l) === last ? insertFrames(l, at, 1) : l;
+        return op === "insert-frame" ? insertFrames(l, at, 1) : removeFrames(l, at, at);
+      }));
+      if (op === "remove-frames") setFrame((f) => Math.max(0, Math.min(f, last - 2)));
+      return;
+    }
     const clip = frameClipboard;
     if (op === "paste-place") {
       if (!clip || clip.symbol !== symbol) { say("Nothing to paste in place: copy keyframes first (⌘C)."); return; }
@@ -4960,11 +4991,56 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
     say(`Grouped ${here.els.length} parts on this layer — a click picks the group; Open Select (A) reaches its shapes.`);
     return true;
   };
+  const timelineNow = (item: string) => working.get(item) ?? doc.symbols.get(item)?.timeline;
+  /** F8: the picked parts and drawings become a new symbol of this character, inside the level that is open. */
+  const makeSymbol = (name: string) => {
+    if (!base) return;
+    const picks = selected().filter((o) => base.layers[o.layer] && !base.layers[o.layer].locked);
+    // Its registration point: the middle of what is picked.
+    const corners = picks.flatMap((o) => {
+      const el = resolveElements(base.layers[o.layer], frame)[o.el], box = el && localBoxOf(base.layers[o.layer], o);
+      return el && box ? ([[box.x0, box.y0], [box.x1, box.y0], [box.x1, box.y1], [box.x0, box.y1]] as Pt[]).map((p) => applyM(el.m, p)) : [];
+    });
+    if (!corners.length) { say("Pick a part or drawing first, then press F8."); return; }
+    const xs = corners.map((p) => p[0]), ys = corners.map((p) => p[1]);
+    const item = newLibraryItem(doc, working, name);
+    const made = convertToSymbol(base.layers, picks, frame, item.name, [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2], timelineNow);
+    if (!made) return;
+    const map = new Map(item.working);
+    map.set(item.name, made.symbol);
+    map.set(symbol, { ...base, layers: made.layers, length: lengthOf(made.layers) });
+    setHist((h) => commitLinked(h, map));
+    setLayerIndex(made.picked.layer); setElIndex(made.picked.el); setOthers([]);
+    say(`“${readable(leafOf(item.name))}” is a symbol now: double-click it to work inside.`);
+  };
+  /** ⇧⌘B: the picked symbols are opened into what they hold; on a group of drawings it ungroups (Animate's Break Apart). */
+  const breakPicked = () => {
+    if (!base) return;
+    const picks = selected().filter((o) => base.layers[o.layer] && !base.layers[o.layer].locked);
+    const out = breakApart(base.layers, picks, frame, timelineNow, Date.now().toString(36));
+    if (!out.broken) {
+      if (out.masked.length) say("This symbol has a mask inside, so it can't be broken apart: double-click it to work inside.");
+      else if (!groupInKeyframe(true)) say("Pick a symbol or a group to break apart.");
+      return;
+    }
+    commitLayers(out.layers);
+    // What was on the same layers and not broken apart is let go: the pieces that came out are what is picked.
+    setLayerIndex(out.picked[0]?.layer ?? layerIndex); setElIndex(out.picked[0]?.el ?? null); setOthers(out.picked.slice(1));
+    say(`Broken apart into ${out.picked.length} piece${out.picked.length === 1 ? "" : "s"}${out.seeThrough ? " (its see-through setting is not kept on the drawings)" : ""}.`);
+  };
   const partAction = (action: PartAction) => {
     setPartMenu(null);
     const ids = pickedLayers();
     const needPart = (what: string) => { if (ids.length) return true; say(`Pick a part first to ${what}.`); return false; };
     switch (action) {
+      case "symbol": {
+        if (!needPart("make a symbol of it")) return;
+        let n = 1;
+        while (doc.symbols.has(`Symbol ${n}`)) n += 1;
+        setSymbolName(`Symbol ${n}`);
+        return;
+      }
+      case "breakApart": if (needPart("break it apart")) breakPicked(); return;
       case "cut": if (needPart("cut it")) { copyPart(); deleteSelected(); } return;
       case "copy": copyPart(); return;
       case "paste": void pastePart("above"); return;
@@ -5164,7 +5240,9 @@ export default function NativePoseEditor({ doc, renderer, poses, initialEdits, o
           what={`poses of ${swap.character.name} with a part named ${swapOpen.name}`} browsing={swapBrowse?.characterId ?? null} onBrowse={browseSwap}
           onPick={(picked, choices) => { const card = (swapBrowse ? swapBrowse.cards : swapCards.own).find((c) => c.key === picked.key); if (card) void doSwap(card, choices); }} onClose={closeSwap}
           onUndo={doUndo} onRedo={doRedo} />}
-        {partMenu && createPortal(<PartMenu x={partMenu.x} y={partMenu.y} hasPart={partMenu.hasPart} canSwap canRig={Boolean(rig)} moveUpFrom={partMenu.hasPart ? moveUpFrom : undefined} putBackInto={partMenu.hasPart ? putBackInto : undefined} onAction={(action) => partActionRef.current(action)} />, document.body)}
+        {symbolName != null && createPortal(<SymbolPropertiesDialog title="Convert to Symbol" initial={symbolName} onCancel={() => setSymbolName(null)}
+          onOk={(name) => { setSymbolName(null); makeSymbol(name); }} />, document.body)}
+        {partMenu && createPortal(<PartMenu x={partMenu.x} y={partMenu.y} hasPart={partMenu.hasPart} canSwap symbols canRig={Boolean(rig)} moveUpFrom={partMenu.hasPart ? moveUpFrom : undefined} putBackInto={partMenu.hasPart ? putBackInto : undefined} onAction={(action) => partActionRef.current(action)} />, document.body)}
       </>
     );
   }

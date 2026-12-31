@@ -221,6 +221,58 @@ export function removeFrames(layer: SceneLayer, from: number, to: number): Frame
   return ok;
 }
 
+/**
+ * F5 / ⇧F5 with no frames selected (Animate): `count` frames are put in, or taken out, at `from` on every layer, locked and hidden ones
+ * too, so everything stays in time. A layer that ended before `from` is left as it is.
+ */
+export function wholeFrames(scene: SceneDocument, from: number, count: number, remove: boolean): boolean {
+  const spans = scene.layers.flatMap((layer) => layer.spans);
+  const last = spans.reduce((most, span) => Math.max(most, end(span)), 0);
+  if (count < 1 || !last || (remove && from >= last)) return false;
+  // Never the whole timeline: one frame stays.
+  const take = remove ? Math.min(count, last - from, last - 1) : count;
+  if (take < 1) return false;
+  // What runs "to the end of the scene" gets an end of its own, so it grows and shrinks with the rest.
+  for (const span of spans) span.open = false;
+  let changed = false;
+  for (const layer of scene.layers) {
+    if (!layer.spans.some((span) => end(span) > from)) {
+      // Past every layer's end: the ones that reach furthest are held on (Animate).
+      if (!remove && from >= last) for (const span of layer.spans) if (end(span) === last) { span.d = from + take - span.i; changed = true; }
+      continue;
+    }
+    if (!remove) { if (insertFrames(layer, from, take).done) changed = true; continue; }
+    if (removeFrames(layer, from, from + take - 1).done) { changed = true; continue; }
+    // Nothing of this layer in those frames: what comes after them still moves up.
+    for (const span of layer.spans) if (span.i >= from + take) { span.i -= take; shiftKeys(span, -1, -take); changed = true; }
+  }
+  return changed;
+}
+
+/** The times a placed object keeps outside its frames (lip sync, moods, pitch, its group's motion) moved along with wholeFrames. */
+export function shiftTimes(objects: EditorObject[], from: number, count: number, remove: boolean): EditorObject[] {
+  const width = count / SCENE_FPS, at = from / SCENE_FPS;
+  const moved = (seconds: number) => (seconds < at - 1e-6 ? seconds : !remove ? seconds + width : Math.max(at, seconds - width));
+  const list = <T extends [number, ...unknown[]]>(keys: T[]): T[] => {
+    const out: T[] = [];
+    for (const key of keys) {
+      const next = [Math.round(moved(key[0] / 1000) * 1000), ...key.slice(1)] as T;
+      // Frames taken out: of the marks that fall together, the last one is what shows from there on.
+      if (out.length && out[out.length - 1][0] >= next[0]) out[out.length - 1] = next; else out.push(next);
+    }
+    return out;
+  };
+  return objects.map((object) => {
+    const lip = object.lipSync, motion = object.groupMotion;
+    if (!lip && !motion?.keyframes?.length) return object;
+    return {
+      ...object,
+      ...(lip ? { lipSync: { ...lip, keys: list(lip.keys), ...(lip.pitch ? { pitch: list(lip.pitch) } : {}), ...(lip.moods ? { moods: { ...lip.moods, keys: list(lip.moods.keys) } } : {}) } } : {}),
+      ...(motion?.keyframes?.length ? { groupMotion: { ...motion, keyframes: motion.keyframes.map((key) => ({ ...key, time: moved(key.time) })) } } : {}),
+    };
+  });
+}
+
 /** F6 on a layer without characters: a new keyframe at `from`, holding a copy of what is shown there. */
 export function keyframe(layer: SceneLayer, from: number, newId: IdMaker): FrameEdit {
   const spans = sorted(layer);

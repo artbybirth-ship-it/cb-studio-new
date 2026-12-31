@@ -15,7 +15,7 @@ import { opacityAtTime, resolveCharacterTransformAtTime, setKeyedOpacity, sortKe
 import { composeGroupChange, groupPivotAtTime, isRestPose, movePivot, removeGroupPose, resolveGroupPose, resolveObjectTransformAtTime, sortGroupKeyframes } from "@/lib/groupMotion";
 import { extractFrames, newLayerId, shiftObjectTimes } from "@/lib/layerSplit";
 import { fromScene, toScene } from "@/lib/scene/document";
-import { blankKeyframe as blankOnLayer, clearKeyframe as clearOnLayer, emptyKeyframes as emptyOnLayer, insertFrames as insertOnLayer, keyframe as keyframeOn, layerOf, removeFrames as removeOnLayer, type FrameEdit } from "@/lib/scene/edit";
+import { blankKeyframe as blankOnLayer, clearKeyframe as clearOnLayer, emptyKeyframes as emptyOnLayer, insertFrames as insertOnLayer, shiftTimes, wholeFrames, keyframe as keyframeOn, layerOf, removeFrames as removeOnLayer, type FrameEdit } from "@/lib/scene/edit";
 import { fitsLayer, framesOverlap, mixesSound, groupOfRow, inLayerSpan, isGroupRow, layerKeyOf, layerMembers, orderByLayers, retagCopies, removeObjects, rowKeyOf, rowMembersOf, rowPiecesOf, timelineRows } from "@/lib/layerRows";
 import { groupForPart, isMultiPartKey, joinPartKeys, parentPartKey, partMembers, partTitle, togglePartKey } from "@/lib/partSelection";
 import { exportSourceOfPlayer, symbolPlayerUrl } from "@/lib/partVariants";
@@ -41,7 +41,8 @@ import type { FlaSymbol } from "./poseTimelineParts";
 import PoseTimeline from "./PoseTimeline";
 import SoundPanel from "./SoundPanel";
 import LipSyncPanel from "./LipSyncPanel";
-import { moveKey } from "@/lib/lipsync/mouth";
+import { moodAt, moveMood, withMoods, moveKey } from "@/lib/lipsync/mouth";
+import { lipSyncOn } from "@/lib/lipsync/known";
 import { PoseSoundContext, type SoundRow } from "./PoseSound";
 import { loadSound, onSoundLoaded, playPieces, soundLength } from "@/lib/audio/player";
 import { soundPlan, soundPlanInside, splitSound, syncOf } from "@/lib/audio/sound";
@@ -3117,14 +3118,14 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       if (current.length !== ids.length || ids.some((id) => !current.includes(id))) changeSelection(ids);
     } else if (selectedObjectId !== ids[0]) selectEditorObject(ids[0]);
     // The playhead follows the selection, up to the last frame.
-    setPlayhead(Math.min(selection.from, Math.max(0, Math.ceil(duration * TIMELINE_FPS - 1e-6) - 1)) / TIMELINE_FPS);
+    setPlayhead(Math.min(selection.from, Math.max(0, Math.ceil(duration * TIMELINE_FPS - 1e-3) - 1)) / TIMELINE_FPS);
   }, [changeSelection, draft, duration, selectEditorObject, selectedObjectId, setPlaying]);
   // Picking something on the canvas ends the frame selection (Delete then removes objects again).
   // Animate: whatever is picked on the canvas (an object, a character, a part in it) selects all
   // frames of its layer on the timeline; the playhead stays where it is.
   const layerFramesSelection = useCallback((ids: string[]): FrameSelection => {
     const fps = TIMELINE_FPS;
-    const lastSceneFrame = Math.max(0, Math.ceil(duration * fps - 1e-6) - 1);
+    const lastSceneFrame = Math.max(0, Math.ceil(duration * fps - 1e-3) - 1);
     const picked = new Set(ids);
     const objects = draft?.objects || [];
     const rows = [...objects].reverse().filter((item) => picked.has(item.id));
@@ -3282,7 +3283,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const frameAction = useCallback((action: FrameAction, layerIds: string | string[], from: number, to: number) => {
     const ids = Array.isArray(layerIds) ? layerIds : [layerIds];
     const fps = TIMELINE_FPS;
-    const lastSceneFrame = Math.max(0, Math.ceil(duration * fps - 1e-6) - 1);
+    const lastSceneFrame = Math.max(0, Math.ceil(duration * fps - 1e-3) - 1);
     const spanOf = (item: EditorObject) => {
       const start = Math.max(0, Number(item.startTime || 0));
       const startFrame = Math.round(start * fps);
@@ -3422,6 +3423,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       setPlayhead(from / fps);
     }
   }, [draft, duration, mutate, setPlaying, showNotice]);
+  const wholeTimelineRef = useRef<(remove: boolean) => void>(() => {});
   const frameActionRef = useRef(frameAction);
   // Keys for the part picked inside a pose (set where the pose's editing code lives, further down).
   const symbolNudgeRef = useRef<((dx: number, dy: number) => boolean) | null>(null);
@@ -3618,6 +3620,8 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       // Shift+F5 remove frames, Shift+F6 clear keyframe, "," / "." previous / next frame.
       const timelineCommand = (action: FrameAction) => {
         const selection = frameSelectionFromCanvasRef.current || stagePressedLast() ? null : frameSelectionRef.current;
+        // F5 / ⇧F5 with no frames selected on the timeline: every layer, at the playhead (Animate).
+        if (!selection && (action === "insert-frame" || action === "remove-frames")) { wholeTimelineRef.current(action === "remove-frames"); return; }
         // Nothing picked on the timeline: every selected object (all of a group) at the playhead.
         const objects = draftRef.current?.objects || [];
         const layerIds = selection ? selectionLayerIds(selection) : Array.from(new Set(selectedIdsRef.current.map((id) => {
@@ -3682,7 +3686,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         event.preventDefault();
         setPlaying(false);
         const frame = Math.max(0, Math.floor(playheadRef.current * TIMELINE_FPS + 1e-6) + (event.key === "," ? -1 : 1));
-        const lastFrame = Math.max(0, Math.ceil(durationRef.current * TIMELINE_FPS - 1e-6) - 1);
+        const lastFrame = Math.max(0, Math.ceil(durationRef.current * TIMELINE_FPS - 1e-3) - 1);
         const target = Math.min(lastFrame, frame);
         setPlayhead(target / TIMELINE_FPS);
         setFrameSelection(null); // the playhead moved: the frame selection ends
@@ -4758,10 +4762,19 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     centreArtwork(object.id, { x, y }, scale);
   }, [centreArtwork, findCharacter, mutate, project, selectObject]);
 
+  /** After a swap: the new pose's own mouths and mood faces for the lip sync there is (part of the swap: no undo step of its own). */
+  const renewLipSync = useCallback((objectId: string, before: EditorObject, assetUrl: string) => {
+    if (!before.lipSync) return;
+    void lipSyncOn({ ...before, assetUrl }).then((lipSync) => {
+      if (lipSync) setDraft((current) => (current?.objects.some((item) => item.id === objectId && item.assetUrl === assetUrl && item.lipSync)
+        ? { ...current, objects: current.objects.map((item) => (item.id === objectId ? { ...item, lipSync: { ...lipSync, keys: item.lipSync!.keys } } : item)) } : current));
+    }).catch(() => undefined);
+  }, [setDraft]);
   const setReferenceActionOnSelected = useCallback((actionId: string) => {
     const action = characterLibraryActions.find((item) => item.id === actionId);
     if (!action || !selectedObjectId) return;
     setReferenceCharacterId(action.characterId);
+    const before = draftRef.current?.objects.find((object) => object.id === selectedObjectId);
     mutate((data) => {
       const item = data.objects.find((object) => object.id === selectedObjectId);
       if (!item || item.type !== "character") return;
@@ -4779,9 +4792,10 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       item.partReplacements = {};
       item.partOverrides = {};
     });
+    if (before?.type === "character") renewLipSync(selectedObjectId, before, action.assetUrl);
     setActiveCharacterPart(null);
     setPartReplacementBrowserOpen(false);
-  }, [characterLibraryActions, mutate, selectedObjectId]);
+  }, [characterLibraryActions, mutate, renewLipSync, selectedObjectId]);
 
 
   const setCharacterPartsReady = useCallback((id: string, parts: CharacterPartDescriptor[], autoDetected: boolean, contentBounds?: { width: number; height: number }) => {
@@ -5724,7 +5738,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         joinKey = target.id;
       }
     }
-    const lastSceneFrame = Math.max(0, Math.ceil(duration * fps - 1e-6) - 1);
+    const lastSceneFrame = Math.max(0, Math.ceil(duration * fps - 1e-3) - 1);
     const start = Math.max(0, Number(source.startTime || 0));
     const startFrame = Math.round(start * fps);
     const endFrame = source.actionDurationMs ? Math.max(startFrame, Math.round((start + source.actionDurationMs / 1000) * fps) - 1) : Math.max(startFrame, lastSceneFrame);
@@ -6231,6 +6245,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
       // Without Animation: the new pose holds its first drawing.
       if (still) { item.sourceStill = true; item.sourceOffsetMs = 0; } else delete item.sourceStill;
     });
+    renewLipSync(objectId, before, action.assetUrl);
     setActiveCharacterPart(null);
     showNotice(`Swapped for ${action.actionName} (${action.characterName})${still ? ", held on its first frame" : ""}: its place, size and keyframes stay (⌘Z undoes it)`);
   };
@@ -9384,9 +9399,16 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   const patchObjects = (patches: Record<string, Partial<EditorObject>>) => mutate((data, scene) => {
     for (const item of data.objects === scene.objects ? data.objects : [...data.objects, ...scene.objects.filter((object) => object.type === "audio")]) if (patches[item.id]) Object.assign(item, patches[item.id]);
   });
-  const moveMouthKey = (rowId: string, fromMs: number, toMs: number) => {
+  const moveMouthKey = (rowId: string, fromMs: number, toMs: number, kind?: "mood") => {
     mutate((data) => {
       const item = data.objects.find((object) => object.id === rowId) || rowMembersOf(data.objects, rowId).find((object) => object.lipSync);
+      if (kind === "mood") {
+        // (A mood on all poses of the row begins on all of them.)
+        const mood = item?.lipSync && moodAt(item.lipSync, fromMs / 1000)?.[1];
+        for (const one of item ? layerMembers(data.objects, layerKeyOf(item)) : []) if (one.lipSync?.moods && (one.id === item!.id || moodAt(one.lipSync, fromMs / 1000)?.[1] === mood))
+          one.lipSync = withMoods(one.lipSync, moveMood(one.lipSync.moods.keys, fromMs, toMs), one.lipSync.moods.faces);
+        return;
+      }
       if (item?.lipSync) item.lipSync = { ...item.lipSync, keys: moveKey(item.lipSync.keys, fromMs, toMs) };
     });
   };
@@ -9619,6 +9641,17 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   };
   // Keys (K, F5–F7) and Delete name timeline rows too: a merged layer's row is all its objects.
   frameActionRef.current = rowFrameAction;
+  wholeTimelineRef.current = (remove: boolean) => {
+    if (!draft) return;
+    const from = Math.floor(playheadRef.current * TIMELINE_FPS + 1e-6);
+    const change = (data: EditorData): EditorObject[] | null => {
+      const scene = toScene(data, duration);
+      return wholeFrames(scene, from, 1, remove) ? shiftTimes(fromScene(scene).objects, from, 1, remove) : null;
+    };
+    if (!change(clone(draft))) { showNotice(remove ? "There is no frame to remove here." : "There are no layers to add a frame to."); return; }
+    setPlaying(false);
+    mutate((data) => { const objects = change(data); if (objects) data.objects = objects; });
+  };
   // Inside a ⌘G group the timeline lists only the group's layers; inside a character (double-click),
   // only the layer that holds it.
   const rows = draft ? timelineRows(draft.objects, enteredObjectGroup) : [];
@@ -9681,7 +9714,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
   // The sounds a character's open pose shows and plays (components/PoseSound).
   const poseCharacter = symbolView ? draft.objects.find((item) => item.id === symbolView.objectId) : null;
   const poseSound = poseCharacter ? { sounds: heardSounds, duration, character: poseCharacter, playhead, open: setSoundFor,
-    ...(lipInPose ? { lip: { open: () => setLipSyncFor(lipInPose), move: (from: number, to: number) => moveMouthKey(lipInPose, from, to), seek: poseSeekRef, onTime: lipWindow ? setPoseTime : undefined } } : {}) } : null;
+    ...(lipInPose ? { lip: { open: () => setLipSyncFor(lipInPose), move: (from: number, to: number, kind?: "mood") => moveMouthKey(lipInPose, from, to, kind), seek: poseSeekRef, onTime: lipWindow ? setPoseTime : undefined } } : {}) } : null;
 
   return (
     <PoseSoundContext.Provider value={poseSound}>

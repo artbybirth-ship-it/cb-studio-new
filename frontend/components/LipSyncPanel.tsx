@@ -6,9 +6,9 @@ import { NumberBox } from "./SoundPanel";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createNativeCharacter, type MouthSymbol, type NativeCharacter } from "@/lib/native/character";
 import { resolvePoseSource } from "@/lib/native/resolve";
-import { FEEL, frameFor, isBuiltIn, keyAt, nearestTo, OWN_LIPS, removeKey, setKey, soundName, VISEME_HINTS, VISEMES, visemeAt, withoutSound, type LipSync, type MouthChart, type OwnSound, type Feel, type Viseme } from "@/lib/lipsync/mouth";
+import { MOODS, moodAt, setMood, withMoods, type Mood, type MoodFace, type MoodKey, FEEL, frameFor, isBuiltIn, keyAt, nearestTo, OWN_LIPS, removeKey, setKey, soundName, VISEME_HINTS, VISEMES, visemeAt, withoutSound, type LipSync, type MouthChart, type OwnSound, type Feel, type Viseme } from "@/lib/lipsync/mouth";
 import { rememberMouth } from "@/lib/memory";
-import { lentOf, lipSyncOf, mouthCharts, NO_MOUTH, savedMouths, type Saved } from "@/lib/lipsync/known";
+import { lentOf, lipSyncOf, moodsFor, moodsOf, mouthCharts, NO_MOUTH, savedMouths, type Saved } from "@/lib/lipsync/known";
 import type { Stage } from "@/lib/lipsync/speakers";
 import type { EditorObject } from "@/types";
 
@@ -161,16 +161,70 @@ export default function LipSyncPanel({ character, fps, playhead, inPose = false,
     const next = put({ ...charts, [item]: chart });
     // (Only what was matched by hand is saved; the rest stays what the app finds.)
     const mine = { ...(saved.sets[key] || saved.charts[item]), [sound]: frame };
-    const patches = Object.fromEntries(placed.filter((pose) => others.includes(pose.id)).map((pose) => [pose.id, { lipSync: { ...pose.lipSync!, charts: put(pose.lipSync!.charts) } }]));
-    keep({ charts: next }, { ...saved, own, charts: { ...put(saved.charts), [item]: mine }, sets: key ? { ...saved.sets, [key]: mine } : saved.sets }, patches);
+    const moods = (of: LipSync) => (of.moods ? { moods: { ...of.moods, faces: Object.fromEntries(Object.entries(of.moods.faces).map(([mood, face]) => [mood, { ...face, charts: put(face.charts) }])) } } : {});
+    const patches = Object.fromEntries(placed.filter((pose) => others.includes(pose.id)).map((pose) => [pose.id, { lipSync: { ...pose.lipSync!, charts: put(pose.lipSync!.charts), ...moods(pose.lipSync!) } }]));
+    keep({ charts: next, ...moods(lip) }, { ...saved, own, charts: { ...put(saved.charts), [item]: mine }, sets: key ? { ...saved.sets, [key]: mine } : saved.sets }, patches);
     // On to the next sound with no drawing yet.
     const after = [...sounds.slice(sounds.indexOf(sound) + 1), ...sounds];
     setSound(after.find((v) => v !== sound && next[item][v] == null) || sound);
   };
 
+  // Moods: the faces of the .fla named so, for this pose and for the other poses on its row.
+  type Faces = Partial<Record<Mood, MoodFace>>;
+  const [faces, setFaces] = useState<Faces | null>(null);
+  const [looks, setLooks] = useState<Partial<Record<Mood, string>>>({});
+  const [allPoses, setAllPoses] = useState(true);
+  useEffect(() => {
+    if (state !== "ready") return;
+    const timer = window.setTimeout(() => {
+      const made = handle.current!, found = moodsOf(made, saved), head = Object.values(found)[0]?.brows[0]?.head;
+      setFaces(found);
+      setLooks(head ? Object.fromEntries(MOODS.filter((mood) => mood === "Normal" || found[mood]).map((mood) => [mood, made.moodPicture(found[mood] || null, head)])) : {});
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [state, saved]);
+  const row = rowOf(character.id), elsewhere = row.filter((pose) => pose.id !== character.id && pose.assetUrl), poseKey = (pose: EditorObject) => `${pose.id} ${pose.assetUrl}`;
+  const known = useRef(new Map<string, Awaited<ReturnType<typeof moodsFor>>>()), asked = useRef(new Map<string, Promise<void>>());
+  const ask = (pose: EditorObject) => {
+    const key = poseKey(pose);
+    if (!asked.current.has(key)) asked.current.set(key, moodsFor(pose).catch(() => null).then((made) => { known.current.set(key, made); }));
+    return asked.current.get(key)!;
+  };
+  const elsewhereKey = elsewhere.map(poseKey).join("\n");
+  useEffect(() => { if (allPoses && faces && Object.keys(faces).length) elsewhere.forEach((pose) => void ask(pose)); }, [allPoses, faces, elsewhereKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const latest = useRef({ lip, row });
+  latest.current = { lip: { ...lip, charts, lent, own }, row };
+  /** The moods changed on this pose, and on the others of the row (one step). */
+  const changeMoods = (change: (keys: MoodKey[]) => MoodKey[]) => {
+    if (!faces) return;
+    const poses = allPoses ? elsewhere : [];
+    const apply = () => {
+      const { lip: now, row: there } = latest.current, patches: Record<string, Partial<EditorObject>> = { [character.id]: { lipSync: withMoods(now, change(now.moods?.keys || []), faces) } };
+      for (const pose of there) {
+        const made = poses.some((one) => one.id === pose.id) ? known.current.get(poseKey(pose)) : null;
+        if (!made || !Object.keys(made.faces).length) continue;
+        const had = pose.lipSync?.moods?.keys || [], keys = change(had);
+        if (keys !== had) patches[pose.id] = { lipSync: withMoods(pose.lipSync || made.lip, keys, made.faces) };
+      }
+      onPatchMany(patches);
+    };
+    if (poses.every((pose) => known.current.has(poseKey(pose)))) apply();
+    else void Promise.all(poses.map(ask)).then(apply);
+  };
+  // (Where the character shows, on all the poses or on this one: a mood put past its last frame would not be seen.)
+  const spans = (allPoses ? row : [character]).map((pose) => {
+    const from = Math.round(Math.max(0, Number(pose.startTime || 0)) * fps);
+    return { pose, from, to: pose.actionDurationMs ? from + Math.max(1, Math.round((pose.actionDurationMs / 1000) * fps)) - 1 : Infinity };
+  });
+  const moodFrame = Math.max(Math.min(...spans.map((one) => one.from)), Math.min(Math.max(...spans.map((one) => one.to)), Math.round(playhead * fps))), moodMs = (moodFrame / fps) * 1000;
+  // (The mood seen there may be another pose's.)
+  const seen = spans.find(({ pose, from, to }) => from <= moodFrame && moodFrame <= to && Object.keys(known.current.get(poseKey(pose))?.faces || {}).length)?.pose;
+  const moodKey = moodAt(seen ? seen.lipSync : lip, moodFrame / fps), mood: Mood = moodKey?.[1] || "Normal", strength = moodKey?.[2] ?? 100;
+  const hasFaces = Boolean(faces && Object.keys(faces).length);
+
   // What of this pose can follow the voice.
   const mouthKey = Object.keys(charts).filter((symbol) => Object.keys(charts[symbol]).length).join("|");
-  const moves = useMemo(() => (state === "ready" && mouthKey ? handle.current?.talkMoves([...mouthKey.split("|"), ...Object.keys(lent || {})]) : null) || null, [state, mouthKey]);
+  const moves = useMemo(() => (state === "ready" && mouthKey ? handle.current?.talkMoves([...mouthKey.split("|"), ...Object.keys(lent || {})], lent) : null) || null, [state, mouthKey]);
 
   const frame = Math.round(playhead * fps);
   const ms = (frame / fps) * 1000;
@@ -191,13 +245,29 @@ export default function LipSyncPanel({ character, fps, playhead, inPose = false,
               {symbols.map((s) => <option key={s.item} value={s.item}>{short(s.item)} (in {short(s.parent)}, {s.frames} frames)</option>)}
             </select>
           </label>}
+          {faces && <div className="cb-lip-moods">
+            <small><b>Mood</b>{hasFaces ? ` · from frame ${moodFrame + 1} until the next one` : ""}</small>
+            <div>
+              {MOODS.map((one) => (
+                <button type="button" key={one} className={hasFaces && one === mood ? "on" : ""} disabled={!hasFaces || (one !== "Normal" && !faces[one])} aria-pressed={hasFaces && one === mood}
+                  title={one === "Normal" ? "The pose’s own face" : faces[one] ? `${one} from the playhead on` : `No face for ${one} in this character’s .fla`} onClick={() => changeMoods((keys) => setMood(keys, moodMs, one, one === "Normal" ? 100 : strength))}>
+                  {looks[one] ? <img src={looks[one]} alt="" /> : <i>?</i>}<span>{one}</span>
+                </button>
+              ))}
+            </div>
+            {hasFaces ? <>
+              {moodKey && <NumberBox label="Eyebrows" unit="%" value={strength} min={0} max={200} step={1} decimals={0}
+                onChange={(value) => changeMoods((keys) => (keys.some(([at, name]) => at === moodKey[0] && name === moodKey[1]) ? setMood(keys, moodKey[0], moodKey[1], value) : keys))} />}
+              {row.length > 1 && <label className="cb-lip-hush"><input type="checkbox" checked={allPoses} onChange={(e) => setAllPoses(e.target.checked)} />All poses of {character.name} on this layer</label>}
+            </> : <small>This character’s .fla has no mood faces for this pose. Add a head named “Happy …” and one named “Angry …” with their talking mouths, front and 3/4. Excited and Sad are made from them.</small>}
+          </div>}
           <div className="cb-lip-tabs" role="tablist">
             <button type="button" role="tab" aria-selected={tab === "setup"} onClick={() => setTab("setup")}>Mouth Shapes</button>
             <button type="button" role="tab" aria-selected={tab === "sync"} onClick={() => setTab("sync")}>Lip Sync</button>
           </div>
 
           {tab === "setup" ? <>
-            {(byHand || (matched > 0 && mouth?.by)) && <small>{byHand ? "Your matching, saved with this character." : mouth?.by === "labels" ? "Matched from the labels in the .fla file." : "Matched automatically by how the drawings look. Please check it."}</small>}
+            {(byHand || (matched > 0 && mouth?.by)) && <small>{byHand ? "Your matching, saved with this character." : mouth?.by === "labels" ? "Matched from the labels or drawing names in the .fla file." : "Matched automatically by how the drawings look. Please check it."}</small>}
             {lent && <small>{character.name} talks here with the mouth of another pose; the pose’s own lips show in silence.</small>}
             <small>{matched > 0 && mouth?.by ? "To correct: pick a sound, then click its drawing below." : "1. Pick a sound. 2. Click the drawing for it below."} {matched} of {sounds.length} matched.</small>
             <div className="cb-lip-grid">
@@ -239,6 +309,7 @@ export default function LipSyncPanel({ character, fps, playhead, inPose = false,
               <NumberBox label="Mouth" unit="%" value={feel.mouth} min={0} max={100} step={1} decimals={0} onChange={(mouth) => setFeel({ mouth })} />
               <NumberBox label="Head" unit="%" value={feel.head} min={0} max={100} step={1} decimals={0} onChange={(head) => setFeel({ head })} />
               <NumberBox label="Eyebrows" unit="%" value={feel.brows} min={0} max={100} step={1} decimals={0} onChange={(brows) => setFeel({ brows })} />
+              {moves?.chin && <small>The mouth is drawn together with the chin or beard here, so it opens only as drawn (Mouth % does nothing).</small>}
               {moves && !(moves.head && moves.brows) && <small className="warn">{!moves.mouth ? "This pose does not show the matched mouth." : moves.head ? "No separate eyebrows were found in this pose, so they stay still." : "No separate head was found in this pose, so only the mouth moves."}</small>}
             </div> : null}
             <div className="cb-lip-step">

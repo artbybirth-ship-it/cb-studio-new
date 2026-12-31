@@ -1613,7 +1613,7 @@ export default function StageCanvas({ multiRange = null, data, width, height, se
   })();
   void nestReadyTick;
   // Animate: the playhead may stand past the scene's last frame (a click there); those frames are empty, so nothing is drawn.
-  const sceneLastFrame = sceneSeconds != null && !renderMode ? Math.max(0, Math.ceil(sceneSeconds * sceneFps - 1e-6) - 1) : Infinity;
+  const sceneLastFrame = sceneSeconds != null && !renderMode ? Math.max(0, Math.ceil(sceneSeconds * sceneFps - 1e-3) - 1) : Infinity;
   const showsAt = (object: EditorObject, seconds: number) => Math.floor(seconds * sceneFps + 1e-4) <= sceneLastFrame && inLayerSpan(object, seconds);
   const showsAtRef = useRef(showsAt);
   showsAtRef.current = showsAt;
@@ -5285,7 +5285,7 @@ export default function StageCanvas({ multiRange = null, data, width, height, se
       </div>
       {partMenu && symbolView && (
         <PartMenu x={partMenu.x} y={partMenu.y} hasPart={partMenu.hasPart}
-          onAction={(action) => { setPartMenu(null); if (action === "back") onSymbolDoubleClick?.(null); else if (action !== "swap" && action !== "rig" && action !== "moveUp" && action !== "putBack") onSymbolContext?.(action); }} />
+          onAction={(action) => { setPartMenu(null); if (action === "back") onSymbolDoubleClick?.(null); else if (action !== "swap" && action !== "rig" && action !== "moveUp" && action !== "putBack" && action !== "symbol" && action !== "breakApart") onSymbolContext?.(action); }} />
       )}
       {shapeMenu && (
         <div className="cb-frame-menu cb-symbol-menu cb-shape-menu" role="menu" style={{ left: shapeMenu.x, top: shapeMenu.y }} onPointerDown={(event) => event.stopPropagation()}>

@@ -9,8 +9,11 @@
  * `stage`: the character is its Animate export's own page (one character, not split into poses), which shows the whole stage: the pose
  * is the stage's timeline ("Scene 1"), drawn as that page draws it (lib/native/character stagePose).
  */
-export type PoseSource = { flaUrl: string; js: string; item: string; fps: number; width?: number; height?: number; stage?: boolean };
+export type PoseSource = { flaUrl: string; js: string; item: string; fps: number; width?: number; height?: number; stage?: boolean;
+  /** The names the file's symbols go by as poses, from the character's timeline index: [symbol, name]. */
+  names?: Array<[string, string]> };
 
+const namesIn = (symbols: Record<string, { name: string }> | undefined) => Object.entries(symbols || {}).map(([js, one]): [string, string] => [one.name, js]);
 const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 
 /**
@@ -39,7 +42,7 @@ async function resolveWholeStage(assetUrl: string, html: string, script: string,
   const js = index?.stage, item = js ? index?.symbols?.[js]?.name : undefined;
   if (!js || !item) return null;
   try { if (!(await fetch(flaUrl, { method: "HEAD" })).ok) return null; } catch { return null; }
-  return { flaUrl, js, item, fps, width, height, stage: true };
+  return { flaUrl, js, item, fps, width, height, stage: true, names: namesIn(index?.symbols) };
 }
 
 const cache = new Map<string, Promise<PoseSource | null>>();
@@ -62,12 +65,12 @@ async function resolve(assetUrl: string): Promise<PoseSource | null> {
   let index = await fetch(`${where[1]}cb-fla-timeline/${where[2]}/index.json`);
   if (!index.ok && fileBase && slug(fileBase) !== where[2]) index = await fetch(`${where[1]}cb-fla-timeline/${slug(fileBase)}/index.json`);
   if (!index.ok) return null;
-  const item = ((await index.json()) as { symbols?: Record<string, { name: string }> }).symbols?.[js]?.name;
+  const { symbols } = (await index.json()) as { symbols?: Record<string, { name: string }> }, item = symbols?.[js]?.name;
   if (!item) return null;
   // The .fla has to be there to draw from.
   try { if (!(await fetch(flaUrl, { method: "HEAD" })).ok) return null; } catch { return null; }
   const width = Number(html.match(/data-width="(\d+)"/)?.[1]) || undefined, height = Number(html.match(/data-height="(\d+)"/)?.[1]) || undefined;
-  return { flaUrl, js, item, fps, width, height };
+  return { flaUrl, js, item, fps, width, height, names: namesIn(symbols) };
 }
 
 export function resolvePoseSource(assetUrl: string): Promise<PoseSource | null> {

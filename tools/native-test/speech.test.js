@@ -80,7 +80,14 @@ const pitch = putPitch([[0, 0], [500, 50], [1200, 70], [3000, 20]], [[0, 0], [0.
 assert.deepStrictEqual(pitch, [[0, 0], [500, 50], [1000, 0], [1500, 80], [2000, 0], [3000, 20]]);
 const lip = putVoice({ charts: {}, keys: [] }, { frames: ["M", "Ah", "Ah"], sizes: [0, 100, 100], pitch: [[0, 0], [0.05, 100], [0.1, 0]], start: 30 }, 30);
 assert.deepStrictEqual(lip.keys, [[1000, "M"], [1033, "Ah", 100], [1100, "Neutral"]]);
-assert.deepStrictEqual(talkAt(lip, 1.05), { open: 0.26, head: 0.5, brows: 0.5 });
+assert.strictEqual(talkAt(lip, 1.05).open, 0.26);
+// The head follows the sentence and not each syllable: a blip of a tenth of a second hardly shows, a long rise does, and nothing jumps.
+assert.ok(talkAt(lip, 1.05).head > 0 && talkAt(lip, 1.05).head < 0.15);
+{
+  const long = { charts: {}, keys: [[0, "Ah"]], pitch: [[0, 0], [600, 100], [1600, 100], [2200, 0], [2300, 90], [2400, -90], [2500, 0]] }, heads = Array.from({ length: 90 }, (_, f) => talkAt(long, f / 30)?.head || 0);
+  assert.ok(talkAt(long, 1.1).head > 0.49);
+  assert.ok(heads.every((one, f) => !f || Math.abs(one - heads[f - 1]) < 0.05), "no jump from frame to frame");
+}
 assert.strictEqual(talkAt(lip, 0.5), null); assert.strictEqual(talkAt(lip, 1.5), null);
 assert.strictEqual(talkAt({ ...lip, feel: { mouth: 0, head: 0, brows: 0 } }, 1.05), null);
 assert.deepStrictEqual(moveKey(lip.keys, 1033, 1067), [[1000, "M"], [1067, "Ah", 100], [1100, "Neutral"]], "a moved shape keeps its size");

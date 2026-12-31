@@ -34,7 +34,7 @@ import type { PartEdit } from "../native/render";
 import { legacyFieldsOf, convertLegacyEdits } from "../native/legacyConvert";
 import { resolvePoseSource } from "../native/resolve";
 import { loadNativeDoc } from "../native/loadDoc";
-import { mouthFrames, talkAt } from "../lipsync/mouth";
+import { faceAt, talkAt } from "../lipsync/mouth";
 
 type Ctx = CanvasRenderingContext2D;
 /** `canvas`: only for a see-through or colour-filtered character (it is laid on whole). `parts`: the part edits last set. */
@@ -319,17 +319,17 @@ function drawCharacter(ctx: Ctx, entry: CharacterEntry, element: SceneElement, b
   // Part edits are set only when they change (setting them drops the drawing's cached measures).
   const parts = partEdits ? JSON.stringify(partEdits) : "";
   if (entry.parts !== parts) { handle.setPartEdits(partEdits); entry.parts = parts; }
-  const mouth = mouthFrames(o.lipSync, seconds);
+  const { mouth, lent, brows, mouths } = faceAt(o.lipSync, seconds);
   const talk = talkAt(o.lipSync, seconds);
-  handle.setMouth(mouth, o.lipSync?.lent);
-  handle.setTalk(talk, [...Object.keys(o.lipSync?.charts || {}), ...Object.keys(o.lipSync?.lent || {})]);
+  handle.setMouth(mouth, lent, brows);
+  handle.setTalk(talk, mouths);
   const boxToStage = characterBoxToStage(element, seconds, live);
   const filters = [o.characterHue ? `hue-rotate(${o.characterHue}deg)` : "", o.characterSaturation != null && o.characterSaturation !== 100 ? `saturate(${o.characterSaturation}%)` : "",
     o.characterBrightness != null && o.characterBrightness !== 100 ? `brightness(${o.characterBrightness}%)` : "", extra.filter].filter(Boolean).join(" ");
   const alpha = opacityAtTime(o, seconds) * extra.alpha;
   const focus = live?.focus ? live.focus.split("|").filter(Boolean) : [];
   if (sprites && !focus.length) {
-    const stamp = `${handle.frameAt(seekMs)}|${parts}|${JSON.stringify([mouth, talk, o.lipSync?.lent])}|${JSON.stringify([o.colorReplacements, o.onlyParts, fit])}`;
+    const stamp = `${handle.frameAt(seekMs)}|${parts}|${JSON.stringify([mouth, talk, lent, brows])}|${JSON.stringify([o.colorReplacements, o.onlyParts, fit])}`;
     ctx.save();
     ctx.globalAlpha = alpha;
     if (filters) ctx.filter = filters;

@@ -2598,7 +2598,7 @@ header .cb-header-user-icon:focus-visible{outline:2px solid #8ca3f8;outline-offs
 /* v131: flicker-free playback — one playhead line over all rows and the ruler head are moved
    with GPU transforms (rows no longer repaint 30×/s); dark scrollbars; single ease control. */
 .cb-frame-timeline .cb-frame-ruler > .cb-ruler-head{left:0;will-change:transform}
-.cb-playhead-line{position:absolute;top:30px;left:0;width:2px;background:#5468ff;z-index:20;pointer-events:none;will-change:transform}
+.cb-playhead-line{position:absolute;top:30px;left:0;width:2px;background:#5468ff;z-index:29;pointer-events:none;will-change:transform}
 /* The horizontal scrollbar runs under the frames only, from where the layer panel ends (Animate). Chrome and Electron take the
    ::-webkit-scrollbar styles only while scrollbar-color is not set, so scrollbar-color is for the other browsers. */
 @supports not selector(::-webkit-scrollbar){.cb-frame-timeline .cb-timeline-tracks{scrollbar-color:#4d4d4d #1e1e1e}}
@@ -4925,6 +4925,19 @@ button.cb-rig-pill.cb-rig-exit{position:absolute;right:18px;top:14px}
 .cb-lip-step button{width:34px;height:28px;border:1px solid #333;border-radius:6px;background:#242424;color:#eee;font-size:16px;cursor:pointer}
 .cb-mouth-key{position:absolute;bottom:1px;height:13px;z-index:7;box-sizing:border-box;overflow:hidden;white-space:nowrap;padding:0 1px;border-left:2px solid #fff;border-radius:2px;background:#d05a86;color:#fff;font:600 9px/13px -apple-system,sans-serif;cursor:ew-resize;touch-action:none}
 .cb-mouth-key.rest{background:#6b4a57}
+.cb-mood-key{position:absolute;top:1px;height:11px;z-index:7;box-sizing:border-box;overflow:hidden;white-space:nowrap;padding:0 4px;border-left:2px solid #fff;border-radius:2px;background:#5c5c5c;color:#fff;font:600 9px/11px -apple-system,sans-serif;cursor:ew-resize;touch-action:none}
+.cb-mood-key.held{border-left-color:transparent;cursor:pointer}
+.cb-mood-key.happy{background:#8f6a00}.cb-mood-key.excited{background:#b4521a}.cb-mood-key.angry{background:#b02c2c}.cb-mood-key.sad{background:#3c62a8}
+.cb-lip-moods{display:flex;flex-direction:column;gap:8px;padding:10px;border:1px solid #333;border-radius:8px;background:#1d1d1d}
+.cb-lip-moods>div{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
+.cb-lip-moods>div button{display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0;padding:4px 2px;border:1px solid #333;border-radius:8px;background:#242424;color:#ddd;font:inherit;font-size:12px;cursor:pointer}
+.cb-lip-moods>div button.on{border-color:#4da3ff;box-shadow:0 0 0 1px #4da3ff inset;background:#1e2d40}
+.cb-lip-moods>div button:disabled{opacity:.4;cursor:default}
+.cb-lip-moods img{width:100%;max-width:60px;height:56px;object-fit:contain}
+.cb-lip-moods i{display:grid;place-items:center;width:100%;max-width:60px;height:56px;border-radius:6px;background:#1c1c1c;color:#666;font-style:normal}
+.cb-lip-moods small{margin:0!important}
+.cb-lip-moods .cb-lip-hush{display:flex!important;align-items:center;gap:8px;font-size:12px;color:#c8c8c8;cursor:pointer}
+.cb-lip-moods .cb-lip-hush input{width:auto!important;margin:0}
 .cb-lip-open{position:absolute;left:96px;top:50%;transform:translateY(-50%);height:30px;padding:0 16px;border:0;border-radius:15px;background:#0567df;color:#fff;font:600 13px -apple-system,sans-serif;cursor:pointer;z-index:2}
 .cb-lip-open:hover{background:#2f86f2}
 .cb-lip-cast{display:flex;flex-direction:column;gap:6px}

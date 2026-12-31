@@ -6,9 +6,9 @@
  * copied part (the native editor has it).
  */
 export type PartAction = "cut" | "copy" | "paste" | "pasteFront" | "pasteBack" | "toFront" | "forward" | "backward" | "toBack" | "duplicate"
-  | "flipH" | "flipV" | "pivot" | "group" | "ungroup" | "hide" | "lock" | "delete" | "swap" | "rig" | "moveUp" | "putBack" | "back";
+  | "flipH" | "flipV" | "pivot" | "group" | "ungroup" | "hide" | "lock" | "delete" | "swap" | "rig" | "moveUp" | "putBack" | "back" | "symbol" | "breakApart";
 
-export default function PartMenu({ x, y, hasPart, canSwap, canRig, moveUpFrom, putBackInto, onAction }: { x: number; y: number; hasPart: boolean; canSwap?: boolean; canRig?: boolean;
+export default function PartMenu({ x, y, hasPart, canSwap, symbols, canRig, moveUpFrom, putBackInto, onAction }: { x: number; y: number; hasPart: boolean; canSwap?: boolean; symbols?: boolean; canRig?: boolean;
   /** The part holding the picked part (Move up takes it out, to be a part of its own one level up: Auto rig, saved with the character). */
   moveUpFrom?: string;
   /** The part a moved-up part came out of (Put back). */
@@ -34,6 +34,9 @@ export default function PartMenu({ x, y, hasPart, canSwap, canRig, moveUpFrom, p
         {item("pasteBack", "Paste in Back", "⌘B")}
         {canSwap && item("swap", "Swap with Copied Part", undefined, "The picked part becomes the copied part, in the same place and with the same animation, on every keyframe of its layer")}
         <span className="cb-frame-menu-sep" aria-hidden="true" />
+        {symbols && item("symbol", "Convert to Symbol…", "F8", "What is picked becomes a symbol of its own, inside the one you are in")}
+        {symbols && item("breakApart", "Break Apart", "⇧⌘B", "The picked symbol is opened into what it holds, one level")}
+        {symbols && <span className="cb-frame-menu-sep" aria-hidden="true" />}
         {item("toFront", "Bring to Front", "⇧⌘↑")}
         {item("forward", "Bring Forward", "⌘↑")}
         {item("backward", "Send Backward", "⌘↓")}

@@ -10,12 +10,13 @@
  * move the character.
  */
 import type { NativeEdits } from "./store";
+import type { FlaElement } from "../fla/xfl";
 import { fixesOf, settleFixes } from "./fixes";
 import { settleWeights } from "./weights";
 import { loadNativeDoc, type NativeLoaded } from "./loadDoc";
 import { registerLibrary } from "./library";
 import { NativeRenderer, isIdentity, styleColour, type PartEdit, type ShapeHit } from "./render";
-import { talkPartsOf, type TalkParts } from "./talk";
+import { boxOf, talkPartsOf, type TalkParts } from "./talk";
 import type { Talk } from "../lipsync/mouth";
 import { fillAt, lineAt } from "./bucket";
 // Pose lines with dashes, width shapes or arrowheads are drawn with the scene's line code (registered by drawShape).
@@ -23,7 +24,8 @@ import "./drawShape";
 import { hexOf, parseColour, sameFamily, toHsl, type ColourRule } from "./colour";
 import { resolvePoseSource, type PoseSource } from "./resolve";
 import { drawingsKey, guessMouths, labelledMouths, lookAt, type Seen } from "../lipsync/look";
-import { OWN_LIPS, type LentMouth, type MouthChart } from "../lipsync/mouth";
+import { OWN_LIPS, type Face, type LentMouth, type Mood, type MoodFace, type MouthChart } from "../lipsync/mouth";
+import { moodBrows, moodFaces, type Swapped } from "./mood";
 import { lentMouths, type Lent } from "./lend";
 import { exportShapes, type ExportShapes } from "./pieces";
 
@@ -207,12 +209,16 @@ export type NativeCharacter = {
   setPartEdits(edits: Record<string, PartEdit> | undefined | null): void;
   /** Part layers (Distribute to Layers): only these rig parts are drawn; empty draws the whole character. */
   setOnlyParts(keys: string[] | undefined | null): void;
-  /** Lip sync: the frame each mouth symbol shows (null: the pose plays its mouth as it is). */
-  setMouth(frames: Record<string, number> | null, lent?: Record<string, LentMouth>): void;
+  /** Lip sync: the frame each mouth symbol shows (null: the pose plays its mouth as it is), and a mood's eyebrows. */
+  setMouth(frames: Record<string, number> | null, lent?: Record<string, LentMouth> | null, brows?: Face["brows"]): void;
+  /** The moods the character's .fla has faces for that fit this pose's head. */
+  moodFaces(): Partial<Record<Mood, MoodFace>>;
+  /** The face of this pose's head in a mood (none: as it is), as a small picture (a data URL). */
+  moodPicture(face: MoodFace | null, head: string): string;
   /** Lip sync: what the voice moves now, for a character whose mouth is one of `mouths` (null: nothing). */
   setTalk(now: Talk | null, mouths?: string[]): void;
-  /** What of this pose can move with the voice. */
-  talkMoves(mouths: string[]): { mouth: boolean; head: boolean; brows: boolean };
+  /** What of this pose can move with the voice. `chin`: its mouth is drawn in one with the chin, so it does not open wider than drawn. */
+  talkMoves(mouths: string[], lent?: Record<string, LentMouth> | null): { mouth: boolean; head: boolean; brows: boolean; chin: boolean };
   /** Symbols of the pose that look like its mouth drawings, the likeliest first. */
   mouthSymbols(): MouthSymbol[];
   /** What a symbol's drawings are known by (any symbol of the file); "" when it is not there. */
@@ -329,11 +335,21 @@ export function createNativeCharacter(object: NativeCharacterSource): NativeChar
   /** face() by frame and placement, until the part edits change. */
   const faces = new Map<string, { x: number; y: number } | null>();
   /** What the voice moves, by the mouths it was looked for with. */
-  let talking: { key: string; parts: TalkParts } | null = null;
-  const talkParts = (mouths: string[]) => {
+  const talking = new Map<string, TalkParts>();
+  const talkParts = (mouths: string[], lent = state!.renderer.lent) => {
     const key = mouths.join("|");
-    if (talking?.key !== key) talking = { key, parts: talkPartsOf(state!.renderer, state!.source.item, mouths) };
-    return talking.parts;
+    let parts = talking.get(key);
+    if (!parts) { if (talking.size > 8) talking.clear(); talking.set(key, (parts = talkPartsOf(state!.renderer, state!.source.item, mouths, lent))); }
+    return parts;
+  };
+  /** A mood's eyebrows, by the mood they were looked for with (as one mood holds, it is the same). */
+  const browed = new Map<string, Swapped>();
+  const browsNow = (brows: Face["brows"]) => {
+    if (!brows) return null;
+    const key = JSON.stringify(brows);
+    let made = browed.get(key);
+    if (!made) { if (browed.size > 20) browed.clear(); browed.set(key, (made = moodBrows(state!.renderer, brows))); }
+    return made;
   };
   /** partBounds() by frame, placement and part, until the part edits change. */
   const partBoxes = new Map<string, { x: number; y: number; width: number; height: number } | null>();
@@ -377,12 +393,35 @@ export function createNativeCharacter(object: NativeCharacterSource): NativeChar
     setColourRules(rules) { rulesNow = rules; state?.renderer.setColourRules(rules); },
     setPartEdits(edits) { partEditsNow = edits; extents.clear(); faces.clear(); partBoxes.clear(); state?.renderer.setPartEdits(edits); },
     setOnlyParts(keys) { if (JSON.stringify(keys || []) === JSON.stringify(onlyNow || [])) return; onlyNow = keys; extents.clear(); faces.clear(); state?.renderer.setOnlyParts(keys); },
-    setMouth(frames, lent) { if (state) { state.renderer.mouth = frames; state.renderer.lent = lent || null; } },
+    setMouth(frames, lent, brows) { if (state) { state.renderer.mouth = frames; state.renderer.lent = lent || null; state.renderer.brows = browsNow(brows || null); } },
+    moodFaces() {
+      if (!state) return {};
+      const { renderer, source } = state, { mouth, talk, lent, brows } = renderer;
+      // (In the file's own colours, as they are matched.)
+      renderer.setColourRules(undefined); renderer.brows = null; renderer.lent = null;
+      try {
+        return moodFaces(renderer, source.item, source.names?.length ? source.names : [...state.loaded.doc.symbols.keys()].map((name): [string, string] => [name, name]),
+          (item) => labelledMouths(renderer.timelineOf(item), false) || guessMouths(mouthLooks(renderer, item)));
+      } finally { renderer.setColourRules(rulesNow); Object.assign(renderer, { mouth, talk, lent, brows }); }
+    },
+    moodPicture(face, head) {
+      if (!state) return "";
+      const { renderer } = state, { mouth, talk, lent, brows } = renderer, W = 144, H = 144;
+      const box = boxOf(renderer, { k: "instance", item: head, symbolType: "graphic", m: [1, 0, 0, 1, 0, 0], first: 0 } as unknown as FlaElement);
+      if (!box) return "";
+      const canvas = document.createElement("canvas"), ctx = canvas.getContext("2d")!, k = Math.min(W / (0.75 * (box.x1 - box.x0)), H / (0.7 * (box.y1 - box.y0)));
+      canvas.width = W; canvas.height = H;
+      ctx.setTransform(k, 0, 0, k, W / 2 - (k * (box.x0 + box.x1)) / 2, H - 2 - k * box.y1);
+      renderer.talk = null; renderer.lent = face?.lent || null; renderer.brows = face ? moodBrows(renderer, { faces: face.brows, turn: face.turn, up: face.up }) : null;
+      renderer.mouth = face ? Object.fromEntries(Object.entries(face.charts).map(([item, chart]) => [item, chart.Neutral ?? 0])) : null;
+      try { renderer.drawSymbol(ctx, head, 0); } finally { Object.assign(renderer, { mouth, talk, lent, brows }); }
+      return canvas.toDataURL();
+    },
     setTalk(now, mouths = []) { if (state) state.renderer.talk = now ? { now, parts: talkParts(mouths) } : null; },
-    talkMoves(mouths) {
-      if (!state) return { mouth: false, head: false, brows: false };
-      const { moves, head, brows } = talkParts(mouths);
-      return { mouth: [...moves.values()].some((one) => one.as === "mouth"), head: Boolean(head), brows };
+    talkMoves(mouths, lent) {
+      if (!state) return { mouth: false, head: false, brows: false, chin: false };
+      const { moves, head, brows, chin } = talkParts(mouths, lent || null);
+      return { mouth: chin || [...moves.values()].some((one) => one.as === "mouth"), head: Boolean(head), brows, chin };
     },
     mouthSymbols() {
       if (!state) return [];

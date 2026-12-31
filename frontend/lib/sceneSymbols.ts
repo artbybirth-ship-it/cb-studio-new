@@ -14,7 +14,7 @@ import { framesOverlap, layerKeyOf } from "./layerRows";
 import { keyLook, keysOpacity, objectLook, resolveCharacterTransformAtTime, sortKeyframes, type CharacterTransform } from "./keyframes";
 import { shiftObjectTimes } from "./layerSplit";
 import type { SceneSound } from "./audio/sound";
-import type { MouthKey } from "./lipsync/mouth";
+import type { MoodKey, MouthKey } from "./lipsync/mouth";
 
 export const isSceneSymbol = (def: LibrarySymbol | null | undefined): def is LibrarySymbol & { objects: EditorObject[] } => Array.isArray(def?.objects);
 /** An instance of a scene symbol on the stage. */
@@ -138,6 +138,7 @@ export function shiftWhole(item: EditorObject, dt: number) {
   if (item.lipSync) item.lipSync = {
     ...item.lipSync,
     keys: item.lipSync.keys.map(([at, ...rest]): MouthKey => [at + ms, ...rest]),
+    ...(item.lipSync.moods ? { moods: { ...item.lipSync.moods, keys: item.lipSync.moods.keys.map(([at, ...rest]): MoodKey => [at + ms, ...rest]) } } : {}),
     ...(item.lipSync.pitch ? { pitch: item.lipSync.pitch.map(([at, value]): [number, number] => [at + ms, value]) } : {}),
   };
   if (item.groupMotion?.keyframes) item.groupMotion = { ...item.groupMotion, keyframes: item.groupMotion.keyframes.map((key) => ({ ...key, time: Math.max(0, key.time + dt) })) };

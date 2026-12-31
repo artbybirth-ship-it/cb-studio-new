@@ -1,6 +1,6 @@
 // Matching a character's mouth drawings to the sounds without the user: by the frame labels in its .fla ("Ah", "M, B, Neutral"), or by
 // looking at the drawings (closed, teeth, round, open, tongue). Works on plain pixels and timelines, so it can be tested without a page.
-import { nearestTo, VISEMES, type BuiltIn, type MouthChart } from "./mouth";
+import { frameFor, nearestTo, VISEMES, type BuiltIn, type MouthChart } from "./mouth";
 
 type Frames = { layers: Array<{ frames: Array<{ i: number; d: number; label?: string; elements: unknown[] }> }>; length: number };
 
@@ -24,12 +24,35 @@ export function soundsOf(label: string): BuiltIn[] {
   }
   return [...found];
 }
-/** The matching the .fla itself gives: each keyframe's label names the sounds that drawing is for. Null: no labels that say so. */
+/** The sounds a drawing's symbol is named after ("c,d,n,r,e,s,t,x,zee copy 2", "b&#044m&#044p"). `sure` false: letters that may stand for part of another sound there. */
+export function soundsNamed(item: string): Array<{ sound: BuiltIn; sure: boolean }> {
+  const name = item.split("/").pop()!.replace(/&#0*(\d+);?/g, (_, code) => String.fromCharCode(Number(code))).replace(/(\s+copy(\s*\d+)?)+\s*$/i, "");
+  const parts = name.toLowerCase().split(/[,;|&+]+/).map((one) => one.trim()).filter(Boolean), has = (...some: string[]) => some.some((one) => parts.includes(one));
+  if (parts.length < 2) return soundsOf(name).map((sound) => ({ sound, sure: true }));
+  return parts.flatMap((part) => {
+    // "a, i": as in "eye"; "o, u, w": a round "oo"; an x among other letters is not the closed mouth.
+    if (part === "x") return [];
+    if (part === "u" && has("o", "w")) return [{ sound: "W-Oo" as const, sure: false }];
+    return soundsOf(part).map((sound) => ({ sound, sure: !(part === "i" && has("a")) }));
+  });
+}
+/** The matching the .fla itself gives: each keyframe's label, or the name of the symbol it shows, names the sounds that drawing is for. Null: nothing there says so. */
 export function labelledMouths(timeline: Frames | undefined, named: boolean): MouthChart | null {
   const chart: MouthChart = {};
   for (const layer of timeline?.layers || []) for (const key of layer.frames) for (const sound of key.label ? soundsOf(key.label) : []) if (chart[sound] == null || key.i < chart[sound]) chart[sound] = key.i;
   const count = Object.keys(chart).length;
-  return count >= 3 || (named && count > 0) ? chart : null;
+  if (count >= 3 || (named && count > 0)) return chart;
+  // No labels: the names of the drawings, when several of them say a sound.
+  const byName: MouthChart = {}, says = (timeline?.layers || []).flatMap((layer) => layer.frames.flatMap((key) => {
+    const [only, more] = key.elements as Array<{ k?: string; item?: string }>;
+    return only?.k === "instance" && only.item && !more ? [{ i: key.i, sounds: soundsNamed(only.item) }] : [];
+  }));
+  if (new Set(says.filter((one) => one.sounds.length).map((one) => one.i)).size < 4) return null;
+  for (const sure of [true, false]) for (const { i, sounds } of says) for (const one of sounds) if (one.sure === sure) byName[one.sound] ??= i;
+  if (Object.keys(byName).length < 4) return null;
+  // (A sound no drawing is named after has the nearest one.)
+  for (const sound of VISEMES) { const near = byName[sound] ?? frameFor(byName, sound); if (near != null) byName[sound] = near; }
+  return byName;
 }
 
 /** cyrb53: 53 bits, plenty for telling a few thousand drawings apart. */
