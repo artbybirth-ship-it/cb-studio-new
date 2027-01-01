@@ -473,3 +473,7 @@ html.cb-phone body { overscroll-behavior: none; }
 .cb-phone .cb-envelope .edge { width: 16px; transform: translateX(-5px); }
 .cb-phone .cb-envelope footer button { flex: 1; height: 40px; padding: 0; }
 .cb-phone .cb-envelope footer i { display: none; }
+
+/* Loop playback's two markers: wide enough to catch with a finger (the desktop's are 9px, with a 4px bar). */
+.cb-phone .cb-loop-handle { width: 24px; height: 28px; }
+.cb-phone .cb-loop-handle:before { width: 8px; border-radius: 0 0 4px 4px; }
