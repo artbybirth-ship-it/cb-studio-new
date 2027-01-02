@@ -9300,8 +9300,12 @@ exports.cutOff = cutOff;
 defs["lib/native/resolve"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.libraryName = void 0;
 exports.resolvePoseSource = resolvePoseSource;
-const namesIn = (symbols) => Object.entries(symbols || {}).map(([js, one]) => [one.name, js]);
+/** The index's name as the .fla spells it: Animate writes a space at the end of a symbol's name as "&#032". */
+const libraryName = (name) => name.replace(/ +$/, (spaces) => "&#032".repeat(spaces.length));
+exports.libraryName = libraryName;
+const namesIn = (symbols) => Object.entries(symbols || {}).map(([js, one]) => [(0, exports.libraryName)(one.name), js]);
 const slug = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 /**
  * A character uploaded as its own Animate export (the page Animate published, with the bridge the importer adds): the .fla beside its
@@ -9336,7 +9340,7 @@ async function resolveWholeStage(assetUrl, html, script, fps) {
         if (response?.ok)
             index = await response.json().catch(() => null);
     }
-    const js = index?.stage, item = js ? index?.symbols?.[js]?.name : undefined;
+    const js = index?.stage, named = js ? index?.symbols?.[js]?.name : undefined, item = named ? (0, exports.libraryName)(named) : undefined;
     if (!js || !item)
         return null;
     try {
@@ -9378,9 +9382,10 @@ async function resolve(assetUrl) {
         index = await fetch(`${where[1]}cb-fla-timeline/${slug(fileBase)}/index.json`);
     if (!index.ok)
         return null;
-    const { symbols } = (await index.json()), item = symbols?.[js]?.name;
-    if (!item)
+    const { symbols } = (await index.json()), named = symbols?.[js]?.name;
+    if (!named)
         return null;
+    const item = (0, exports.libraryName)(named);
     // The .fla has to be there to draw from.
     try {
         if (!(await fetch(flaUrl, { method: "HEAD" })).ok)

@@ -5,6 +5,7 @@
  * is copied in from that character's .fla exactly as a native paste does (lib/native/library.ts).
  * Async because it loads files; everything it makes is saved with the pose edits like any pasted part.
  */
+import { libraryName } from "./resolve";
 import type { BitmapElement, FlaElement, InstanceElement, Layer, Matrix } from "../fla/xfl";
 import type { NativeLoaded } from "./loadDoc";
 import { loadNativeDoc } from "./loadDoc";
@@ -46,7 +47,7 @@ async function packageClasses(lib: string, documentName: string): Promise<Record
     const response = await fetch(`${root}cb-fla-timeline/${slug}/index.json`);
     if (!response.ok) return {};
     const index = (await response.json()) as { symbols?: Record<string, { name: string }> };
-    return Object.fromEntries(Object.entries(index.symbols || {}).map(([cls, v]) => [cls, v.name]));
+    return Object.fromEntries(Object.entries(index.symbols || {}).map(([cls, v]) => [cls, libraryName(v.name)]));
   } catch { return {}; }
 }
 

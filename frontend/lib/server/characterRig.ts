@@ -14,6 +14,12 @@ export const BACKUPS_DIR = ".rig-backups";
 const KEEP_BACKUPS = 3;
 const REWRITE = new Set([".html", ".htm", ".json", ".svg", ".css", ".js"]);
 
+/** A name as it is shown: what was typed ("3/4th" keeps its slash). Only its folder's name has to be safe (folderName). */
+export function shownName(value: unknown): string {
+  // eslint-disable-next-line no-control-regex
+  return String(value ?? "").replace(/[\x00-\x1f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80).trim();
+}
+
 /** A name that is safe as a real folder on every system and in a web address. */
 export function folderName(value: unknown): string {
   const trim = (text: string) => text.replace(/^[ .]+|[ .]+$/g, "");
@@ -158,7 +164,9 @@ export async function setRigCode(packageId: string, data: RigCodeRequest): Promi
   const name = folderName(data.name);
   const wanted = new Map((Array.isArray(data.poses) ? data.poses : []).map((pose) => [String(pose.id), pose]));
   const poseNames = new Map([...wanted].map(([id, pose]) => [id, folderName(pose.name)]));
-  if (!name.endsWith(code) || [...poseNames.values()].some((value) => !value.endsWith(code))) throw new Error("Every name has to end with the name code");
+  const label = shownName(data.name);
+  const poseLabels = new Map([...wanted].map(([id, pose]) => [id, shownName(pose.name)]));
+  if ([name, label, ...poseNames.values(), ...poseLabels.values()].some((value) => !value.endsWith(code))) throw new Error("Every name has to end with the name code");
 
   const media = localMediaRoot(), backups = path.join(media, BACKUPS_DIR);
   const root = path.join(media, "character_libraries", packageId);
@@ -184,12 +192,12 @@ export async function setRigCode(packageId: string, data: RigCodeRequest): Promi
       const characters = JSON.parse(rewriteLinks(JSON.stringify(pkg.characters), packageId, moves)) as Html5CharacterLibraryCharacter[];
       const character = characters[pkg.characters.indexOf(old)];
       const oldPoses = old.rig?.poses || {};
-      character.name = name;
+      character.name = label;
       character.userNamed = true;
       character.sourceFolder = movePath(character.sourceFolder, moves);
       for (const action of character.actions) {
-        action.actionName = poseNames.get(action.id)!;
-        action.characterName = name;
+        action.actionName = poseLabels.get(action.id)!;
+        action.characterName = label;
         action.sourceFolder = movePath(action.sourceFolder, moves);
       }
       character.rig = {
@@ -209,7 +217,7 @@ export async function setRigCode(packageId: string, data: RigCodeRequest): Promi
       const backup = path.join(backups, `${packageId}-${new Date().toISOString().replace(/[:.]/g, "-")}`);
       await fs.mkdir(backup, { recursive: true });
       await fs.writeFile(path.join(backup, "before.json"), JSON.stringify(before), "utf8");
-      if (characters.length === 1) { pkg.name = name; pkg.userNamed = true; }
+      if (characters.length === 1) { pkg.name = label; pkg.userNamed = true; }
       pkg.characters = characters;
       // The files last, so that anything that failed above has changed nothing.
       await fs.rename(root, path.join(backup, "files"));

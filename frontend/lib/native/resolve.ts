@@ -13,7 +13,9 @@ export type PoseSource = { flaUrl: string; js: string; item: string; fps: number
   /** The names the file's symbols go by as poses, from the character's timeline index: [symbol, name]. */
   names?: Array<[string, string]> };
 
-const namesIn = (symbols: Record<string, { name: string }> | undefined) => Object.entries(symbols || {}).map(([js, one]): [string, string] => [one.name, js]);
+/** The index's name as the .fla spells it: Animate writes a space at the end of a symbol's name as "&#032". */
+export const libraryName = (name: string) => name.replace(/ +$/, (spaces) => "&#032".repeat(spaces.length));
+const namesIn = (symbols: Record<string, { name: string }> | undefined) => Object.entries(symbols || {}).map(([js, one]): [string, string] => [libraryName(one.name), js]);
 const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 
 /**
@@ -39,7 +41,7 @@ async function resolveWholeStage(assetUrl: string, html: string, script: string,
     const response = await fetch(`${folders.join("/")}/cb-fla-timeline/${slug(fileBase)}/index.json`).catch(() => null);
     if (response?.ok) index = await response.json().catch(() => null);
   }
-  const js = index?.stage, item = js ? index?.symbols?.[js]?.name : undefined;
+  const js = index?.stage, named = js ? index?.symbols?.[js]?.name : undefined, item = named ? libraryName(named) : undefined;
   if (!js || !item) return null;
   try { if (!(await fetch(flaUrl, { method: "HEAD" })).ok) return null; } catch { return null; }
   return { flaUrl, js, item, fps, width, height, stage: true, names: namesIn(index?.symbols) };
@@ -65,8 +67,9 @@ async function resolve(assetUrl: string): Promise<PoseSource | null> {
   let index = await fetch(`${where[1]}cb-fla-timeline/${where[2]}/index.json`);
   if (!index.ok && fileBase && slug(fileBase) !== where[2]) index = await fetch(`${where[1]}cb-fla-timeline/${slug(fileBase)}/index.json`);
   if (!index.ok) return null;
-  const { symbols } = (await index.json()) as { symbols?: Record<string, { name: string }> }, item = symbols?.[js]?.name;
-  if (!item) return null;
+  const { symbols } = (await index.json()) as { symbols?: Record<string, { name: string }> }, named = symbols?.[js]?.name;
+  if (!named) return null;
+  const item = libraryName(named);
   // The .fla has to be there to draw from.
   try { if (!(await fetch(flaUrl, { method: "HEAD" })).ok) return null; } catch { return null; }
   const width = Number(html.match(/data-width="(\d+)"/)?.[1]) || undefined, height = Number(html.match(/data-height="(\d+)"/)?.[1]) || undefined;

@@ -162,6 +162,19 @@ class CharacterRigTests(APITestCase):
         self.assertEqual(moved_path(self.root, "cb-isolated-symbols/sardar/001-a/player.html"), "cb-isolated-symbols/Sardar SD/A 01SD/player.html")
         self.assertTrue((self.root / "cb-isolated-symbols/Sardar SD/A 01SD/player.html").is_file())
 
+    def test_slash_stays_in_the_shown_name_not_in_the_folder(self):
+        poses = [{"id": "a1", "no": 1, "plain": "3/4th", "name": "3/4th 01SR"}, {"id": "a2", "no": 2, "plain": "B", "name": "B 02SR"}]
+        response = self.send(name="Sardar/Ji SR", poses=poses)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.asset.refresh_from_db(); self.scene.refresh_from_db()
+        character = self.asset.metadata["characters"][0]
+        self.assertEqual((character["name"], character["actions"][0]["actionName"], self.asset.name), ("Sardar/Ji SR", "3/4th 01SR", "Sardar/Ji SR"))
+        self.assertEqual(self.scene.editor_data["objects"][0]["actionName"], "3/4th 01SR")
+        self.assertTrue((self.root / "cb-isolated-symbols/Sardar Ji SR/3 4th 01SR/player.html").is_file())
+        self.assertEqual(self.send("SD", name="Sardar/Ji SD", poses=[{**pose, "name": pose["name"].replace("SR", "SD")} for pose in poses]).status_code, 200)
+        self.asset.refresh_from_db()
+        self.assertEqual(self.asset.metadata["characters"][0]["actions"][0]["actionName"], "3/4th 01SD")
+
     def test_nothing_changes_when_it_fails(self):
         from unittest.mock import patch
         before = self.asset.metadata

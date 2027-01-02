@@ -11795,8 +11795,12 @@ exports.lineStyleOf = lineStyleOf;
 defs["lib/native/resolve"] = function (exports, require) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.libraryName = void 0;
 exports.resolvePoseSource = resolvePoseSource;
-const namesIn = (symbols) => Object.entries(symbols || {}).map(([js, one]) => [one.name, js]);
+/** The index's name as the .fla spells it: Animate writes a space at the end of a symbol's name as "&#032". */
+const libraryName = (name) => name.replace(/ +$/, (spaces) => "&#032".repeat(spaces.length));
+exports.libraryName = libraryName;
+const namesIn = (symbols) => Object.entries(symbols || {}).map(([js, one]) => [(0, exports.libraryName)(one.name), js]);
 const slug = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 /**
  * A character uploaded as its own Animate export (the page Animate published, with the bridge the importer adds): the .fla beside its
@@ -11831,7 +11835,7 @@ async function resolveWholeStage(assetUrl, html, script, fps) {
         if (response?.ok)
             index = await response.json().catch(() => null);
     }
-    const js = index?.stage, item = js ? index?.symbols?.[js]?.name : undefined;
+    const js = index?.stage, named = js ? index?.symbols?.[js]?.name : undefined, item = named ? (0, exports.libraryName)(named) : undefined;
     if (!js || !item)
         return null;
     try {
@@ -11873,9 +11877,10 @@ async function resolve(assetUrl) {
         index = await fetch(`${where[1]}cb-fla-timeline/${slug(fileBase)}/index.json`);
     if (!index.ok)
         return null;
-    const { symbols } = (await index.json()), item = symbols?.[js]?.name;
-    if (!item)
+    const { symbols } = (await index.json()), named = symbols?.[js]?.name;
+    if (!named)
         return null;
+    const item = (0, exports.libraryName)(named);
     // The .fla has to be there to draw from.
     try {
         if (!(await fetch(flaUrl, { method: "HEAD" })).ok)
@@ -12978,6 +12983,14 @@ exports.flaOfExport = exports.numberingFor = void 0;
 exports.numberingOfDocument = numberingOfDocument;
 exports.pastedClassMap = pastedClassMap;
 exports.buildClones = buildClones;
+/**
+ * The layers the old editor made from a picture, a library symbol, or a part of another character
+ * (Paste as layer, Add part): built natively here, so lib/native/legacy.ts can place them among the
+ * pose's layers. Pictures are fetched and registered as library pictures; a part of another character
+ * is copied in from that character's .fla exactly as a native paste does (lib/native/library.ts).
+ * Async because it loads files; everything it makes is saved with the pose edits like any pasted part.
+ */
+const resolve_1 = require("lib/native/resolve");
 const loadDoc_1 = require("lib/native/loadDoc");
 const library_1 = require("lib/native/library");
 const symbolLayers_1 = require("lib/symbolLayers");
@@ -13019,7 +13032,7 @@ async function packageClasses(lib, documentName) {
         if (!response.ok)
             return {};
         const index = (await response.json());
-        return Object.fromEntries(Object.entries(index.symbols || {}).map(([cls, v]) => [cls, v.name]));
+        return Object.fromEntries(Object.entries(index.symbols || {}).map(([cls, v]) => [cls, (0, resolve_1.libraryName)(v.name)]));
     }
     catch {
         return {};

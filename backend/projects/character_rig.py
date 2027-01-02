@@ -33,6 +33,12 @@ CODE = re.compile(r"[A-Z]{2,4}")
 Moves = list[list[str]]  # [old folder, new folder], inside the package, the deepest first
 
 
+def shown_name(value: Any) -> str:
+    """A name as it is shown: what was typed ("3/4th" keeps its slash). Only its folder's name has to be safe (folder_name)."""
+    text = re.sub(r"[\x00-\x1f]+", " ", str(value or ""))
+    return re.sub(r"\s+", " ", text).strip()[:80].strip()
+
+
 def folder_name(value: Any) -> str:
     """A name that is safe as a real folder on every system and in a web address."""
     text = re.sub(r'[\\/:*?"<>|#%&+\x00-\x1f]+', " ", str(value or ""))
@@ -201,7 +207,9 @@ def set_rig_code(asset_id: Any, data: dict[str, Any]) -> dict[str, Any]:
     name = folder_name(data.get("name"))
     wanted = {str(item.get("id")): item for item in data.get("poses") or [] if isinstance(item, dict)}
     pose_names = {key: folder_name(item.get("name")) for key, item in wanted.items()}
-    if not name or not name.endswith(code) or any(not value or not value.endswith(code) for value in pose_names.values()):
+    label = shown_name(data.get("name"))
+    pose_labels = {key: shown_name(item.get("name")) for key, item in wanted.items()}
+    if any(not value.endswith(code) for value in [name, label, *pose_names.values(), *pose_labels.values()]):
         raise ValueError("Every name has to end with the name code")
 
     media_root = Path(settings.MEDIA_ROOT)
@@ -244,11 +252,11 @@ def set_rig_code(asset_id: Any, data: dict[str, Any]) -> dict[str, Any]:
             character = catalog[index]
             old_rig = character.get("rig") or {}
             old_source = str(character.get("sourceFolder") or "")
-            character.update(name=name, sourceFolder=move_path(old_source, moves), userNamed=True)
+            character.update(name=label, sourceFolder=move_path(old_source, moves), userNamed=True)
             rig_poses = {}
             for action in character.get("actions") or []:
                 action_id = str(action.get("id"))
-                action.update(actionName=pose_names[action_id], characterName=name, sourceFolder=move_path(str(action.get("sourceFolder") or ""), moves))
+                action.update(actionName=pose_labels[action_id], characterName=label, sourceFolder=move_path(str(action.get("sourceFolder") or ""), moves))
                 before = (old_rig.get("poses") or {}).get(action_id) or {}
                 rig_poses[action_id] = {"no": int(wanted[action_id].get("no") or 0), "plain": str(wanted[action_id].get("plain") or "")[:200], "names": before.get("names") or {}}
                 if isinstance(before.get("removed"), list):
@@ -271,7 +279,7 @@ def set_rig_code(asset_id: Any, data: dict[str, Any]) -> dict[str, Any]:
             backup.mkdir(parents=True)
             (backup / "before.json").write_text(json.dumps({"asset": str(asset.pk), "name": asset.name, "metadata": asset.metadata, "scenes": before_scenes}, ensure_ascii=False), encoding="utf-8")
             if len(catalog) == 1:
-                asset.name = name[:200]
+                asset.name = label[:200]
             asset.metadata = {**metadata, "characters": catalog}
             asset.save(update_fields=["metadata", "name"])
             # The files last, so that anything that failed above has changed nothing.
