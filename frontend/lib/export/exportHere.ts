@@ -73,6 +73,23 @@ function avcCodec(width: number, height: number, fps: number) {
 
 type Job = { scenes: Scene[]; fps: number; sizes: ReturnType<typeof sizesFor> };
 
+type Picture = CanvasImageSource & { width: number; height: number; naturalWidth?: number; naturalHeight?: number };
+
+/**
+ * A picture as the workers can take it. An SVG with a viewBox but no width and height (Illustrator's "Responsive" ones) cannot become a
+ * bitmap by itself: it is painted large enough to cover frames of `cover` px, so it stays as sharp as the editor shows it.
+ */
+async function bitmapOf(img: Picture, cover: { width: number; height: number }): Promise<ImageBitmap | null> {
+  const own = await createImageBitmap(img as ImageBitmapSource).catch(() => null);
+  const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+  if (own || !w || !h) return own;
+  const k = Math.min(Math.max(cover.width / w, cover.height / h), 8192 / Math.max(w, h));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(w * k)); canvas.height = Math.max(1, Math.round(h * k));
+  canvas.getContext("2d")?.drawImage(img, 0, 0, canvas.width, canvas.height);
+  return createImageBitmap(canvas).catch(() => null);
+}
+
 /** Frame workers for an export: every character's document and picture sent once, then each scene, then its frames, several at once. */
 class ExportWorkers {
   private workers: Worker[] = [];
@@ -84,7 +101,7 @@ class ExportWorkers {
   /** Time spent, for checks (window.__CBS_EXPORT_STATS__): the workers' drawing (summed over workers) and frames drawn. */
   readonly stats = { drawMs: 0, frames: 0 };
 
-  constructor() {
+  constructor(private cover: { width: number; height: number }) {
     for (let index = 0; index < this.size; index += 1) {
       const worker = new Worker(new URL("../scene/frameWorker.ts", import.meta.url), { type: "module", name: `cb-export-${index + 1}` });
       worker.onmessage = (event: MessageEvent<FromWorker>) => this.heard(index, event.data);
@@ -112,11 +129,13 @@ class ExportWorkers {
     }
   }
   /** A scene: every worker reads it; an error says what cannot be drawn. */
-  async setScene(data: EditorData, duration: number, fps: number, pictures: ReadonlyMap<string, CanvasImageSource & { width: number; height: number; naturalWidth?: number; naturalHeight?: number }>) {
+  async setScene(data: EditorData, duration: number, fps: number, pictures: ReadonlyMap<string, Picture>) {
     const sent: Array<[string, ImageBitmap, number, number]> = [];
+    // A background fills the frame; other pictures are mostly parts of it: half its size keeps the workers' memory low.
+    const behind = new Set([data.backgroundImage, ...data.objects.filter((o) => o.type === "background").map((o) => o.assetUrl)]);
     for (const [url, img] of pictures) {
       if (!img || this.sentPictures.has(url)) continue;
-      const bitmap = await createImageBitmap(img as ImageBitmapSource).catch(() => null);
+      const bitmap = await bitmapOf(img, behind.has(url) ? this.cover : { width: this.cover.width / 2, height: this.cover.height / 2 });
       if (!bitmap) continue;
       this.sentPictures.add(url);
       sent.push([url, bitmap, img.naturalWidth || img.width, img.naturalHeight || img.height]);
@@ -288,7 +307,7 @@ export async function exportHere(options: { projectId: string; format: HereForma
   }
   setSceneFps(editorFps);
   progress(3);
-  const workers = new ExportWorkers();
+  const workers = new ExportWorkers({ width: sizes.captureWidth, height: sizes.captureHeight });
   try {
     await workers.sendDocs();
     const made = still ? await makeStill(job, workers, prepared[0], options)
