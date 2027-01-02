@@ -19,7 +19,7 @@ from .tasks import render_project
 from .pose_library import forget_drawn_thumbs, remove_pose, set_master_thumb, set_pose_thumb
 from .character_library import CHARACTER_BRIDGE_VERSION, FLA_TIMELINE_VERSION, POSE_LENGTH_VERSION, attach_fla_timelines, duplicate_character_package, install_character_library_zip, package_fingerprint, refresh_pose_lengths, upgrade_package_bridges, with_character_category
 from .character_rig import set_rig_code, set_rig_fixes, set_rig_names, set_library_removed, without_code
-from .media_library import LIBRARY_ASSET_KIND, LIBRARY_TYPES, delete_media_library_files, install_media_library_zip
+from .media_library import LIBRARY_ASSET_KIND, LIBRARY_TYPES, add_own_background, delete_media_library_files, install_media_library_zip
 from .admin_auth import is_admin_authenticated
 from .memory import add_to_memory, read_memory
 
@@ -402,24 +402,41 @@ class AssetViewSet(viewsets.ModelViewSet):
                 "items": [item for asset in assets for item in ((asset.metadata or {}).get("items") or [])],
             })
 
-        if not is_admin_authenticated(request):
+        def is_own(asset):
+            return any(item.get("own") for item in ((asset.metadata or {}).get("items") or []))
+
+        # One picture from the Backgrounds tab (and deleting it) needs no admin login; a whole ZIP library does.
+        own = False
+        asset = None
+        if request.method == "DELETE":
+            asset_id = str(request.query_params.get("packageId") or "").strip()
+            # The admin page sends the asset's id, a picture's own menu its package's (as the items carry it).
+            asset = next((item for item in library_assets() if asset_id and asset_id in (str(item.id), str((item.metadata or {}).get("packageId") or ""))), None)
+            own = bool(asset) and is_own(asset)
+        else:
+            own = library_type == "backgrounds" and request.data.get("own") == "1"
+        if not own and not is_admin_authenticated(request):
             return Response({"detail": "Admin login required"}, status=status.HTTP_401_UNAUTHORIZED)
 
         if request.method == "DELETE":
-            asset_id = str(request.query_params.get("packageId") or "").strip()
-            asset = next((item for item in library_assets() if str(item.id) == asset_id), None)
             if not asset:
                 return Response({"detail": "Library package not found"}, status=status.HTTP_404_NOT_FOUND)
             disk_package_id = str((asset.metadata or {}).get("packageId") or "")
             asset.delete()
-            delete_media_library_files(library_type, disk_package_id)
+            # A user's own picture leaves the library only: scenes that use it keep their file.
+            if not own:
+                delete_media_library_files(library_type, disk_package_id)
             return Response(status=status.HTTP_204_NO_CONTENT)
 
         uploaded = request.FILES.get("file")
         if not uploaded:
             return Response({"detail": "file is required"}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            package_id, package_name, items, skipped = install_media_library_zip(library_type, uploaded)
+            if own:
+                package_id, package_name, items = add_own_background(uploaded, request.FILES.get("thumb"))
+                skipped = []
+            else:
+                package_id, package_name, items, skipped = install_media_library_zip(library_type, uploaded)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 

@@ -4,9 +4,18 @@ import { useAppRouter } from "@/lib/mobile/appRouter";
 import { useSharedStageView } from "@/lib/mobile/stageView";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
+import AutoPlaceDialog, { type PlaceRequest } from "./smart/AutoPlaceDialog";
+import { lipsOnce, voiceScene } from "@/lib/smart/storyVoices";
+import StoryboardDialog, { type BuiltStory, type Recording, type StoryScene } from "./smart/StoryboardDialog";
+import CharacterSetupDialog from "./smart/CharacterSetupDialog";
+import SceneSetupDialog, { type SetupPicture } from "./smart/SceneSetupDialog";
+import { placeCharacters } from "@/lib/smart/setup";
+import { backgroundBox } from "@/lib/scene/backgroundBox";
 import { useHeadSlot } from "@/lib/headSlot";
 import { exportHere, exportsHere, lastExportSummary } from "@/lib/export/exportHere";
 import { createPlaybackClock } from "@/lib/playbackClock";
+import { isPhoneApp } from "@/lib/mobile/bridge";
+import { MEDIA_LIBRARY_CHANGED } from "@/lib/useMediaLibrary";
 import { api } from "@/lib/api";
 import { SCRUB_END, SCRUB_START, scrubProps } from "@/lib/scrub";
 import { useEscClose } from "@/lib/escClose";
@@ -74,6 +83,8 @@ import CirclePanel, { CircleSizeDialog } from "./CirclePanel";
 import RectanglePanel from "./RectanglePanel";
 import LibraryPanel, { SceneSymbolPreview, SymbolPreview, SymbolPropertiesDialog, type LibraryModel, type NativeLibrary } from "./LibraryPanel";
 import { REFERENCE_CHARACTER_TYPE, isProjectPose, useProjectCharacterPoses, useSceneCharacterLibrary } from "./useSceneCharacterLibrary";
+import { drawingShapes } from "@/lib/drawStroke";
+import { lookKey, swapObject, type SwapSource } from "@/lib/swapObject";
 import { makeSymbol, newInstance, syncSymbols, usesOf } from "@/lib/symbols";
 import { breakApart, freshObjects, holdsSymbol, isSceneSymbol, isSymbolObject, makeSceneSymbol, objectLists, sceneSymbolOf, symbolFrames, symbolObject, symbolSeconds, symbolsUsed, charactersInside, soundsInside, type SymbolStep, viewOf, withView } from "@/lib/sceneSymbols";
 import type { ShapeBox, ShapeDrag } from "./PenOverlay";
@@ -126,7 +137,7 @@ import { endingOf, withMovedPoses, withNames, withoutNames, type CodeChange } fr
 import { scanPoses, type PoseGift } from "@/lib/rigScan";
 import { signatureOfImage, unlike, warmSwaps, type SwapContext } from "@/lib/swapParts";
 import SwapPanel, { type SwapPanelCard } from "./SwapPanel";
-import { resolvePoseSource } from "@/lib/native/resolve";
+import { resolvePoseSource, libraryName } from "@/lib/native/resolve";
 import type { RigScanRow } from "./RigOverlay";
 import type { PartFix } from "@/lib/native/fixes";
 import type { Html5CharacterLibraryAction, Html5CharacterLibraryCharacter, RigNames } from "@/lib/html5CharacterCatalog";
@@ -413,6 +424,40 @@ const sharesLayers = (item: EditorObject) => item.type === "text" || (item.type 
  * blank keyframe; text, images and shapes join a selected layer of text / images / shapes, on its
  * frames; anything else, or onto a character's layer (it holds just its character), is a new layer.
  */
+/** A character from the library as it goes on the stage. */
+const newCharacterObject = (libraryCharacter: Html5CharacterLibraryCharacter, action: Html5CharacterLibraryAction, x: number, y: number, scale: number): EditorObject => ({
+  id: `html5-${libraryCharacter.id}-${action.id}-${Date.now()}`,
+  type: "character",
+  name: libraryCharacter.name,
+  characterId: `html5:${libraryCharacter.id}`,
+  x,
+  y,
+  scale,
+  rotation: 0,
+  opacity: 1,
+  assetKind: "animate-createjs",
+  assetUrl: action.assetUrl,
+  previewUrl: action.thumbUrl,
+  actionName: action.actionName,
+  sourceFormat: "vector-createjs",
+  sourceWidth: action.sourceWidth,
+  sourceHeight: action.sourceHeight,
+  actionDurationMs: action.durationMs,
+  startTime: 0,
+  // No keyframe until the user adds one; the layer's first frame is its implicit start keyframe.
+  keyframes: [],
+  partOverrides: {},
+  partKeyframes: {},
+  animationClips: [],
+  sourceAnimationClips: [],
+  manualMotionRange: null,
+  colorOverrides: {},
+  // My characters recoloured in the library start with those colours.
+  ...(libraryCharacter.colorReplacements?.length ? { colorReplacements: libraryCharacter.colorReplacements.map((rule) => ({ ...rule })) } : {}),
+  sourceParts: [],
+  autoDetectedParts: false,
+});
+
 const placeInLayer = (data: EditorData, object: EditorObject, targetId: string | null | undefined, at?: number) => {
   const target = targetId ? data.objects.find((item) => item.id === targetId) : undefined;
   // A blank keyframe of a layer with content (F7), picked or under the playhead: the object goes on that layer, from there (Animate).
@@ -423,6 +468,31 @@ const placeInLayer = (data: EditorData, object: EditorObject, targetId: string |
   }
   if (target?.type === "empty" && layerMembers(data.objects, layerKeyOf(target)).length < 2) { data.objects.splice(data.objects.indexOf(target), 1, object); return; }
   if (!target || !joinLayer(data, [object], layerKeyOf(target))) data.objects.push(object);
+};
+/** A background applied by hand. A blank keyframe picked (or under the playhead on the picked layer) takes it; else it gets a layer of its
+ *  own at the very bottom, behind everything, and its frames start where the backgrounds already there end. `length`: the scene's seconds.
+ *  Gives the seconds it is shown. */
+const placeBackground = (data: EditorData, object: EditorObject, targetId: string | null | undefined, at: number, length: number) => {
+  const span = (item: EditorObject) => {
+    const start = Math.max(0, Number(item.startTime || 0));
+    return { start, end: item.actionDurationMs ? start + item.actionDurationMs / 1000 : Math.max(length, start) };
+  };
+  const target = targetId ? data.objects.find((item) => item.id === targetId) : undefined;
+  if (target) {
+    const members = layerMembers(data.objects, layerKeyOf(target));
+    const blank = target.type === "empty" ? target : members.find((item) => item.type === "empty" && inLayerSpan(item, at));
+    if (blank && members.length > 1 && fillBlank(data, blank, object)) return span(object);
+    if (blank === target && members.length < 2) { data.objects.splice(data.objects.indexOf(target), 1, object); return span(object); }
+  }
+  const before = data.objects.filter((item) => item.type === "background").map(span);
+  if (before.length) {
+    const last = before.reduce((a, b) => (b.end > a.end ? b : a));
+    object.startTime = last.end;
+    // Up to the end of the scene when it goes on past them; else as long as the one before it.
+    object.actionDurationMs = (length - last.end > 1 / TIMELINE_FPS / 2 ? length - last.end : last.end - last.start) * 1000;
+  }
+  data.objects.unshift(object);
+  return span(object);
 };
 /** Puts an object in a blank keyframe of a layer that holds more: it starts there, up to the next keyframe, or for as long as it is (at least
  *  the blank frames) when it is the last. False (nothing changed): the layer is locked, or it is sound and the object is not. */
@@ -501,6 +571,7 @@ const normalizeEditorData = (value: EditorData | null | undefined): EditorData =
     objects,
     // The project's Library (⌘L): its symbols, kept with the scene.
     ...(value?.library && Array.isArray(value.library.symbols) ? { library: value.library } : {}),
+    ...(value?.storyboard?.id && Array.isArray(value.storyboard.lines) ? { storyboard: value.storyboard } : {}),
   };
 };
 
@@ -543,6 +614,36 @@ const readUrlAudioDuration = (url: string): Promise<number> => new Promise((reso
   audio.onloadedmetadata = () => resolve(Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0);
   audio.onerror = () => resolve(0);
   audio.src = url;
+});
+
+/** The Swap panel's Upload card, and the cards of what has no picture to show. */
+const SWAP_UPLOAD = "__upload";
+const svgUrl = (body: string, viewBox = "0 0 100 130") => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}">${body}</svg>`)}`;
+const SWAP_UPLOAD_PICTURE = svgUrl('<path d="M50 45v40M30 65h40" stroke="#d0d0d0" stroke-width="6" stroke-linecap="round"/>');
+const SWAP_NO_PICTURE = svgUrl('<path d="M50 45l20 20-20 20-20-20z" fill="none" stroke="#d0d0d0" stroke-width="4"/>');
+/** A drawing's card: its fills and lines. */
+const drawingThumb = (item: EditorObject) => {
+  const box = pathsBounds(item.paths || []), { shapes, pad } = drawingShapes(item, item.paths || []);
+  const safe = (value: unknown) => String(value ?? "none").replace(/"/g, "");
+  return svgUrl(shapes.map((shape) => `<path d="${safe(shape.d)}" fill="${safe(shape.fill)}" stroke="${safe(shape.stroke)}" stroke-width="${safe(shape.strokeWidth ?? 0)}"/>`).join(""),
+    `${box.minX - pad} ${box.minY - pad} ${Math.max(1, box.width + pad * 2)} ${Math.max(1, box.height + pad * 2)}`);
+};
+
+/** A small PNG of a picture, for its library card (null when the browser cannot draw it). */
+const pictureThumb = (file: File): Promise<Blob | null> => new Promise((resolve) => {
+  const objectUrl = URL.createObjectURL(file);
+  const image = new Image();
+  const done = (blob: Blob | null) => { URL.revokeObjectURL(objectUrl); resolve(blob); };
+  image.onload = () => {
+    const scale = 360 / Math.max(image.naturalWidth || 1, image.naturalHeight || 1);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round((image.naturalWidth || 1) * scale));
+    canvas.height = Math.max(1, Math.round((image.naturalHeight || 1) * scale));
+    try { canvas.getContext("2d")!.drawImage(image, 0, 0, canvas.width, canvas.height); canvas.toBlob(done, "image/png"); }
+    catch { done(null); }
+  };
+  image.onerror = () => done(null);
+  image.src = objectUrl;
 });
 
 /** Index above the background pictures at the bottom of the stack (they would hide anything below). */
@@ -4722,38 +4823,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     const y = project.height / 2;
     const scale = 0.34;
     setReferenceCharacterId(libraryCharacter.id);
-    const object: EditorObject = {
-      id: `html5-${libraryCharacter.id}-${action.id}-${Date.now()}`,
-      type: "character",
-      name: libraryCharacter.name,
-      characterId: `html5:${libraryCharacter.id}`,
-      x,
-      y,
-      scale,
-      rotation: 0,
-      opacity: 1,
-      assetKind: "animate-createjs",
-      assetUrl: action.assetUrl,
-      previewUrl: action.thumbUrl,
-      actionName: action.actionName,
-      sourceFormat: "vector-createjs",
-      sourceWidth: action.sourceWidth,
-      sourceHeight: action.sourceHeight,
-      actionDurationMs: action.durationMs,
-      startTime: 0,
-      // No keyframe until the user adds one; the layer's first frame is its implicit start keyframe.
-      keyframes: [],
-      partOverrides: {},
-      partKeyframes: {},
-      animationClips: [],
-      sourceAnimationClips: [],
-      manualMotionRange: null,
-      colorOverrides: {},
-      // My characters recoloured in the library start with those colours.
-      ...(libraryCharacter.colorReplacements?.length ? { colorReplacements: libraryCharacter.colorReplacements.map((rule) => ({ ...rule })) } : {}),
-      sourceParts: [],
-      autoDetectedParts: false,
-    };
+    const object = newCharacterObject(libraryCharacter, action, x, y, scale);
     mutate((data) => placeInLayer(data, object, selectedIdsRef.current[0], playheadRef.current));
     setDuration((current) => Math.max(current, action.durationMs / 1000));
     selectObject(object.id);
@@ -5955,7 +6025,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     (async () => {
       try {
         const index = await (await fetch(`${view.base}index.json`)).json() as { document?: string; symbols?: Record<string, { name: string }> };
-        const item = index.symbols?.[first.js]?.name;
+        const named = index.symbols?.[first.js]?.name, item = named ? libraryName(named) : undefined;
         const flaUrl = item && index.document ? await findFlaUrl(view.base, index.document, action.sourceFolder) : null;
         if (alive) { setNativeInPlace(item && flaUrl ? { objectId: view.objectId, flaUrl, item, js: first.js, poseName: object?.actionName || first.data.name.split("/").pop() || item } : null); setNativeDecidedKey(nativeKey); }
       } catch {
@@ -6179,6 +6249,94 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (sceneSwap && sceneSwapPoseNow && sceneSwapPoseNow !== sceneSwap.assetUrl) openSceneSwap(sceneSwap.objectId);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sceneSwapPoseNow]);
+  // ---- Swap for backgrounds, pictures, props, drawings and symbols (lib/swapObject).
+  const [objectSwap, setObjectSwap] = useState<{ objectId: string; kind: "background" | "picture" | "symbol"; own: SwapPanelCard[]; lower: SwapPanelCard[]; sources: Map<string, SwapSource | { url: string; name: string; mimeType?: string }>; busy: boolean } | null>(null);
+  const objectSwapRun = useRef(0);
+  const swapFileRef = useRef<HTMLInputElement | null>(null);
+  const swapFileFor = useRef<{ objectId: string; background: boolean } | null>(null);
+  const closeObjectSwap = useCallback(() => { objectSwapRun.current += 1; setObjectSwap(null); }, []);
+  useEffect(() => { if (objectSwap && (selectedObjectId !== objectSwap.objectId || selectedObjectIds.length !== 1)) closeObjectSwap(); }, [objectSwap, selectedObjectId, selectedObjectIds, closeObjectSwap]);
+  const openObjectSwap = (objectId: string) => {
+    const data = draftRef.current, target = data?.objects.find((item) => item.id === objectId);
+    if (!data || !target) return;
+    closeSceneSwap();
+    selectObject(objectId);
+    const run = ++objectSwapRun.current;
+    const kind = target.type === "background" ? "background" : target.sceneSymbol ? "symbol" : "picture";
+    const sources = new Map<string, SwapSource | { url: string; name: string; mimeType?: string }>();
+    const own: SwapPanelCard[] = [], lower: SwapPanelCard[] = [];
+    const now = (busy: boolean) => { if (objectSwapRun.current === run) setObjectSwap({ objectId, kind, own: [...own], lower: [...lower], sources, busy }); };
+    const card = (list: SwapPanelCard[], key: string, label: string, thumb: string, source: SwapSource | { url: string; name: string; mimeType?: string }, current = false) => {
+      sources.set(key, source);
+      list.push({ key, label, thumb, ...(current ? { current: true, note: "In use" } : {}) });
+    };
+    if (kind === "symbol") {
+      for (const def of data.library?.symbols || []) {
+        if (!isSceneSymbol(def) || (insideSymbolRef.current && holdsSymbol(data.library, def.id, insideSymbolRef.current))) continue;
+        const canvas = document.createElement("canvas");
+        canvas.width = 200; canvas.height = 260;
+        const drawn = engineToolsRef.current?.drawSymbol(canvas, def.id);
+        card(own, def.id, def.name, drawn ? canvas.toDataURL() : SWAP_NO_PICTURE, { kind: "symbol", id: def.id }, def.id === target.sceneSymbol);
+      }
+      now(false);
+      return;
+    }
+    if (kind === "picture") {
+      // The pictures and drawings of this project (every scene), each once.
+      const seen = new Set<string>();
+      const scenes = [data, ...(useEditorStore.getState().project?.scenes || []).map((item) => item.editor_data)];
+      for (const list of scenes.flatMap((item) => (item ? objectLists(item) : []))) {
+        for (const item of list.objects) {
+          const picture = item.type === "prop" && item.assetKind === "image" && item.assetUrl;
+          if (!picture && item.type !== "drawing") continue;
+          const key = lookKey(item);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          card(own, key, item.name, picture ? item.assetUrl! : drawingThumb(item),
+            picture ? { kind: "picture", url: item.assetUrl!, name: item.name, width: item.sourceWidth || 300, height: item.sourceHeight || 300, mimeType: item.mimeType } : { kind: "drawing", from: structuredClone(item) },
+            key === lookKey(target));
+        }
+      }
+    }
+    lower.push({ key: SWAP_UPLOAD, label: "Upload", thumb: SWAP_UPLOAD_PICTURE, title: "A picture from this computer" });
+    now(true);
+    void api.listMediaLibrary(kind === "background" ? "backgrounds" : "fx").then((library) => {
+      for (const item of library.items || []) card(kind === "background" ? own : lower, item.id, item.name, item.previewUrl || item.url, { url: item.url, name: item.name, mimeType: item.mimeType }, item.url === target.assetUrl);
+    }).catch(() => undefined).finally(() => now(false));
+  };
+  /** One undo step. */
+  const applySwap = (objectId: string, source: SwapSource) => { mutate((data) => { swapObject(data, objectId, source); }); };
+  const swapWithUrl = async (objectId: string, picture: { url: string; name: string; mimeType?: string }) => {
+    const size = await readUrlImageDimensions(picture.url);
+    applySwap(objectId, { kind: "picture", ...picture, ...size });
+  };
+  const pickSwapCard = (key: string) => {
+    if (!objectSwap) return;
+    const { objectId, kind } = objectSwap, source = objectSwap.sources.get(key);
+    if (key === SWAP_UPLOAD) { swapFileFor.current = { objectId, background: kind === "background" }; swapFileRef.current?.click(); return; }
+    closeObjectSwap();
+    if (!source) return;
+    if ("kind" in source) applySwap(objectId, source);
+    else void swapWithUrl(objectId, source);
+  };
+  /** A file from the computer for the Swap panel's Upload card (a background goes into the library too). */
+  const swapWithFile = async (chosen: File) => {
+    const wanted = swapFileFor.current;
+    if (!wanted || !project) return;
+    const [file] = await acceptPictures([chosen]);
+    if (!file) return;
+    try {
+      let url = "";
+      if (wanted.background && !isPhoneApp()) {
+        const item = (await api.uploadOwnBackground(file, await pictureThumb(file))).items[0];
+        url = item.url;
+        window.dispatchEvent(new CustomEvent(MEDIA_LIBRARY_CHANGED, { detail: item.id }));
+      } else url = (await storePicture(file)).url;
+      closeObjectSwap();
+      await swapWithUrl(wanted.objectId, { url, name: file.name.replace(/\.[^.]+$/, ""), mimeType: file.type });
+    } catch (error) { showNotice(error instanceof Error ? error.message : "Upload failed", "error"); }
+  };
+
   const openSceneSwap = (objectId: string) => {
     const character = rigCharacterOf(objectId), placed = rigActionOf(objectId);
     if (!character || !placed) { showNotice("Swap works on characters from the library (this one's pose was not found there)."); return; }
@@ -8572,10 +8730,35 @@ export default function EditorShell({ projectId }: { projectId: string }) {
     if (compiled.skippedActions.length) showNotice(`AI animation applied: ${compiled.appliedActions} action${compiled.appliedActions === 1 ? "" : "s"} · ${compiled.skippedActions.length} skipped.`);
   }, [draft, project, setPlaying]);
 
-  const uploadBackground = async (chosen: File) => {
+  /** A background on the stage (placeBackground); the playhead goes to it when it starts elsewhere on the timeline. */
+  const applyBackground = (layer: EditorObject) => {
+    const target = selectedIdsRef.current[0], at = playheadRef.current, length = duration;
+    const scene = draftRef.current;
+    const shown = scene ? placeBackground(cloneScene(scene), { ...layer }, target, at, length) : null;
+    mutate((data) => { data.backgroundImage = null; placeBackground(data, { ...layer }, target, at, length); });
+    selectObject(layer.id);
+    if (shown && (at < shown.start - 1e-6 || at >= shown.end - 1e-6)) { setDuration((current) => Math.max(current, shown.end)); seekPlayhead(shown.start); }
+  };
+
+  /** Into the Backgrounds library; the user puts one on the stage from there. */
+  const uploadBackground = async (chosen: File[]) => {
     if (!project) return;
-    const [file] = await acceptPictures([chosen]);
-    if (!file) return;
+    const files = await acceptPictures(chosen);
+    if (!files.length) return;
+    // The phone app has no library: the picture goes straight on the scene there.
+    if (!isPhoneApp()) {
+      let added = "", failed = "";
+      for (const [i, file] of files.entries()) {
+        showNotice(`Adding “${file.name}” to Backgrounds${files.length > 1 ? ` (${i + 1} of ${files.length})` : ""}…`);
+        try { added = (await api.uploadOwnBackground(file, await pictureThumb(file))).items[0]?.id || added; }
+        catch (error) { failed = `“${file.name}”: ${error instanceof Error ? error.message : "upload failed"}`; }
+      }
+      if (added) window.dispatchEvent(new CustomEvent(MEDIA_LIBRARY_CHANGED, { detail: added }));
+      if (failed) showNotice(failed, "error");
+      else showNotice(`Added to Backgrounds. Click it there to put it on the stage.`);
+      return;
+    }
+    const [file] = files;
     try {
       const dimensions = await readImageDimensions(file);
       const asset = await storePicture(file);
@@ -8585,9 +8768,143 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         sourceWidth: dimensions.width, sourceHeight: dimensions.height,
         opacity: 1, startTime: 0, actionDurationMs: duration * 1000, mimeType: String(asset.metadata?.mimeType || file.type),
       };
-      mutate((data) => { data.backgroundImage = null; placeInLayer(data, layer, selectedIdsRef.current[0], playheadRef.current); });
-      selectObject(layer.id);
+      applyBackground(layer);
     } catch (error) { showNotice(error instanceof Error ? error.message : "Background upload failed", "error"); }
+  };
+
+  // ---- Scene setup and Auto place (components/smart).
+  const [autoPlaceOpen, setAutoPlaceOpen] = useState(false);
+  const [storyboardOpen, setStoryboardOpen] = useState(false);
+  const [sceneSetupFor, setSceneSetupFor] = useState<SetupPicture | null>(null);
+  const [characterSetupFor, setCharacterSetupFor] = useState<Html5CharacterLibraryCharacter | null>(null);
+  /** The chosen characters on the chosen background (put on the scene first when it is not there), in one step to undo. */
+  const runAutoPlace = async (request: PlaceRequest) => {
+    if (!project) return;
+    setAutoPlaceOpen(false);
+    const stamp = Date.now();
+    const length = Math.max(duration, ...request.characters.map((one) => one.action.durationMs / 1000));
+    const onStage = draftRef.current?.objects.find((item) => item.type === "background" && item.assetUrl === request.picture.url && !item.hidden);
+    let added: EditorObject | null = null;
+    if (!onStage) {
+      const size = await readUrlImageDimensions(request.picture.url);
+      added = {
+        id: `background-${stamp}`, type: "background", name: request.picture.name, placed: true,
+        x: project.width / 2, y: project.height / 2, scale: 1, assetKind: "image", assetUrl: request.picture.url,
+        sourceWidth: size.width || undefined, sourceHeight: size.height || undefined, opacity: 1, startTime: 0, actionDurationMs: length * 1000,
+      };
+    }
+    const background = (onStage || added)!;
+    const natural = backgroundBox(background, { width: project.width, height: project.height });
+    const width = natural.width * (background.scale ?? 1) * (background.stretchX ?? 1), height = natural.height * (background.scale ?? 1) * (background.stretchY ?? 1);
+    const picture = { left: (background.placed ? background.x : project.width / 2) - width / 2, top: (background.placed ? background.y : project.height / 2) - height / 2, width, height };
+    const placed = placeCharacters(request.setup, picture, request.characters.map((one) => ({ ...one, sourceWidth: one.action.sourceWidth, sourceHeight: one.action.sourceHeight })));
+    // Nearer the front (lower on the picture) on top.
+    const made = request.characters.map((one, i) => ({ one, at: placed[i] })).sort((a, b) => a.one.spot.y - b.one.spot.y).map(({ one, at }, i): EditorObject => ({
+      ...newCharacterObject(one.character, one.action, Math.round(at.x * 100) / 100, Math.round(at.y * 100) / 100, at.scale),
+      id: `html5-${one.character.id}-${one.action.id}-${stamp}-${i}`,
+      // On the frames of the background they stand on.
+      startTime: Math.max(0, Number(background.startTime || 0)),
+      actionDurationMs: background.actionDurationMs || length * 1000,
+      autoPlaced: true,
+      ...(at.flipX ? { flipX: true } : {}),
+    }));
+    mutate((data) => {
+      if (request.replace) data.objects = data.objects.filter((item) => !item.autoPlaced);
+      if (added) {
+        // Above the backgrounds already there, below everything else.
+        let index = 0;
+        while (index < data.objects.length && data.objects[index].type === "background") index += 1;
+        data.backgroundImage = null;
+        data.objects.splice(index, 0, added);
+      }
+      data.objects.push(...made);
+    });
+    const from = Math.max(0, Number(background.startTime || 0));
+    setDuration((current) => Math.max(current, length, from + Number(background.actionDurationMs || 0) / 1000));
+    if (from > 0) seekPlayhead(from);
+    selectObject(null);
+  };
+
+  /** Script to storyboard: each scene of the script becomes a new scene after those of the project, which stay as they are. */
+  const buildStoryboard = async (scenes: StoryScene[], recordings: Recording[]): Promise<boolean> => {
+    if (!project) return false;
+    const stamp = Date.now(), story = `story-${stamp}`, made: string[] = [], seconds = (frames: number) => frames / TIMELINE_FPS;
+    try {
+      await flushAutosave();
+      // The recordings are kept once for the whole storyboard; every line plays its own part of them.
+      const files: Array<{ url: string; mimeType: string } | undefined> = [], lipOf = lipsOnce(), mute = new Set<string>();
+      for (const i of new Set(scenes.flatMap((one) => one.lines.flatMap((line) => (line.voice ? [line.voice.file] : []))))) {
+        showNotice(`Saving ${recordings[i].file.name}…`);
+        const asset = await api.uploadAsset(project.id, "audio", recordings[i].file);
+        files[i] = { url: asset.url, mimeType: String(asset.metadata?.mimeType || recordings[i].file.type) };
+      }
+      for (const [s, one] of scenes.entries()) {
+        showNotice(`Building scene ${s + 1} of ${scenes.length}…`);
+        const size = await readUrlImageDimensions(one.picture.url);
+        const background: EditorObject = {
+          id: `background-${stamp}-${s}`, type: "background", name: one.picture.name, placed: true,
+          x: project.width / 2, y: project.height / 2, scale: 1, assetKind: "image", assetUrl: one.picture.url,
+          sourceWidth: size.width || undefined, sourceHeight: size.height || undefined, opacity: 1, startTime: 0, actionDurationMs: seconds(one.length) * 1000,
+        };
+        const box = backgroundBox(background, { width: project.width, height: project.height });
+        const picture = { left: (project.width - box.width) / 2, top: (project.height - box.height) / 2, ...box };
+        // A character's poses share its layer, one after the other; nearer the front (lower on the picture) on top.
+        const cast = [...new Map(one.blocks.map((block) => [block.character, block])).values()].sort((a, b) => a.spot.y - b.spot.y);
+        const sized = (block: StoryScene["blocks"][number]) => ({ height: block.height, flip: block.flip, pose: block.setup, ink: block.ink, spot: block.spot, sourceWidth: block.action.sourceWidth, sourceHeight: block.action.sourceHeight });
+        const lines: NonNullable<EditorData["storyboard"]>["lines"] = [];
+        const objects = cast.flatMap((who, c) => one.blocks.filter((block) => block.character === who.character).map((block, n): EditorObject => {
+          const [at] = placeCharacters(one.setup, picture, [sized(block), ...cast.filter((other) => other !== who).map(sized)]);
+          const id = `html5-${block.character}-${stamp}-${s}-${c}-${n}`;
+          if (block.line != null && !lines[block.line]) { const { who: name, character, text, from, to } = one.lines[block.line]; lines[block.line] = { who: name, character, text, object: id, from: seconds(from), to: seconds(to) }; }
+          const start = block.path ? block.path.to : at, key = (place: typeof at, frame: number, tween: CharacterKeyframe["tween"]): CharacterKeyframe => ({
+            id: `kf-${id}-${frame}`, time: seconds(frame), x: Math.round(place.x * 100) / 100, y: Math.round(place.y * 100) / 100, scale: place.scale, rotation: 0, stretchX: 1, stretchY: 1, look: true, generatedBy: "manual", tween,
+          });
+          return {
+            ...newCharacterObject(block.libraryCharacter, block.action, Math.round(start.x * 100) / 100, Math.round(start.y * 100) / 100, start.scale),
+            id, layer: `layer-${stamp}-${s}-${c}`, layerName: block.libraryCharacter.name,
+            startTime: seconds(block.from), actionDurationMs: seconds(block.to - block.from) * 1000,
+            ...(block.still ? { sourceStill: true, sourceOffsetMs: block.restMs || 0 } : {}),
+            ...(start.flipX ? { flipX: true } : {}),
+            // Walking in or out is a classic tween, to change on the timeline like any other.
+            ...(block.path && block.to - block.from > 1 ? { keyframes: [key(block.path.from, block.from, { easeIn: 0, easeOut: 0 }), key(block.path.to, block.to - 1, false)] } : {}),
+          };
+        }));
+        const spoken = await voiceScene({ id: `${stamp}-${s}`, lines: one.lines, said: lines, files, recordings, poses: objects, fps: TIMELINE_FPS, lipOf });
+        spoken.mute.forEach((name) => mute.add(name));
+        const created = await api.addScene(projectId);
+        made.push(created.id);
+        await api.updateScene(created.id, {
+          name: `${created.name}: ${one.title}`.slice(0, 80), duration_seconds: seconds(one.length),
+          editor_data: { background: "#ffffff", backgroundImage: null, objects: [background, ...spoken.objects], storyboard: { id: story, lines } },
+        });
+      }
+      await load(made[0]);
+      setPlayhead(0);
+      setPlaying(false);
+      selectObject(null);
+      showNotice(`Storyboard built: ${made.length} new scene${made.length === 1 ? "" : "s"}. Scene 1 of it is open.${mute.size ? ` No talking mouth in: ${[...mute].join(", ")}.` : ""}`);
+      return true;
+    } catch (error) {
+      // Nothing half made is left behind.
+      for (const id of made) await api.deleteScene(id).catch(() => undefined);
+      showNotice(error instanceof Error ? error.message : "The storyboard could not be built", "error");
+      return false;
+    }
+  };
+  /** Takes a storyboard's scenes out again (the project keeps at least one scene). */
+  const removeStoryboard = async (story: BuiltStory) => {
+    if (!window.confirm(`Remove this storyboard: ${story.scenes} scene${story.scenes === 1 ? "" : "s"} and everything you changed in them? This can't be undone.`)) return;
+    try {
+      const mine = (item: Scene) => item.editor_data?.storyboard?.id === story.id;
+      await flushAutosave();
+      const all = useEditorStore.getState().project?.scenes || [], going = all.filter(mine);
+      let stay = all.find((item) => !mine(item));
+      if (!stay) stay = await api.addScene(projectId);
+      if (sceneRef.current && going.some((item) => item.id === sceneRef.current!.id)) await load(stay.id);
+      for (const item of going) { await api.deleteScene(item.id); clearSceneBackup(item.id); }
+      await load(sceneRef.current?.id || stay.id);
+      showNotice("Storyboard removed.");
+    } catch (error) { showNotice(error instanceof Error ? error.message : "Could not remove the storyboard", "error"); }
   };
 
   /** Adds a Backgrounds / FX / SFX library item to the current scene (files are already on the server). */
@@ -8603,8 +8920,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         sourceWidth: dimensions.width || undefined, sourceHeight: dimensions.height || undefined,
         opacity: 1, startTime: 0, actionDurationMs: duration * 1000, mimeType: item.mimeType,
       };
-      mutate((data) => { data.backgroundImage = null; placeInLayer(data, layer, selectedIdsRef.current[0], playheadRef.current); });
-      selectObject(layer.id);
+      applyBackground(layer);
       return;
     }
     if (item.type === "fx") {
@@ -8900,8 +9216,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
         x: project.width / 2, y: project.height / 2, scale: 1, assetKind: "image", assetUrl,
         opacity: 1, startTime: 0, actionDurationMs: duration * 1000, prompt, mimeType,
       };
-      mutate((data) => { data.backgroundImage = null; placeInLayer(data, layer, selectedIdsRef.current[0], playheadRef.current); });
-      selectObject(layer.id);
+      applyBackground(layer);
       showNotice(`AI background generated via ${result.provider}`);
     } catch (error) {
       showNotice(error instanceof Error ? error.message : "AI background failed", "error");
@@ -9907,6 +10222,12 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             editing={Boolean(colourItem?.type === "drawing" && colourItem.rect)} />
         )}
         {drawnRig && draft && <DrawnRig objects={draft.objects} ids={drawnRig} onRename={renameDrawn} onExit={() => setDrawnRig(null)} />}
+        <input ref={swapFileRef} type="file" accept="image/*" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) void swapWithFile(file); event.currentTarget.value = ""; }} />
+        {objectSwap && <SwapPanel own={objectSwap.own} others={objectSwap.lower} busy={objectSwap.busy} ask={false} wide={objectSwap.kind === "background"}
+          what={objectSwap.kind === "background" ? "backgrounds" : objectSwap.kind === "symbol" ? "symbols in this project" : "pictures in this project"}
+          emptyText={objectSwap.kind === "background" ? "No backgrounds in your library yet" : objectSwap.kind === "symbol" ? "No other symbols in this project" : "No other pictures in this project"}
+          hideLower={objectSwap.kind === "symbol"} lowerTitle={objectSwap.kind === "background" ? "New background" : "FX library and upload"}
+          onPick={(card) => pickSwapCard(card.key)} onClose={closeObjectSwap} onUndo={undo} onRedo={redo} />}
         {sceneSwap && <SwapPanel own={sceneSwap.browse ? sceneSwap.browse.cards : sceneSwap.own} others={sceneSwap.others} busy={sceneSwap.browse ? sceneSwap.browse.busy : sceneSwap.busy} what="poses of this character"
           partOptions={false} browsing={sceneSwap.browse?.characterId ?? null} onBrowse={browseSceneSwap}
           onPick={(card, { animation }) => { const objectId = sceneSwap.objectId; closeSceneSwap(); swapScenePose(objectId, card.key, !animation); }} onClose={closeSceneSwap}
@@ -10213,6 +10534,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               editingText={editingText}
               onCreateText={createTextAt}
               onExpand={() => openExpandRef.current()}
+              onSetUpScene={(id) => { const item = draftRef.current?.objects.find((object) => object.id === id); if (item?.assetUrl) { setPlaying(false); setSceneSetupFor({ url: item.assetUrl, name: item.name }); } }}
               onDrawnRig={() => startDrawnRigRef.current()}
               penMode={nativePoseOpen ? null : activeTool === "pen" ? penMode : activeTool === "pencil" || activeTool === "brush" ? "pencil" : isShapeTool(activeTool) ? activeTool : activeTool === "direct" && !symbolView && !nativePoseOpen ? "direct" : null}
               penStyle={{ strokeColor: drawStyle.strokeColor || "none", strokeWidth: activeTool === "brush" ? brushWeight : drawStyle.strokeWidth, smooth: pencilSmooth, fillColor: drawStyle.fillColor || undefined, brush: activeTool === "brush", pencil: activeTool === "pencil" ? pencilPrefs : undefined }}
@@ -10308,6 +10630,7 @@ export default function EditorShell({ projectId }: { projectId: string }) {
               onDistributeParts={(mode) => void distributeRef.current(mode)}
               onAutoRig={startRig}
               onSwapCharacter={rigShowing ? undefined : openSceneSwap}
+              onSwapObject={rigShowing || symbolView ? undefined : openObjectSwap}
               onLipSync={rigShowing || symbolView ? undefined : setLipSyncFor}
               colorPickActive={sceneColourTool || Boolean(frPicking) || boxPicking}
               colorPickCursor={frPicking || boxPicking ? "pick" : activeTool === "eyedropper" ? dropperCursor : activeTool === "bucket" ? "bucket" : toneDarkNow ? "darken" : "lighten"}
@@ -10585,10 +10908,39 @@ export default function EditorShell({ projectId }: { projectId: string }) {
             onUploadVoice={uploadVoice}
             onAIBackground={generateBackground}
             onAddMediaItem={(item) => void addMediaLibraryItem(item)}
+            onAutoPlace={() => { setPlaying(false); setAutoPlaceOpen(true); }}
+            onStoryboard={() => { setPlaying(false); setStoryboardOpen(true); }}
+            onSetUpScene={(picture) => { setPlaying(false); setSceneSetupFor({ url: picture.url, name: picture.name }); }}
             onCompact={() => setLibraryCompact(true)}
           />
         )}
       </div>
+      {storyboardOpen && (
+        <StoryboardDialog
+          projectId={projectId} fps={TIMELINE_FPS} stage={{ width: project.width, height: project.height }}
+          characters={characterLibraryCharacters}
+          scenePictures={draft.objects.flatMap((item) => (item.type === "background" && item.assetUrl && item.assetKind === "image" ? [{ url: item.assetUrl, name: item.name }] : []))}
+          built={[...project.scenes.reduce((all, item) => { const id = item.editor_data?.storyboard?.id; return id ? all.set(id, (all.get(id) || 0) + 1) : all; }, new Map<string, number>())].map(([id, scenes]) => ({ id, scenes }))}
+          onSetUpScene={setSceneSetupFor}
+          onSetUpCharacter={setCharacterSetupFor}
+          onBuild={buildStoryboard}
+          onRemove={removeStoryboard}
+          onClose={() => setStoryboardOpen(false)}
+        />
+      )}
+      {autoPlaceOpen && (
+        <AutoPlaceDialog
+          characters={characterLibraryCharacters}
+          scenePictures={draft.objects.flatMap((item) => (item.type === "background" && item.assetUrl && item.assetKind === "image" ? [{ url: item.assetUrl, name: item.name }] : []))}
+          placedBefore={draft.objects.filter((item) => item.autoPlaced).length}
+          onSetUpScene={setSceneSetupFor}
+          onSetUpCharacter={setCharacterSetupFor}
+          onPlace={(request) => void runAutoPlace(request)}
+          onClose={() => setAutoPlaceOpen(false)}
+        />
+      )}
+      {sceneSetupFor && <SceneSetupDialog picture={sceneSetupFor} stage={{ width: project.width, height: project.height }} onClose={() => setSceneSetupFor(null)} onSaved={() => showNotice("Scene setup saved.")} />}
+      {characterSetupFor && <CharacterSetupDialog character={characterSetupFor} onClose={() => setCharacterSetupFor(null)} onSaved={() => showNotice("Character setup saved.")} />}
       {aiAnimateOpen && (
         <AIAnimatePanel
           width={project.width}

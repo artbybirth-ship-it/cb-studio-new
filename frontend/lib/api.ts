@@ -158,6 +158,15 @@ export const api = {
     form.append("file", file);
     return request<{ package: MediaLibraryPackage; items: MediaLibraryItem[]; skipped: string[] }>(`${API}/assets/media-library`, { method: "POST", body: form });
   },
+  /** One picture into the Backgrounds library, with the small PNG its card shows. */
+  uploadOwnBackground: (file: File, thumb: Blob | null) => {
+    const form = new FormData();
+    form.append("type", "backgrounds");
+    form.append("own", "1");
+    form.append("file", file);
+    if (thumb) form.append("thumb", thumb, "thumb.png");
+    return request<{ items: MediaLibraryItem[] }>(`${API}/assets/media-library`, { method: "POST", body: form });
+  },
   deleteMediaLibraryPackage: (type: MediaLibraryType, packageId: string) =>
     request<void>(`${API}/assets/media-library?type=${encodeURIComponent(type)}&packageId=${encodeURIComponent(packageId)}`, { method: "DELETE" }),
   /** Save: the .cb file for a project file, with every character package and media file it uses packed in. */

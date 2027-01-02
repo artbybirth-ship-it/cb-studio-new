@@ -186,6 +186,51 @@ def install_media_library_zip(library_type: str, uploaded) -> tuple[str, str, li
         raise
 
 
+# Category of the pictures a user uploaded one by one. Keep in sync with frontend/lib/mediaLibrary.ts.
+OWN_BACKGROUNDS = "My backgrounds"
+MAX_PICTURE_BYTES = 200 * 1024 * 1024
+MAX_THUMB_BYTES = 2 * 1024 * 1024
+
+
+def add_own_background(uploaded, thumb=None) -> tuple[str, str, list[dict[str, Any]]]:
+    """One picture uploaded from the Backgrounds tab, as a package of its own; ``thumb`` is the small PNG its card shows."""
+    ext = Path(uploaded.name).suffix.lower()
+    if ext not in DISPLAY_EXTENSIONS["backgrounds"]:
+        raise ValueError("Use PNG, JPG, WebP, GIF or SVG pictures")
+    if not uploaded.size or uploaded.size > MAX_PICTURE_BYTES:
+        raise ValueError("Picture is empty or over 200 MB")
+
+    package_id = uuid.uuid4().hex
+    root_rel = Path("media_libraries") / "backgrounds" / package_id
+    root = Path(settings.MEDIA_ROOT) / root_rel
+    root.mkdir(parents=True, exist_ok=False)
+    picture = root / f"picture{ext}"
+    with picture.open("wb") as out:
+        for chunk in uploaded.chunks():
+            out.write(chunk)
+    small = None
+    if thumb and thumb.size < MAX_THUMB_BYTES:
+        data = thumb.read()
+        if data.startswith(b"\x89PNG"):
+            small = root / "thumb.png"
+            small.write_bytes(data)
+    name = _clean_label(Path(uploaded.name).stem)[:160]
+    url = _media_url(root_rel / picture.name)
+    return package_id, name, [{
+        "id": f"{package_id}:{picture.name}",
+        "packageId": package_id,
+        "type": "backgrounds",
+        "name": name,
+        "category": OWN_BACKGROUNDS,
+        "url": url,
+        "previewUrl": _media_url(root_rel / small.name) if small else url,
+        "format": ext.lstrip("."),
+        "mimeType": _mime_for(picture),
+        "size": uploaded.size,
+        "own": True,
+    }]
+
+
 def delete_media_library_files(library_type: str, package_id: str) -> None:
     try:
         safe_id = uuid.UUID(package_id).hex

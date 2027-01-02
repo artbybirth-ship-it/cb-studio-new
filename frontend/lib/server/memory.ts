@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { localDataRoot, localMediaRoot } from "@/lib/server/localStore";
+import { cleanBackground, cleanCharacter, emptySmart, MAX_SETUPS, type SmartMemory } from "@/lib/smart/setup";
 
 /**
  * What CB Studio remembers for everyone, apart from any project or character (lib/memory has the types): the words added to the spelling
@@ -16,7 +17,9 @@ export type Mouths = Record<string, Record<string, Record<string, number>>>;
 export type OwnSound = { id: string; name: string; letters: string };
 export type Memory = { words: string[]; names: NameRecord[]; mouths: Mouths; mouthSounds: Record<string, OwnSound[]>;
   /** The same by the drawings themselves (lib/lipsync/look drawingsKey): copies of a mouth, and the character uploaded again, have it too. */
-  mouthSets: Mouths[string] };
+  mouthSets: Mouths[string];
+  /** Scene setup and Auto place: each background's and each character's setup (lib/smart/setup). */
+  smart: SmartMemory };
 export const MAX_MOUTHS = 500;
 export const MAX_SETS = 3000;
 /** A character's matched mouths, kept in its own folder so they go where it goes (a project file, another computer). */
@@ -94,9 +97,10 @@ async function read(): Promise<Memory> {
       mouths: parsed.mouths && typeof parsed.mouths === "object" ? parsed.mouths : {},
       mouthSounds: parsed.mouthSounds && typeof parsed.mouthSounds === "object" ? parsed.mouthSounds : {},
       mouthSets: parsed.mouthSets && typeof parsed.mouthSets === "object" ? parsed.mouthSets : {},
+      smart: readSmart(parsed.smart),
     };
   } catch (error: unknown) {
-    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return { words: [], names: [], mouths: {}, mouthSounds: {}, mouthSets: {} };
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return { words: [], names: [], mouths: {}, mouthSounds: {}, mouthSets: {}, smart: emptySmart() };
     throw error;
   }
 }
@@ -106,15 +110,45 @@ export async function readMemory(): Promise<Memory> {
   return read();
 }
 
+/** Saved setups as they are read: whatever does not hold up is left out. */
+function readSmart(value: unknown): SmartMemory {
+  const kept = emptySmart(), one = (value && typeof value === "object" ? value : {}) as Partial<Record<keyof SmartMemory, unknown>>;
+  for (const [key, raw] of Object.entries(one.backgrounds || {})) { const setup = cleanBackground(raw); if (setup) kept.backgrounds[key] = setup; }
+  for (const [key, raw] of Object.entries(one.characters || {})) { const setup = cleanCharacter(raw); if (setup) kept.characters[key] = setup; }
+  return kept;
+}
+
+/** { background: { key, setup } } and / or { character: { key, setup } } as it may be kept, or null. */
+function cleanSmart(value: unknown): { background?: [string, NonNullable<ReturnType<typeof cleanBackground>>]; character?: [string, NonNullable<ReturnType<typeof cleanCharacter>>] } | null {
+  if (!value || typeof value !== "object") return null;
+  const one = value as { background?: { key?: unknown; setup?: unknown }; character?: { key?: unknown; setup?: unknown } };
+  const made: NonNullable<ReturnType<typeof cleanSmart>> = {};
+  if (one.background !== undefined) {
+    const key = str(one.background?.key, 600), setup = cleanBackground(one.background?.setup);
+    if (!key || !setup) return null;
+    made.background = [key, setup];
+  }
+  if (one.character !== undefined) {
+    const key = str(one.character?.key, 200), setup = cleanCharacter(one.character?.setup);
+    if (!key || !setup) return null;
+    made.character = [key, setup];
+  }
+  return made.background || made.character ? made : null;
+}
+const withSetup = <T>(all: Record<string, T>, [key, setup]: [string, T]): Record<string, T> =>
+  Object.fromEntries([...Object.entries(all).filter(([other]) => other !== key), [key, setup] as const].slice(-MAX_SETUPS));
+
 /** Adds words and / or name records (a record replaces the one with its key; the oldest go past the limits). */
-export async function addToMemory(data: { word?: unknown; names?: unknown; mouth?: unknown }): Promise<Memory | { error: string }> {
+export async function addToMemory(data: { word?: unknown; names?: unknown; mouth?: unknown; smart?: unknown }): Promise<Memory | { error: string }> {
   const word = data.word === undefined ? null : str(data.word, 40);
   if (word !== null && !WORD.test(word)) return { error: "Not a word" };
   const records = data.names === undefined ? [] : Array.isArray(data.names) ? data.names.slice(0, 500).map(cleanRecord) : [null];
   if (records.some((r) => !r)) return { error: "Bad name record" };
   const mouth = data.mouth === undefined ? undefined : cleanMouth(data.mouth);
   if (mouth === null) return { error: "Bad mouth chart" };
-  if (word === null && !records.length && !mouth) return { error: "Nothing to remember" };
+  const smart = data.smart === undefined ? undefined : cleanSmart(data.smart);
+  if (smart === null) return { error: "Bad scene setup" };
+  if (word === null && !records.length && !mouth && !smart) return { error: "Nothing to remember" };
   const run = queue.then(async () => {
     const memory = await read();
     if (word && !memory.words.some((w) => w.toLowerCase() === word.toLowerCase())) memory.words = [...memory.words, word].slice(-MAX_WORDS);
@@ -130,6 +164,8 @@ export async function addToMemory(data: { word?: unknown; names?: unknown; mouth
       const sets = Object.entries(memory.mouthSets).filter(([key]) => !mouth.sets[key]);
       memory.mouthSets = Object.fromEntries([...sets, ...Object.entries(mouth.sets)].slice(-MAX_SETS));
     }
+    if (smart?.background) memory.smart.backgrounds = withSetup(memory.smart.backgrounds, smart.background);
+    if (smart?.character) memory.smart.characters = withSetup(memory.smart.characters, smart.character);
     await fs.mkdir(localDataRoot(), { recursive: true });
     const temp = `${file()}.${process.pid}.${Date.now()}.tmp`;
     await fs.writeFile(temp, JSON.stringify(memory), "utf8");

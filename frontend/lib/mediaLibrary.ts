@@ -18,6 +18,8 @@ export type MediaLibraryItem = {
   format: string;
   mimeType: string;
   size: number;
+  /** Uploaded here by a user (Backgrounds tab → Upload), one picture at a time; may be deleted without the admin. */
+  own?: boolean;
 };
 
 export type MediaLibraryPackage = {
@@ -31,6 +33,9 @@ export type MediaLibraryPackage = {
 };
 
 export type MediaLibraryResponse = { packages: MediaLibraryPackage[]; items: MediaLibraryItem[] };
+
+/** Category of the pictures a user uploaded one by one. Keep in sync with backend/projects/media_library.py. */
+export const OWN_BACKGROUNDS = "My backgrounds";
 
 export const MEDIA_LIBRARY_TYPES: MediaLibraryType[] = ["backgrounds", "fx", "sfx"];
 
@@ -54,7 +59,7 @@ export const MEDIA_LIBRARY_COPY: Record<MediaLibraryType, { label: string; singu
   backgrounds: {
     label: "Backgrounds",
     singular: "background",
-    empty: "No background library installed. Admin must upload a Backgrounds ZIP first.",
+    empty: "No backgrounds yet. Click Upload to add your own.",
     example: ["Village/day.jpg", "Village/night.png", "City/street.ai  +  City/street.png  (preview)"],
   },
   fx: {

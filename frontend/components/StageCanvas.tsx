@@ -1,5 +1,6 @@
 "use client";
 
+import { canSwap } from "@/lib/swapObject";
 import PartMenu from "./PartMenu";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -96,6 +97,8 @@ type Props = {
   editingText?: { id: string; clientX?: number; clientY?: number; nonce: number } | null;
   /** Right-click on a drawing or text: Expand… (Illustrator's Object › Expand) for the selection. */
   onExpand?: () => void;
+  /** Right-click on a background: its floor and standing spots (Auto place). */
+  onSetUpScene?: (objectId: string) => void;
   /** Right-click › Auto rig on drawings: a character drawn in CB Studio (DrawnRig). */
   onDrawnRig?: () => void;
   /** Text tool: a press on the stage (not on a text layer) starts new text there (stage px). */
@@ -186,6 +189,8 @@ type Props = {
   onAutoRig?: (id: string) => void;
   /** Swap (Swap.svg): the round button beside a picked character's box opens the Swap panel for it (another pose, another character). */
   onSwapCharacter?: (id: string) => void;
+  /** The same button, and "Swap…" on right-click, for a background, picture, prop, drawing or symbol. */
+  onSwapObject?: (id: string) => void;
   /** The blue "L" under it: the Lip Sync window for the picked character. */
   onLipSync?: (id: string) => void;
   /** Inside the selected character with no part selected (Illustrator's isolation mode). */
@@ -429,7 +434,7 @@ export type EngineTools = {
   drawSymbol: (canvas: HTMLCanvasElement, id: string, frame?: number) => boolean;
 };
 
-export default function StageCanvas({ multiRange = null, data, width, height, selectedObjectId, selectedObjectIds, onSelectionChange, onMoveMany, onDuplicateMoved, onCopyDrawings, toolMode = "transform", penMode = null, penStyle = { strokeColor: "#000000", strokeWidth: 1 }, penShape, onPenMode, onPenCreate, onPenEdit, onRectCorners, directSelect = false, editingText = null, onCreateText, onExpand, onDrawnRig, onEditText, onTextInput, onTextEditEnd, textSizeRef, transparencyGrid = false, clipToStage = false, isPlaying, playhead, onSelect, onMove, onTransform, onTransformMany, enteredObjectGroup = null, onEnterObjectGroup, onObjectGroupStepOut, onEnterSceneSymbol, insideSceneSymbol, onSceneSymbolStepOut, onConvertToSymbol, engineToolsRef, onSetGroupPivot, activeCharacterPart = null, onMoveCharacterPart, onTransformCharacterPart: onTransformCharacterPartProp, onSetCharacterPartPivot, onActiveCharacterPart, onCharacterPartDoubleClick, characterPartEntered = false, frameAccessRef, engineFitRef, colourFrameAccessRef, partsAccessRef, rotateTool = false, transformPointTool = null, scaleLinked = true, onTransformPointDialog, onCutPath, onCutMiss, onErase = null, transformAccessRef, viewCenterRef, layerGeometryRef, blockDoubleClick = false, symbolView = null, onSymbolDoubleClick, onSymbolDragStart, onSymbolBoxSelect, canEnterSymbol, onSymbolHandleStart, onSymbolDeselect, onSymbolContext, onSymbolPivotReset, symbolBox, onEnterSymbol, characterIsolated = false, onDistributeParts, onAutoRig, onSwapCharacter, onLipSync, onTogglePartSelection, onPartsInBox, onIsolationEmptyClick, onIsolationStepOut, onTransformCharacterParts, selectionBox: boxTool = true, colorPickActive = false, colorPickCursor = "pick", onColorPick, onCharacterPartsReady, renderMode = false, renderSeekRevision = 0, zoom = 1, onZoomChange, onFitScaleChange, viewResetRevision = 0, viewStorageKey, viewApiRef, onionSkin = null, posePainter = null, engineRedrawRef, playClock, engineCoversRef, sceneSeconds }: Props) {
+export default function StageCanvas({ multiRange = null, data, width, height, selectedObjectId, selectedObjectIds, onSelectionChange, onMoveMany, onDuplicateMoved, onCopyDrawings, toolMode = "transform", penMode = null, penStyle = { strokeColor: "#000000", strokeWidth: 1 }, penShape, onPenMode, onPenCreate, onPenEdit, onRectCorners, directSelect = false, editingText = null, onCreateText, onExpand, onSetUpScene, onDrawnRig, onEditText, onTextInput, onTextEditEnd, textSizeRef, transparencyGrid = false, clipToStage = false, isPlaying, playhead, onSelect, onMove, onTransform, onTransformMany, enteredObjectGroup = null, onEnterObjectGroup, onObjectGroupStepOut, onEnterSceneSymbol, insideSceneSymbol, onSceneSymbolStepOut, onConvertToSymbol, engineToolsRef, onSetGroupPivot, activeCharacterPart = null, onMoveCharacterPart, onTransformCharacterPart: onTransformCharacterPartProp, onSetCharacterPartPivot, onActiveCharacterPart, onCharacterPartDoubleClick, characterPartEntered = false, frameAccessRef, engineFitRef, colourFrameAccessRef, partsAccessRef, rotateTool = false, transformPointTool = null, scaleLinked = true, onTransformPointDialog, onCutPath, onCutMiss, onErase = null, transformAccessRef, viewCenterRef, layerGeometryRef, blockDoubleClick = false, symbolView = null, onSymbolDoubleClick, onSymbolDragStart, onSymbolBoxSelect, canEnterSymbol, onSymbolHandleStart, onSymbolDeselect, onSymbolContext, onSymbolPivotReset, symbolBox, onEnterSymbol, characterIsolated = false, onDistributeParts, onAutoRig, onSwapCharacter, onSwapObject, onLipSync, onTogglePartSelection, onPartsInBox, onIsolationEmptyClick, onIsolationStepOut, onTransformCharacterParts, selectionBox: boxTool = true, colorPickActive = false, colorPickCursor = "pick", onColorPick, onCharacterPartsReady, renderMode = false, renderSeekRevision = 0, zoom = 1, onZoomChange, onFitScaleChange, viewResetRevision = 0, viewStorageKey, viewApiRef, onionSkin = null, posePainter = null, engineRedrawRef, playClock, engineCoversRef, sceneSeconds }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const frameRefs = useRef<Map<string, HTMLIFrameElement>>(new Map());
   // Characters drawn natively (those with edits from the native editor): the canvas that stands in for the player's, and whether it is showing yet.
@@ -2721,14 +2726,14 @@ export default function StageCanvas({ multiRange = null, data, width, height, se
   // Right-click a character (or its selected parts) › Edit Symbol, Distribute to Layers (Animate).
   const [symbolMenu, setSymbolMenu] = useState<{ x: number; y: number; objectId: string } | null>(null);
   // Right-click on a drawing or text: its menu (Expand…). The object is selected first unless it is already in the selection.
-  const [shapeMenu, setShapeMenu] = useState<{ x: number; y: number; symbol?: string } | null>(null);
+  const [shapeMenu, setShapeMenu] = useState<{ x: number; y: number; symbol?: string; background?: string; swap?: string } | null>(null);
   const openShapeMenu = (event: ReactMouseEvent<HTMLElement>, object: EditorObject) => {
     if (!onExpand || renderMode) return;
     if (redirectToPainted(event, "contextmenu")) return;
     event.preventDefault();
     event.stopPropagation();
     if (!selectedIds.includes(object.id)) onSelect(object.id);
-    setShapeMenu({ x: event.clientX, y: event.clientY, ...(isSymbolObject(object) ? { symbol: object.id } : {}) });
+    setShapeMenu({ x: event.clientX, y: event.clientY, ...(isSymbolObject(object) ? { symbol: object.id } : {}), ...(object.type === "background" ? { background: object.id } : {}), ...(canSwap(object) ? { swap: object.id } : {}) });
   };
   useEffect(() => {
     if (!shapeMenu) return;
@@ -4499,7 +4504,8 @@ export default function StageCanvas({ multiRange = null, data, width, height, se
     const swapButton = object.type === "character" && selectedIds.length === 1 && !object.locked ? <>
       {onSwapCharacter && <SwapIcon className={`cb-swap-on-box${turned}`} onClick={() => onSwapCharacter(object.id)} />}
       {onLipSync && face && <SwapIcon letter="L" className={`cb-swap-on-box cb-lip-on-box${turned}`} style={{ left: `${face.left}%`, top: `${face.top}%` }} title="Lip Sync: match the mouth drawings to sounds and place them on the timeline" onClick={() => onLipSync(object.id)} />}
-    </> : null;
+    </> : onSwapObject && selectedIds.length === 1 && canSwap(object)
+      ? <SwapIcon className={`cb-swap-on-box${turned}${object.type === "background" ? " cb-swap-inside" : ""}`} title="Swap: put another one in its place" onClick={() => onSwapObject(object.id)} /> : null;
     if (!pivotOnly && ((toolMode !== "transform" && toolMode !== "scale") || selectedIds.length > 1)) {
       // Selection tool (V) / multi-selection: Animate's thin blue box hugging the artwork.
       return (
@@ -5289,6 +5295,9 @@ export default function StageCanvas({ multiRange = null, data, width, height, se
       )}
       {shapeMenu && (
         <div className="cb-frame-menu cb-symbol-menu cb-shape-menu" role="menu" style={{ left: shapeMenu.x, top: shapeMenu.y }} onPointerDown={(event) => event.stopPropagation()}>
+          {shapeMenu.swap && onSwapObject && <button type="button" role="menuitem" onClick={() => { const id = shapeMenu.swap!; setShapeMenu(null); onSwapObject(id); }}>Swap…</button>}
+          {shapeMenu.background && onSetUpScene && <button type="button" role="menuitem" onClick={() => { const id = shapeMenu.background!; setShapeMenu(null); onSetUpScene(id); }}
+            title="Mark this background's floor and standing spots, for Auto place">Set up scene…</button>}
           {shapeMenu.symbol && onEnterSceneSymbol && <button type="button" role="menuitem" onClick={() => { const id = shapeMenu.symbol!; setShapeMenu(null); onEnterSceneSymbol(id); }}>Edit Symbol<kbd>double-click</kbd></button>}
           {onConvertToSymbol && <><button type="button" role="menuitem" onClick={() => { setShapeMenu(null); onConvertToSymbol(); }}
             title="What is selected becomes one symbol: one row to move, zoom and tween; double-click it to work inside">Convert to Symbol<kbd>F8</kbd></button>

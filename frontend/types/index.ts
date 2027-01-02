@@ -263,6 +263,8 @@ export type EditorObject = {
   /** Outline thickness factor on top of the character's size (Transform panel with "Scale Strokes
    *  & Effects" off keeps the outlines as thick as before scaling). Default 1. */
   strokeScale?: number;
+  /** Put there by Auto place, which may replace it when run again. */
+  autoPlaced?: true;
   flipX?: boolean;
   text?: string;
   fillColor?: string;
@@ -445,6 +447,8 @@ export type EditorData = {
   /** Legacy pre-layer background support. New backgrounds are stored in objects as type=background. */
   backgroundImage?: string | null;
   objects: EditorObject[];
+  /** Made by Storyboard (lib/smart/script): which storyboard, and its lines in order (`from` / `to`: seconds; `object`: the pose that says it). */
+  storyboard?: { id: string; lines: { who: string; character: string; text: string; object: string; from: number; to: number }[] };
 };
 
 export type Scene = {

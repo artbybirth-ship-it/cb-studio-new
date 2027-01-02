@@ -318,7 +318,7 @@ class MemoryTests(APITestCase):
         override.enable()
         self.addCleanup(override.disable)
 
-    EMPTY = {"words": [], "names": [], "mouths": {}, "mouthSounds": {}, "mouthSets": {}}
+    EMPTY = {"words": [], "names": [], "mouths": {}, "mouthSounds": {}, "mouthSets": {}, "smart": {"backgrounds": {}, "characters": {}}}
 
     def record(self, key="c1|Symbol 4|Layer_1|0|0", name="Left Hand"):
         return {"key": key, "name": name, "shape": "AAAA//8=", "ratio": 0.5, "at": [0.3, -0.1], "size": 0.2, "kind": "body", "character": "Sardar", "time": 1}
@@ -356,6 +356,36 @@ class MemoryTests(APITestCase):
         for body in ({"word": "two words"}, {"word": "07BH"}, {"names": [{"key": "x"}]}, {"names": "x"}, {}):
             self.assertEqual(self.client.post("/api/assets/memory", body, format="json").status_code, 400, body)
         self.assertEqual(self.client.get("/api/assets/memory").json(), self.EMPTY)
+
+    def test_scene_setups_are_kept(self):
+        guide = {"x": 0.5, "y": 0.8, "h": 0.4}
+        street = {"name": "Street", "back": guide, "front": {**guide, "h": 0.9}, "spots": [{"id": "s1", "name": "Door", "x": 0.2, "y": 0.9}]}
+        titu = {"name": "Titu", "height": 100, "flip": True, "poses": {"p1": {"faces": "left", "kind": "walking", "size": 100}}}
+        post = lambda **smart: self.client.post("/api/assets/memory", {"smart": smart}, format="json")
+        self.assertEqual(post(background={"key": "/media/a.svg", "setup": street}).status_code, 200)
+        self.assertEqual(post(character={"key": "c1", "setup": titu}).status_code, 200)
+        kept = {"backgrounds": {"/media/a.svg": street}, "characters": {"c1": titu}}
+        self.assertEqual(self.client.get("/api/assets/memory").json()["smart"], kept)
+        for bad in ({"background": {"key": "x", "setup": {**street, "spots": "x"}}}, {"character": {"key": "x", "setup": {**titu, "height": "tall"}}}, {}):
+            self.assertEqual(post(**bad).status_code, 400, bad)
+        self.client.post("/api/assets/memory", {"word": "Bahubali"}, format="json")
+        self.assertEqual(self.client.get("/api/assets/memory").json()["smart"], kept, "a new word leaves the setups as they are")
+
+    def test_own_background_goes_to_the_library(self):
+        from pathlib import Path
+        svg = lambda name="My street.svg": SimpleUploadedFile(name, b"<svg xmlns='http://www.w3.org/2000/svg'/>", content_type="image/svg+xml")
+        send = lambda **data: self.client.post("/api/assets/media-library", {"type": "backgrounds", **data}, format="multipart")
+        self.assertEqual(send(file=svg()).status_code, 401, "a whole library still needs the admin")
+        self.assertEqual(send(own="1", file=svg("x.txt")).status_code, 400)
+        made = send(own="1", file=svg(), thumb=SimpleUploadedFile("t.png", b"\x89PNG small", content_type="image/png"))
+        self.assertEqual(made.status_code, 201, made.content)
+        items = self.client.get("/api/assets/media-library?type=backgrounds").json()["items"]
+        self.assertEqual([(one["name"], one["category"], one["own"]) for one in items], [("My street", "My backgrounds", True)])
+        picture = Path(self.dir.name) / items[0]["url"].removeprefix("/media/")
+        self.assertTrue(picture.is_file() and (picture.parent / "thumb.png").is_file())
+        self.assertEqual(self.client.delete(f"/api/assets/media-library?type=backgrounds&packageId={items[0]['packageId']}").status_code, 204)
+        self.assertEqual(self.client.get("/api/assets/media-library?type=backgrounds").json()["items"], [])
+        self.assertTrue(picture.is_file(), "scenes that use it keep their picture")
 
 
 class ProjectFileBundleTests(APITestCase):

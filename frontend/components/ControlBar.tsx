@@ -46,7 +46,7 @@ const WEIGHTS = [0.25, 0.5, 1, 2, 3, 5, 8, 10, 20], SIZES = [8, 12, 18, 24, 36, 
 const tidy = (value: number, decimals: number) => Math.round(value * 10 ** decimals) / 10 ** decimals;
 
 /** A number: type it (Return), drag across it, or the arrow keys (Shift: 10). Escape puts back what was there. */
-function Num({ label, word, value, unit = "", min, max, decimals = 1, step, disabled, title, onChange }: {
+export function Num({ label, word, value, unit = "", min, max, decimals = 1, step, disabled, title, onChange }: {
   label: string; /** The letter or sign in front. */ word?: ReactNode; value: number | null; unit?: string; min?: number; max?: number; decimals?: number; step?: number; disabled?: boolean; title?: string; onChange: (value: number) => void;
 }) {
   const [text, setText] = useState<string | null>(null);

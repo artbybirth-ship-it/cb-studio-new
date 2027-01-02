@@ -22,11 +22,14 @@ type Props = {
   selectedReferenceCharacterId?: string;
   onAddProp: (name?: string) => void;
   onAddText: () => void;
-  onUploadBackground: (file: File) => void | Promise<void>;
+  onUploadBackground: (files: File[]) => void | Promise<void>;
   onUploadVoice: (file: File) => void | Promise<void>;
   onAIBackground: (prompt: string) => void | Promise<void>;
   /** Adds an installed Backgrounds / FX / SFX library item to the scene. */
   onAddMediaItem: (item: MediaLibraryItem) => void;
+  onAutoPlace: () => void;
+  onStoryboard: () => void;
+  onSetUpScene: (picture: { url: string; name: string }) => void;
   /** Shrinks the panel to the compact strip (the » button in the tab bar). */
   onCompact?: () => void;
   /** Opens the Character Pose editor for a pose of one of My characters (hover pencil / right-click on a card). */
@@ -213,7 +216,7 @@ const SEARCH_PLACEHOLDERS: Record<LibraryTab, string> = {
   sfx: "Search your SFX",
 };
 
-export default function AssetPanel({ onAddReferenceCharacter, selectedReferenceCharacterId, onAddProp, onAddText, onUploadBackground, onUploadVoice, onAIBackground, onAddMediaItem, onCompact, onEditPose, rigging }: Props) {
+export default function AssetPanel({ onAddReferenceCharacter, selectedReferenceCharacterId, onAddProp, onAddText, onUploadBackground, onUploadVoice, onAIBackground, onAddMediaItem, onAutoPlace, onStoryboard, onSetUpScene, onCompact, onEditPose, rigging }: Props) {
   const [activeTab, setActiveTab] = useState<LibraryTab | null>(() => readRememberedView().activeTab);
   const [prompt, setPrompt] = useState("");
   const [working, setWorking] = useState(false);
@@ -492,8 +495,9 @@ export default function AssetPanel({ onAddReferenceCharacter, selectedReferenceC
         showMyCharacters();
         void importCustomZips(files);
       }}>
-      <input ref={imageInput} type="file" accept="image/*" hidden onChange={(event) => {
-        const file = event.target.files?.[0]; if (file) void onUploadBackground(file); event.currentTarget.value = "";
+      <input ref={imageInput} type="file" accept="image/*" multiple hidden onChange={(event) => {
+        // Show the Backgrounds tab, where the uploads appear.
+        const files = Array.from(event.target.files || []); if (files.length) { setActiveTab("background"); void onUploadBackground(files); } event.currentTarget.value = "";
       }} />
       <input ref={audioInput} type="file" accept="audio/*,.m4a" hidden onChange={(event) => {
         const file = event.target.files?.[0]; if (file) void onUploadVoice(file); event.currentTarget.value = "";
@@ -629,7 +633,9 @@ export default function AssetPanel({ onAddReferenceCharacter, selectedReferenceC
             </section>}
         </div>}
 
-        {activeTab === "background" && <MediaLibraryBrowser type="backgrounds" search={search} onAdd={onAddMediaItem} tools={<>
+        {activeTab === "background" && <MediaLibraryBrowser type="backgrounds" search={search} onAdd={onAddMediaItem} onSetUp={onSetUpScene} tools={<>
+          <button type="button" onClick={onAutoPlace} title="Put characters on a background, at their size, facing each other"><b>✦</b>Auto place</button>
+          <button type="button" onClick={onStoryboard} title="Paste a script: its scenes are built with your backgrounds, characters and poses"><b>✦</b>Storyboard</button>
           <button type="button" onClick={() => imageInput.current?.click()}><b>＋</b>Upload</button>
           <button type="button" onClick={() => { setAiMode("image"); document.getElementById("cb-ai-prompt")?.focus(); }}><b>AI</b>AI Background</button>
           <button type="button" onClick={() => onAddProp("Static Prop")}><b>◇</b>Simple Prop</button>

@@ -181,7 +181,7 @@ function SwapAsk({ onOk, onCancel, partOptions }: { onOk: (choices: SwapChoices)
   );
 }
 
-export default function SwapPanel({ own, others, busy, what, onPick, onClose, onUndo, onRedo, browsing = null, onBrowse, partOptions = true }: {
+export default function SwapPanel({ own, others, busy, what, onPick, onClose, onUndo, onRedo, browsing = null, onBrowse, partOptions = true, ask = true, lowerTitle = "From other Characters", lowerEmpty = "Nothing here", hideLower = false, emptyText, wide = false }: {
   /** The upper section: the character's own choices, or, while `browsing`, the browsed character's. */
   own: SwapPanelCard[]; others: SwapPanelCard[];
   /** Still looking (files loading): said in the empty sections. */
@@ -195,6 +195,14 @@ export default function SwapPanel({ own, others, busy, what, onPick, onClose, on
   onPick: (card: SwapPanelCard, choices: SwapChoices) => void;
   /** The question also offers Auto synchronize and Match color (a part inside a pose; not a whole character on the scene). "colours": Match color only (another character's whole arm). */
   partOptions?: boolean | "colours";
+  /** False: a picked card is swapped at once, with no question (a picture has no animation to keep or not). */
+  ask?: boolean;
+  /** The lower section's title and what it says when empty; `hideLower`: there is none. */
+  lowerTitle?: string; lowerEmpty?: string; hideLower?: boolean;
+  /** Backgrounds: the cards lie flat, three to a row. */
+  wide?: boolean;
+  /** What the upper section says when empty. */
+  emptyText?: string;
   onClose: () => void;
   /** ⌘Z / ⌘⇧Z (⌘Y) typed while the search box has the caret: the editor's Undo / Redo (a swap is undone with the panel still open). */
   onUndo?: () => void;
@@ -212,13 +220,13 @@ export default function SwapPanel({ own, others, busy, what, onPick, onClose, on
     const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return (card: SwapPanelCard) => words.every((word) => `${card.label} ${card.title || ""}`.toLowerCase().includes(word));
   }, [search]);
-  const pick = (card: SwapPanelCard) => setAsking(card);
+  const pick = (card: SwapPanelCard) => { if (ask) setAsking(card); else onPick(card, { animation: true, sync: false, colours: false }); };
   const panel = useRef<HTMLDivElement>(null);
   // A press outside the panel (the stage, the timeline…) leaves it open: it closes with the back arrow or Esc, as the design has no other way.
   useEffect(() => { panel.current?.querySelector<HTMLInputElement>(".cb-swap-search input")?.focus({ preventScroll: true }); }, []);
   if (typeof document === "undefined") return null;
   return createPortal(
-    <div ref={panel} className="cb-swap-panel" role="dialog" aria-label="Swap" data-drag-box onPointerDown={(event) => event.stopPropagation()}
+    <div ref={panel} className={`cb-swap-panel${wide ? " wide" : ""}`} role="dialog" aria-label="Swap" data-drag-box onPointerDown={(event) => event.stopPropagation()}
       // Keys typed here stay here (letters go to the search), except Undo / Redo, which go on to the editor.
       onKeyDown={(event) => { if (!isUndoKey(event)) event.stopPropagation(); }}>
       <div className="cb-swap-top" data-drag-handle>
@@ -236,12 +244,14 @@ export default function SwapPanel({ own, others, busy, what, onPick, onClose, on
         </label>
       </div>
       <div ref={upper} className="cb-swap-section cb-swap-own" data-browsing={browsing || undefined}>
-        <Cards cards={own.filter(match)} onPick={pick} empty={busy ? "Looking…" : search ? "Nothing matches the search" : browsing ? `No matching part in the poses of ${browsedName}` : `No other ${what}`} />
+        <Cards cards={own.filter(match)} onPick={pick} empty={busy ? "Looking…" : search ? "Nothing matches the search" : emptyText ? emptyText : browsing ? `No matching part in the poses of ${browsedName}` : `No other ${what}`} />
       </div>
-      <div className="cb-swap-divider" data-drag-handle><span>From other Characters</span><i /></div>
+      {!hideLower && <>
+      <div className="cb-swap-divider" data-drag-handle><span>{lowerTitle}</span><i /></div>
       <div className="cb-swap-section cb-swap-others">
-        <Cards cards={others.filter(match)} browse={Boolean(onBrowse)} shown={browsing} onPick={(card) => { if (!onBrowse) pick(card); else if (card.characterId && card.characterId !== browsing) onBrowse(card.characterId); }} empty={busy ? "Looking in the other characters…" : search ? "Nothing matches the search" : "No other characters in My characters"} />
+        <Cards cards={others.filter(match)} browse={Boolean(onBrowse)} shown={browsing} onPick={(card) => { if (!onBrowse) pick(card); else if (card.characterId && card.characterId !== browsing) onBrowse(card.characterId); }} empty={busy ? "Looking in the other characters…" : search ? "Nothing matches the search" : lowerEmpty} />
       </div>
+      </>}
       {asking && <SwapAsk partOptions={partOptions} onCancel={() => setAsking(null)} onOk={(choices) => { const card = asking; setAsking(null); onPick(card, choices); }} />}
     </div>,
     document.body,

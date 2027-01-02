@@ -4,6 +4,7 @@ import { loadSound } from "@/lib/audio/player";
 import { soundIn, type SceneSound } from "@/lib/audio/sound";
 import { isPhoneApp, phoneRequest } from "@/lib/mobile/bridge";
 import type { OwnSound } from "./mouth";
+import { cutsOf, matchLines, type Cut, type VoiceLine } from "@/lib/smart/voices";
 import { align, findLine, fits, FITS, heardUnits, mouthFramesOf, readWords, scriptUnits, stretches, turnsOf, type Heard, type ScriptLine } from "./speech";
 import { cutVoice, pitchLine, pitchOf, sizesOf, type VoiceTrack } from "./voice";
 
@@ -144,6 +145,25 @@ export async function conversationIn({ sound, listened, lines, fps }: { sound: S
     // (Each voice's own usual pitch and loudness.)
     return { ...onTimeline({ frames, sizes: sizesOf(frames, loudness, own), pitch: pitchLine(hz.map((one, t) => (within(t, 50) ? one : 0))) }, sound, fps), byScript: true };
   };
+}
+/** A whole recording from its file, before it is on a timeline. */
+export const listenToFile = (url: string, fps: number, onStep: (step: AutoStep) => void) => listenTo({ sound: { id: url, type: "audio", name: "", x: 0, y: 0, scale: 1, assetUrl: url }, fps, duration: Infinity, onStep });
+/** What was heard between two frames of a recording. */
+export function partOf({ heard, loudness, hz }: Listened, from: number, to: number, fps: number): Listened {
+  let a = 0, b = heard.count;
+  while (a < b && heard.times[a] < from / fps) a += 1;
+  while (b > a && heard.times[b - 1] >= to / fps) b -= 1;
+  const part = hz.slice(Math.round((from / fps) * 50), Math.round((to / fps) * 50));
+  return { heard: { logp: heard.logp.subarray(a * heard.size, b * heard.size), size: heard.size, count: b - a, times: heard.times.slice(a, b).map((at) => at - from / fps) }, loudness: loudness.slice(from, to), hz: part, pitch: pitchLine(part) };
+}
+/** Where the lines of a script are in the recordings (Storyboard): for each line its recording and its cut; null: not heard. */
+export async function voicesIn(recordings: Listened[], lines: VoiceLine[], fps: number): Promise<Array<(Cut & { file: number }) | null>> {
+  const { words, vocab } = await readLists(), out: Array<(Cut & { file: number }) | null> = lines.map(() => null), taken = new Set<number>();
+  recordings.forEach(({ heard, loudness }, file) => {
+    const found = matchLines(heard, lines, words, vocab, taken);
+    if (found) cutsOf(found.turns, loudness, fps).forEach((cut, i) => { if (cut) { out[found.from + i] = { ...cut, file }; taken.add(found.from + i); } });
+  });
+  return out;
 }
 /** The line(s) of a whole script spoken in a sound. */
 export async function lineFor(listened: Listened, lines: ScriptLine[], after = 0) {

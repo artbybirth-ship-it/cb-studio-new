@@ -7,10 +7,12 @@ import {
   MEDIA_MIME_TYPES,
   MEDIA_PREVIEW_EXTENSIONS,
   MEDIA_VECTOR_EXTENSIONS,
+  OWN_BACKGROUNDS,
   type MediaLibraryItem,
   type MediaLibraryType,
 } from "@/lib/mediaLibrary";
 import { listMediaPackages, localDataRoot, localMediaRoot, registerMediaPackage, removeMediaPackage, type LocalMediaPackage } from "@/lib/server/localStore";
+import { MAX_PICTURE_BYTES } from "@/lib/pictureFiles";
 import { extractZipSafely, MAX_LIBRARY_BYTES } from "@/lib/server/zipExtract";
 
 // Mirrors backend/projects/media_library.py so Docker and the desktop app index ZIPs identically.
@@ -172,9 +174,53 @@ export async function installLocalMediaLibrary(type: MediaLibraryType, buffer: U
   }
 }
 
+const PNG_START = [0x89, 0x50, 0x4e, 0x47];
+
+/** One picture uploaded from the Backgrounds tab, as a package of its own; `thumb` is the small PNG its card shows. */
+export async function addOwnBackground(buffer: Uint8Array, originalName: string, thumb: Uint8Array | null): Promise<LocalMediaPackage> {
+  const ext = path.extname(originalName).toLowerCase();
+  if (!MEDIA_DISPLAY_EXTENSIONS.backgrounds.includes(ext)) throw new Error("Use PNG, JPG, WebP, GIF or SVG pictures");
+  if (!buffer.byteLength || buffer.byteLength > MAX_PICTURE_BYTES) throw new Error("Picture is empty or over 200 MB");
+
+  const packageId = randomUUID().replace(/-/g, "");
+  const packageRoot = path.join(localMediaRoot(), "media_libraries", "backgrounds", packageId);
+  await fs.mkdir(packageRoot, { recursive: true });
+  const base = `/media/media_libraries/backgrounds/${packageId}/`;
+  const name = cleanLabel(path.basename(originalName, path.extname(originalName))).slice(0, 160);
+  await fs.writeFile(path.join(packageRoot, `picture${ext}`), buffer);
+  const small = thumb && thumb.byteLength < 2 * 1024 * 1024 && PNG_START.every((byte, i) => thumb[i] === byte) ? thumb : null;
+  if (small) await fs.writeFile(path.join(packageRoot, "thumb.png"), small);
+  const item: MediaLibraryItem = {
+    id: `${packageId}:picture${ext}`,
+    packageId,
+    type: "backgrounds",
+    name,
+    category: OWN_BACKGROUNDS,
+    url: `${base}picture${ext}`,
+    previewUrl: `${base}${small ? "thumb.png" : `picture${ext}`}`,
+    format: ext.slice(1),
+    mimeType: MEDIA_MIME_TYPES[ext],
+    size: buffer.byteLength,
+    own: true,
+  };
+  const pkg: LocalMediaPackage = {
+    id: packageId, packageId, type: "backgrounds", name, url: base,
+    created_at: new Date().toISOString(), itemCount: 1, skipped: [], items: [item],
+  };
+  await registerMediaPackage(pkg);
+  return pkg;
+}
+
+/** A user's own picture, which may be deleted without the admin. */
+export async function isOwnPackage(type: MediaLibraryType, packageId: string): Promise<boolean> {
+  return (await listMediaPackages(type)).some((pkg) => pkg.id === packageId && pkg.items.some((item) => item.own));
+}
+
 export async function deleteLocalMediaLibrary(type: MediaLibraryType, packageId: string): Promise<boolean> {
   const removed = await removeMediaPackage(type, packageId);
   if (!removed || !/^[a-f0-9]{32}$/.test(removed.packageId)) return Boolean(removed);
+  // A user's own picture leaves the library only: scenes that use it keep their file.
+  if (removed.items.some((item) => item.own)) return true;
   await fs.rm(path.join(localMediaRoot(), "media_libraries", type, removed.packageId), { recursive: true, force: true }).catch(() => undefined);
   return true;
 }

@@ -4,6 +4,9 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import type { MediaLibraryItem, MediaLibraryPackage, MediaLibraryType } from "@/lib/mediaLibrary";
 
+/** Sent on window after an upload, so the library shows it: `detail` is the new item's id. */
+export const MEDIA_LIBRARY_CHANGED = "cb-media-library-changed";
+
 /** Loads one Backgrounds / FX / SFX library and refreshes when the window regains focus. */
 export function useMediaLibrary(type: MediaLibraryType) {
   const [items, setItems] = useState<MediaLibraryItem[]>([]);
@@ -30,7 +33,8 @@ export function useMediaLibrary(type: MediaLibraryType) {
     void refresh();
     const onFocus = () => void refresh();
     window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+    window.addEventListener(MEDIA_LIBRARY_CHANGED, onFocus);
+    return () => { window.removeEventListener("focus", onFocus); window.removeEventListener(MEDIA_LIBRARY_CHANGED, onFocus); };
   }, [refresh]);
 
   const uploadLibrary = useCallback(async (file: File) => {
